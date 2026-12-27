@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 
 use crate::charts::cartesian::{
-    ChartLegendLoc, LegendEntry, LegendSwatch, ValueDomainMode, XyCartesianFrameSpec,
+    ChartLegendLoc, LegendEntry, LegendSwatch, ValueDomainMode, XyCartesianFrameSpec, XyChrome,
     XyPlotContext, max_ticks_for_compact, render_xy_cartesian_frame_with_premeasured,
     solve_value_domain,
 };
@@ -16,13 +16,15 @@ use crate::charts::marks::{
     finalize_xy_overlay_marks_and_collisions, resolve_xy_chart_legend, validate_xy_marks,
 };
 use crate::charts::multi_scenario_lines::series::{
-    MARKER_HALO_STROKE_PT, clamped_sparse_marker_aabb, flush_polyline_chain, line_marker_radius_pt,
-    line_stroke_width_pt, marker_obstacle_extent,
+    EMPHASIS_PAINT_TIERS, MARKER_HALO_STROKE_PT, clamped_sparse_marker_aabb, emphasis_color,
+    emphasis_label_weight, emphasis_marker_radius_pt, emphasis_stroke_width_pt,
+    flush_polyline_chain, marker_obstacle_extent, should_draw_series_marker,
+    validate_series_marker_placement,
 };
 use crate::charts::multi_scenario_lines::{
-    END_LABEL_WEIGHT, EarlyEndLabelGroup, EarlyEndLabelItem, EarlyEndLabelParams,
-    RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak, cap_center_offsets,
-    emit_early_ending_labels, emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
+    EarlyEndLabelGroup, EarlyEndLabelItem, EarlyEndLabelParams, RightEdgeEndLabelItem,
+    RightEdgeLabelParams, RightEdgeTieBreak, cap_center_offsets, emit_early_ending_labels,
+    emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_series_name};
 use crate::charts::scene::{
@@ -33,7 +35,10 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
-use crate::spec::{EndLabelMode, Rgba, SeriesMarker, StrokeStyle};
+use crate::spec::{
+    ChartVisibility, EndLabelMode, MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker,
+    StrokeStyle, XAxisPosition,
+};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use super::{XY_COLLISION_PREFIX, check_point_in_bounds, resolve_series_color, validate_xy_coord};
@@ -57,6 +62,8 @@ pub struct XyLineSeriesInput {
     pub color: Option<Rgba>,
     pub line_style: Option<StrokeStyle>,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
 }
 
 /// Bound, theme-token-free input for the `xyLines` chart preset.
@@ -74,6 +81,7 @@ pub struct XyLinesInput {
     pub end_labels: EndLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<XyChartMark>,
 }
 
@@ -91,6 +99,8 @@ struct PreparedXyLineSeries {
     color: Rgba,
     line_style: StrokeStyle,
     marker: Option<ChartMarkerShape>,
+    emphasis: SeriesEmphasis,
+    marker_placement: MarkerPlacement,
     last_x: f64,
     last_y: f64,
     end_label: Option<PreparedEndLabel>,
@@ -123,15 +133,25 @@ pub fn render_xy_lines(
 
     for (s_idx, series) in spec.series.iter().enumerate() {
         validate_series_name(&series.name, s_idx)?;
+        validate_series_marker_placement(
+            "series",
+            &format!("series[{s_idx}]"),
+            series.marker,
+            series.marker_placement,
+        )?;
         if series.points.is_empty() {
             return Err(ChartError::InvalidInput {
                 field: "series",
                 message: format!("series[{s_idx}].points must not be empty"),
             });
         }
-        let color = resolve_series_color(series.color, s_idx, theme);
+        let color = emphasis_color(
+            resolve_series_color(series.color, s_idx, theme),
+            series.emphasis,
+        );
         let line_style = series.line_style.unwrap_or(StrokeStyle::Solid);
         let marker = series.marker.resolve(s_idx);
+        let marker_placement = series.marker_placement.unwrap_or(MarkerPlacement::All);
         let mut points = Vec::with_capacity(series.points.len());
         for (p_idx, pt) in series.points.iter().enumerate() {
             let x = validate_xy_coord(s_idx, p_idx, "x", pt.x)?;
@@ -153,6 +173,8 @@ pub fn render_xy_lines(
             color,
             line_style,
             marker,
+            emphasis: series.emphasis,
+            marker_placement,
             last_x: last_pt.x,
             last_y: last_pt.y,
             end_label: None,
@@ -227,14 +249,6 @@ pub fn render_xy_lines(
     };
 
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
-    let end_label_style = TextMeasureStyle {
-        families: &family_refs,
-        size: resolved_vp.typography.value_size,
-        weight: END_LABEL_WEIGHT,
-        italic: false,
-        letter_spacing: Pt::ZERO,
-        tnum: end_label_tnum,
-    };
 
     let mut premeasured_missing_glyphs: Vec<MissingGlyph> = Vec::new();
     let mut max_right_label_w = 0.0_f64;
@@ -254,6 +268,14 @@ pub fn render_xy_lines(
                     let formatted = format_number(s.last_y, spec.y_value_fmt.as_ref())?;
                     format!("{} {formatted}", s.name)
                 }
+            };
+            let end_label_style = TextMeasureStyle {
+                families: &family_refs,
+                size: resolved_vp.typography.value_size,
+                weight: emphasis_label_weight(s.emphasis),
+                italic: false,
+                letter_spacing: Pt::ZERO,
+                tnum: end_label_tnum,
             };
             let measured = fonts.measure_text(&text, &end_label_style);
             premeasured_missing_glyphs.extend(measured.missing_glyphs.iter().copied());
@@ -285,6 +307,14 @@ pub fn render_xy_lines(
     } else {
         Pt::ZERO
     };
+    let bottom_pad = if has_right_edge_labels
+        && (spec.chrome.x_axis_position == XAxisPosition::Top
+            || spec.chrome.x_axis == ChartVisibility::Hidden)
+    {
+        pt_non_neg_from_f64("bottom_pad", max_right_bot_offset)?
+    } else {
+        Pt::ZERO
+    };
 
     let legend_default = match spec.end_labels {
         EndLabelMode::NameAndValue | EndLabelMode::Name => PresetLegendDefault::SuppressByDefault,
@@ -298,6 +328,7 @@ pub fn render_xy_lines(
             swatch: LegendSwatch::Line {
                 style: s.line_style,
                 marker: s.marker,
+                emphasis: s.emphasis,
             },
         })
         .collect();
@@ -326,8 +357,9 @@ pub fn render_xy_lines(
         legend_loc,
         legend_ncol: spec.legend_ncol,
         size_legend: None,
+        chrome: spec.chrome,
         top_pad,
-        bottom_pad: Pt::ZERO,
+        bottom_pad,
         right_pad,
         left_pad: Pt::ZERO,
     };
@@ -336,7 +368,6 @@ pub fn render_xy_lines(
         x: AxisLimitKind::from_explicit(spec.x_lim),
         y: AxisLimitKind::from_explicit(spec.y_lim),
     };
-    let marker_radius_f64 = line_marker_radius_pt(is_compact);
     let min_gap = end_label_min_gap_pt(is_compact);
     let mut end_label_stats = None;
 
@@ -348,8 +379,7 @@ pub fn render_xy_lines(
         &premeasured_missing_glyphs,
         |ctx| {
             // 1-2. 2D slab-clipped polylines and haloed in-bounds markers.
-            let series_obstacles =
-                emit_xy_polylines_and_markers(ctx, &prepared_series, limits, marker_radius_f64)?;
+            let series_obstacles = emit_xy_polylines_and_markers(ctx, &prepared_series, limits)?;
 
             // 3. Shared right-edge 1D PAV and inline early-ending endpoint labels.
             let (x_min, x_max) = ctx.x_scale.domain();
@@ -364,9 +394,22 @@ pub fn render_xy_lines(
                     continue;
                 }
                 let clamped_y = f64::from(ctx.y_scale.map(s.last_y.clamp(y_min, y_max))?.get());
-                let drew_marker = s.marker.filter(|_| s.last_y >= y_min && s.last_y <= y_max);
+                let last_pt_idx = s.points.len().saturating_sub(1);
+                let drew_marker = s.marker.filter(|_| {
+                    s.last_y >= y_min
+                        && s.last_y <= y_max
+                        && should_draw_series_marker(
+                            last_pt_idx,
+                            0,
+                            last_pt_idx,
+                            s.marker_placement,
+                        )
+                });
                 let marker_clearance_pt = match drew_marker {
-                    Some(shape) => marker_obstacle_extent(shape, marker_radius_f64),
+                    Some(shape) => marker_obstacle_extent(
+                        shape,
+                        emphasis_marker_radius_pt(s.emphasis, is_compact),
+                    ),
                     None => 0.0,
                 };
                 if right_edge_x.is_some_and(|rx| s.last_x.to_bits() == rx.to_bits()) {
@@ -374,6 +417,7 @@ pub fn render_xy_lines(
                         series_idx: s.series_idx,
                         text: &label.text,
                         color: s.color,
+                        emphasis: s.emphasis,
                         metrics: label.metrics,
                         top_offset: label.top_offset,
                         bottom_offset: label.bottom_offset,
@@ -387,6 +431,7 @@ pub fn render_xy_lines(
                             series_idx: s.series_idx,
                             text: &label.text,
                             color: s.color,
+                            emphasis: s.emphasis,
                             metrics: label.metrics,
                             top_offset: label.top_offset,
                             bottom_offset: label.bottom_offset,
@@ -483,15 +528,10 @@ fn emit_xy_polylines_and_markers(
     ctx: &mut XyPlotContext<'_>,
     prepared_series: &[PreparedXyLineSeries],
     limits: XyAxisLimitKinds,
-    marker_radius_f64: f64,
 ) -> Result<SeriesObstacles, ChartError> {
     let (x_min, x_max) = ctx.x_scale.domain();
     let (y_min, y_max) = ctx.y_scale.domain();
-    let line_width_pt = pt_non_neg_from_f64(
-        "line.width",
-        line_stroke_width_pt(ctx.resolved_viewport.is_compact),
-    )?;
-    let marker_radius_pt = pt_non_neg_from_f64("marker.radius", marker_radius_f64)?;
+    let is_compact = ctx.resolved_viewport.is_compact;
     let marker_halo_stroke = ChartStroke {
         color: ctx.theme.marker_halo_color,
         width: pt_non_neg_from_f64("marker.halo_width", MARKER_HALO_STROKE_PT)?,
@@ -500,113 +540,124 @@ fn emit_xy_polylines_and_markers(
     let plot_aabb = Aabb::from_rect(ctx.plot_box);
     let mut series_obstacles = SeriesObstacles::default();
 
-    // 1. Emit 2D slab-clipped polylines in authored point order.
-    for s in prepared_series {
-        for pt in &s.points {
-            let _ = check_point_in_bounds(pt.x, pt.y, ctx, limits);
-        }
+    // Emit 2D slab-clipped polylines then typed haloed markers per emphasis tier
+    // (`Muted` -> `Secondary` -> `Primary`) in authored declaration order within each tier.
+    for tier in EMPHASIS_PAINT_TIERS {
+        let line_width_pt =
+            pt_non_neg_from_f64("line.width", emphasis_stroke_width_pt(tier, is_compact))?;
+        let marker_radius_f64 = emphasis_marker_radius_pt(tier, is_compact);
+        let marker_radius_pt = pt_non_neg_from_f64("marker.radius", marker_radius_f64)?;
 
-        let stroke = ChartStroke {
-            color: s.color,
-            width: line_width_pt,
-            style: s.line_style,
-        };
-        let mut stroke_primitives: Vec<ChartPrimitive> = Vec::new();
-        let mut chain: Vec<Point> = Vec::new();
+        for s in prepared_series.iter().filter(|s| s.emphasis == tier) {
+            for pt in &s.points {
+                let _ = check_point_in_bounds(pt.x, pt.y, ctx, limits);
+            }
 
-        for pair in s.points.windows(2) {
-            let [prev_pt, pt] = pair else {
-                continue;
+            let stroke = ChartStroke {
+                color: s.color,
+                width: line_width_pt,
+                style: s.line_style,
             };
-            if let Some(((cx0, cy0), (cx1, cy1))) = clip_segment_2d(
-                (prev_pt.x, prev_pt.y),
-                (pt.x, pt.y),
-                (x_min, x_max),
-                (y_min, y_max),
-            ) {
-                let p0 = Point {
-                    x: ctx.x_scale.map(cx0)?,
-                    y: ctx.y_scale.map(cy0)?,
-                };
-                let p1 = Point {
-                    x: ctx.x_scale.map(cx1)?,
-                    y: ctx.y_scale.map(cy1)?,
-                };
-                if p0 == p1 {
-                    let prev_out = prev_pt.x < x_min
-                        || prev_pt.x > x_max
-                        || prev_pt.y < y_min
-                        || prev_pt.y > y_max;
-                    let curr_out = pt.x < x_min || pt.x > x_max || pt.y < y_min || pt.y > y_max;
-                    if prev_out || curr_out {
-                        flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
-                    }
+            let mut stroke_primitives: Vec<ChartPrimitive> = Vec::new();
+            let mut chain: Vec<Point> = Vec::new();
+
+            for pair in s.points.windows(2) {
+                let [prev_pt, pt] = pair else {
                     continue;
-                }
-                series_obstacles.segments.push(Segment2D {
-                    x1: f64::from(p0.x.get()),
-                    y1: f64::from(p0.y.get()),
-                    x2: f64::from(p1.x.get()),
-                    y2: f64::from(p1.y.get()),
-                });
-                if chain.last().copied() == Some(p0) {
-                    chain.push(p1);
+                };
+                if let Some(((cx0, cy0), (cx1, cy1))) = clip_segment_2d(
+                    (prev_pt.x, prev_pt.y),
+                    (pt.x, pt.y),
+                    (x_min, x_max),
+                    (y_min, y_max),
+                ) {
+                    let p0 = Point {
+                        x: ctx.x_scale.map(cx0)?,
+                        y: ctx.y_scale.map(cy0)?,
+                    };
+                    let p1 = Point {
+                        x: ctx.x_scale.map(cx1)?,
+                        y: ctx.y_scale.map(cy1)?,
+                    };
+                    if p0 == p1 {
+                        let prev_out = prev_pt.x < x_min
+                            || prev_pt.x > x_max
+                            || prev_pt.y < y_min
+                            || prev_pt.y > y_max;
+                        let curr_out = pt.x < x_min || pt.x > x_max || pt.y < y_min || pt.y > y_max;
+                        if prev_out || curr_out {
+                            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+                        }
+                        continue;
+                    }
+                    series_obstacles.segments.push(Segment2D {
+                        x1: f64::from(p0.x.get()),
+                        y1: f64::from(p0.y.get()),
+                        x2: f64::from(p1.x.get()),
+                        y2: f64::from(p1.y.get()),
+                    });
+                    if chain.last().copied() == Some(p0) {
+                        chain.push(p1);
+                    } else {
+                        flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+                        chain.push(p0);
+                        chain.push(p1);
+                    }
                 } else {
                     flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
-                    chain.push(p0);
-                    chain.push(p1);
                 }
-            } else {
-                flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
             }
-        }
-        flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
-        ChartPrimitive::push_tagged(
-            &mut ctx.clipped_primitives,
-            ChartTag::target(
-                ChartTarget::Series {
-                    series_index: s.series_idx,
-                },
-                ChartPart::Stroke,
-                None,
-            ),
-            stroke_primitives,
-        );
-    }
-
-    // 2. Emit typed haloed markers for all in-bounds points on top of polylines.
-    for s in prepared_series {
-        let Some(shape) = s.marker else {
-            continue;
-        };
-        let target = ChartTarget::Series {
-            series_index: s.series_idx,
-        };
-        for pt in &s.points {
-            if pt.x < x_min || pt.x > x_max || pt.y < y_min || pt.y > y_max {
-                continue;
-            }
-            let cx = ctx.x_scale.map(pt.x)?;
-            let cy = ctx.y_scale.map(pt.y)?;
-            let center = Point { x: cx, y: cy };
-            ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+            flush_polyline_chain(&mut stroke_primitives, &mut chain, stroke);
+            ChartPrimitive::push_tagged(
+                &mut ctx.clipped_primitives,
                 ChartTag::target(
-                    target.clone(),
-                    ChartPart::Marker,
-                    Some(ChartGeometryAnchor::Center(center)),
+                    ChartTarget::Series {
+                        series_index: s.series_idx,
+                    },
+                    ChartPart::Stroke,
+                    None,
                 ),
-                marker_primitive(
-                    shape,
-                    center,
-                    marker_radius_pt,
-                    s.color,
-                    Some(marker_halo_stroke),
-                )?,
-            ));
-            if let Some(aabb) =
-                clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, plot_aabb)
-            {
-                series_obstacles.rects.push(aabb);
+                stroke_primitives,
+            );
+        }
+
+        for s in prepared_series.iter().filter(|s| s.emphasis == tier) {
+            let Some(shape) = s.marker else {
+                continue;
+            };
+            let target = ChartTarget::Series {
+                series_index: s.series_idx,
+            };
+            let last_pt_idx = s.points.len().saturating_sub(1);
+            for (p_idx, pt) in s.points.iter().enumerate() {
+                if !should_draw_series_marker(p_idx, 0, last_pt_idx, s.marker_placement) {
+                    continue;
+                }
+                if pt.x < x_min || pt.x > x_max || pt.y < y_min || pt.y > y_max {
+                    continue;
+                }
+                let cx = ctx.x_scale.map(pt.x)?;
+                let cy = ctx.y_scale.map(pt.y)?;
+                let center = Point { x: cx, y: cy };
+                ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                    ChartTag::target(
+                        target.clone(),
+                        ChartPart::Marker,
+                        Some(ChartGeometryAnchor::Center(center)),
+                    ),
+                    marker_primitive(
+                        shape,
+                        center,
+                        marker_radius_pt,
+                        s.color,
+                        Some(marker_halo_stroke),
+                    )?,
+                ));
+                if let Some(aabb) =
+                    clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, plot_aabb)
+                {
+                    series_obstacles.rects.push(aabb);
+                }
             }
         }
     }

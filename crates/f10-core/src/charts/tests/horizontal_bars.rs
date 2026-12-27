@@ -38,6 +38,7 @@ fn base_horizontal_bars(categories: &[&str], values: Vec<f64>) -> HorizontalBars
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 
@@ -309,6 +310,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
             bottom_pad: Pt::ZERO,
             right_pad: expected_right_pad,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -396,6 +398,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: expected_neg_left,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,

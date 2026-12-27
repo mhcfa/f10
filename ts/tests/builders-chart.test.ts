@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
   areaSeries,
+  barHighlight,
   barSeries,
   box,
   bridgeDelta,
@@ -60,17 +61,21 @@ import type {
   BandOptions,
   BandSpanSpec,
   BarColorMode,
+  BarHighlightOptions,
+  BarHighlightSpec,
   BarSeriesOptions,
   BarSeriesSpec,
   BoxSpec,
   BoxWrapperOptions,
   BridgeStepKind,
+  BridgeStepOptions,
   BubbleOptions,
   BubblePointSpec,
   BubbleSeriesOptions,
   BubbleSeriesSpec,
   BubbleSizeLegendLoc,
   BubbleSpec,
+  CartesianChromeOptions,
   CategoryBandSpanSpec,
   CategoryLineMarkSpec,
   CategoryLineOptions,
@@ -81,6 +86,7 @@ import type {
   ChartNodeSpec,
   ChartOptions,
   ChartSpec,
+  ChartVisibility,
   DonutOptions,
   DonutSpec,
   ExhibitBoxOptions,
@@ -101,6 +107,7 @@ import type {
   GrowthArrowOptions,
   HorizontalBarsOptions,
   HorizontalBarsSpec,
+  HorizontalCartesianChromeOptions,
   ImageBoxOptions,
   LineGapMode,
   LineOverlayAxisInput,
@@ -108,6 +115,7 @@ import type {
   LineOverlayMarkSpec,
   LineOverlayOptions,
   MarkLabelPlacement,
+  MarkerPlacement,
   PieLegendLoc,
   PieOptions,
   PieSliceOptions,
@@ -136,6 +144,7 @@ import type {
   SecondaryLineOverlayAxisInput,
   SecondaryLineOverlayAxisSpec,
   SegmentLabelMode,
+  SeriesEmphasis,
   SliceLabelMode,
   SliceLabelPlacement,
   StackedAreaOptions,
@@ -146,6 +155,7 @@ import type {
   StackedTimelineBarsSpec,
   StackMode,
   StackSpec,
+  TickUnitMode,
   TreemapGroupOptions,
   TreemapGroupSpec,
   TreemapItemOptions,
@@ -159,6 +169,7 @@ import type {
   VarianceBridgeOptions,
   VarianceBridgeSpec,
   VarianceBridgeStepSpec,
+  XAxisPosition,
   XBandSpanSpec,
   XyAxis,
   XyBandMarkSpec,
@@ -166,9 +177,13 @@ import type {
   XyCalloutMarkSpec,
   XyCalloutOptions,
   XyChartMarkSpec,
+  XyChromeOptions,
+  XyGridlinesMode,
   XyPointMarkerMarkSpec,
   XyPointMarkerOptions,
   XyReferenceLineMarkSpec,
+  XyTickMarksMode,
+  XyZeroBaselineMode,
   YBandSpanSpec,
 } from "../src/index.js";
 import {
@@ -3643,6 +3658,418 @@ describe("Strict unknown-key and plain-object/array validation across all chart 
     expectInvalidValueAt(
       invoke(xyLineSeries, "Bad", [{ x: 1, y: Number.POSITIVE_INFINITY }]),
       "points[0].y",
+    );
+  });
+});
+
+describe("Editorial Tier 1a Scenario 9: Chrome, emphasis, markerPlacement, highlights, and bridge step color builders", () => {
+  it("builds barHighlight(), bridgeTotal()/bridgeDelta() color, and emphasis/markerPlacement with canonical Rust DTO key order", () => {
+    const rawIndices = [-0, 2];
+    const hlLabeled = barHighlight(rawIndices, "accent", { label: "Shock" });
+    rawIndices.push(9);
+    assertNoUndefinedOwnProperties(hlLabeled);
+    expect(hlLabeled).toEqual({ indices: [0, 2], color: "accent", label: "Shock" });
+    expect(Object.is(hlLabeled.indices[0], 0)).toBe(true);
+    expect(Object.keys(hlLabeled)).toEqual(["indices", "color", "label"]);
+
+    const hlBare = barHighlight([1], "#E11D48");
+    assertNoUndefinedOwnProperties(hlBare);
+    expect(hlBare).toEqual({ indices: [1], color: "#E11D48" });
+    expect(Object.hasOwn(hlBare, "label")).toBe(false);
+    expect(Object.keys(hlBare)).toEqual(["indices", "color"]);
+
+    expectInvalidValueAt(invoke(barHighlight, "not-array", "accent"), "indices");
+    const sparseIndices: number[] = [];
+    sparseIndices[0] = 0;
+    sparseIndices[2] = 2;
+    expectInvalidValueAt(() => barHighlight(sparseIndices, "accent"), "indices[1]");
+    expectInvalidValueAt(() => barHighlight([0, Number.NaN], "accent"), "indices[1]");
+    expectInvalidValueAt(() => barHighlight([1e39], "accent"), "indices[0]");
+    expectInvalidValueAt(invoke(barHighlight, [0], "accent", { extra: true }), "extra");
+
+    const stepTotal = bridgeTotal("Start", 100, { color: "ink" });
+    const stepDelta = bridgeDelta("FX", -12, { color: "#E11D48" });
+    const stepPlain = bridgeDelta("Volume", 18);
+    assertNoUndefinedOwnProperties(stepTotal);
+    assertNoUndefinedOwnProperties(stepDelta);
+    assertNoUndefinedOwnProperties(stepPlain);
+    expect(stepTotal).toEqual({ label: "Start", kind: "total", value: 100, color: "ink" });
+    expect(Object.keys(stepTotal)).toEqual(["label", "kind", "value", "color"]);
+    expect(stepDelta).toEqual({ label: "FX", kind: "delta", value: -12, color: "#E11D48" });
+    expect(Object.hasOwn(stepPlain, "color")).toBe(false);
+    expectInvalidValueAt(invoke(bridgeTotal, "S", 1, { extra: 1 }), "extra");
+    expectInvalidValueAt(invoke(bridgeDelta, "D", 1, { extra: 1 }), "extra");
+
+    const ls = lineSeries("Lead", [10, 20], {
+      color: "accent",
+      lineStyle: "solid",
+      marker: "circle",
+      emphasis: "primary",
+      markerPlacement: "last",
+    });
+    expect(Object.keys(ls)).toEqual([
+      "name",
+      "values",
+      "color",
+      "lineStyle",
+      "marker",
+      "emphasis",
+      "markerPlacement",
+    ]);
+
+    const xyls = xyLineSeries("Peer", [{ x: 0, y: 1 }], {
+      color: "muted",
+      lineStyle: "dashed",
+      marker: "square",
+      emphasis: "muted",
+      markerPlacement: "endpoints",
+    });
+    expect(Object.keys(xyls)).toEqual([
+      "name",
+      "points",
+      "color",
+      "lineStyle",
+      "marker",
+      "emphasis",
+      "markerPlacement",
+    ]);
+
+    const overlay = lineOverlay({
+      values: [1, 2],
+      axis: { type: "secondary", axisLabel: "Margin" },
+      label: "EBIT %",
+      color: "accent",
+      lineStyle: "solid",
+      marker: "diamond",
+      emphasis: "primary",
+      markerPlacement: "endpoints",
+      showValues: true,
+    });
+    expect(Object.keys(overlay)).toEqual([
+      "type",
+      "values",
+      "axis",
+      "label",
+      "color",
+      "lineStyle",
+      "marker",
+      "emphasis",
+      "markerPlacement",
+      "showValues",
+    ]);
+
+    expectTypeOf<ChartVisibility>().toEqualTypeOf<"visible" | "hidden">();
+    expectTypeOf<XyGridlinesMode>().toEqualTypeOf<"both" | "horizontal" | "vertical" | "none">();
+    expectTypeOf<XyZeroBaselineMode>().toEqualTypeOf<"both" | "horizontal" | "vertical" | "none">();
+    expectTypeOf<XyTickMarksMode>().toEqualTypeOf<"both" | "x" | "y" | "none">();
+    expectTypeOf<XAxisPosition>().toEqualTypeOf<"bottom" | "top">();
+    expectTypeOf<TickUnitMode>().toEqualTypeOf<"all" | "topOnly">();
+    expectTypeOf<SeriesEmphasis>().toEqualTypeOf<"primary" | "secondary" | "muted">();
+    expectTypeOf<MarkerPlacement>().toEqualTypeOf<"all" | "last" | "endpoints">();
+    expectTypeOf<BarHighlightOptions>().toEqualTypeOf<{ readonly label?: string }>();
+    expectTypeOf<BridgeStepOptions>().toEqualTypeOf<{ readonly color?: string }>();
+    expectTypeOf<BarHighlightSpec>().toMatchTypeOf<{
+      readonly indices: readonly number[];
+      readonly color: string;
+      readonly label?: string;
+    }>();
+    expectTypeOf<CartesianChromeOptions>().toMatchTypeOf<{
+      readonly valueAxis?: ChartVisibility;
+      readonly tickUnits?: TickUnitMode;
+    }>();
+    expectTypeOf<HorizontalCartesianChromeOptions>().toMatchTypeOf<
+      CartesianChromeOptions & { readonly xAxisPosition?: XAxisPosition }
+    >();
+    expectTypeOf<XyChromeOptions>().toMatchTypeOf<{
+      readonly xAxis?: ChartVisibility;
+      readonly yAxis?: ChartVisibility;
+      readonly xAxisPosition?: XAxisPosition;
+      readonly tickUnits?: TickUnitMode;
+    }>();
+  });
+
+  it("round-trips chrome and highlights across all 13 Cartesian/XY builders with exact Rust DTO key order and strict unknown-key rejections", () => {
+    const verticalChrome: CartesianChromeOptions = {
+      valueAxis: "hidden",
+      gridlines: "hidden",
+      axisSpine: "hidden",
+      zeroBaseline: "hidden",
+      tickMarks: "visible",
+      tickUnits: "topOnly",
+    };
+    const horizontalChrome: HorizontalCartesianChromeOptions = {
+      ...verticalChrome,
+      xAxisPosition: "top",
+    };
+    const xyChrome: XyChromeOptions = {
+      xAxis: "hidden",
+      yAxis: "hidden",
+      gridlines: "horizontal",
+      xSpine: "hidden",
+      ySpine: "hidden",
+      zeroBaseline: "vertical",
+      tickMarks: "both",
+      xAxisPosition: "top",
+      tickUnits: "topOnly",
+    };
+
+    // timelineBars compacts Maybe holes in highlights and omits empty highlights cleanly.
+    const tb = timelineBars({
+      categories: ["FY22", "FY23", "FY24"],
+      values: [10, 20, 30],
+      highlights: [false, null, barHighlight([1], "accent", { label: "Peak" }), undefined],
+      legendLoc: "top",
+      legendNcol: 2,
+      ...verticalChrome,
+      marks: [referenceLine(15)],
+    });
+    assertNoUndefinedOwnProperties(tb);
+    expect(tb.highlights).toEqual([{ indices: [1], color: "accent", label: "Peak" }]);
+    expect(Object.keys(tb)).toEqual([
+      "type",
+      "categories",
+      "values",
+      "highlights",
+      "legendLoc",
+      "legendNcol",
+      "valueAxis",
+      "gridlines",
+      "axisSpine",
+      "zeroBaseline",
+      "tickMarks",
+      "tickUnits",
+      "marks",
+    ]);
+    const tbEmptyHl = timelineBars({
+      categories: ["FY22"],
+      values: [10],
+      highlights: [false, null, undefined],
+    });
+    expect(Object.hasOwn(tbEmptyHl, "highlights")).toBe(false);
+
+    // Remaining 5 vertical Cartesian presets preserve exact chrome order between legend and marks.
+    const stb = stackedTimelineBars({
+      categories: ["Q1"],
+      series: [barSeries("A", [10])],
+      legendLoc: "top",
+      ...verticalChrome,
+      marks: [referenceLine(5)],
+    });
+    const gb = groupedBars({
+      categories: ["Q1"],
+      series: [barSeries("A", [10])],
+      legendLoc: "top",
+      ...verticalChrome,
+      marks: [referenceLine(5)],
+    });
+    const vb = varianceBridge({
+      steps: [bridgeTotal("Start", 10), bridgeDelta("FX", 2, { color: "accent" })],
+      legendLoc: "top",
+      ...verticalChrome,
+      marks: [referenceLine(5)],
+    });
+    const msl = multiScenarioLines({
+      categories: ["Q1", "Q2"],
+      series: [lineSeries("Lead", [1, 2], { emphasis: "primary", markerPlacement: "last" })],
+      legendLoc: "top",
+      ...verticalChrome,
+      marks: [referenceLine(1)],
+    });
+    const sa = stackedArea({
+      categories: ["Q1", "Q2"],
+      series: [areaSeries("Core", [1, 2])],
+      legendLoc: "top",
+      ...verticalChrome,
+      marks: [referenceLine(1)],
+    });
+    for (const spec of [stb, gb, vb, msl, sa]) {
+      assertNoUndefinedOwnProperties(spec);
+      expect(Object.keys(spec).slice(-8)).toEqual([
+        "legendLoc",
+        "valueAxis",
+        "gridlines",
+        "axisSpine",
+        "zeroBaseline",
+        "tickMarks",
+        "tickUnits",
+        "marks",
+      ]);
+      expect(chart(spec).spec).toEqual(spec);
+    }
+
+    // All 4 horizontal Cartesian presets place xAxisPosition immediately before tickUnits.
+    const hb = horizontalBars({
+      categories: ["A"],
+      values: [10],
+      legendLoc: "top",
+      ...horizontalChrome,
+      marks: [referenceLine(5)],
+    });
+    const ghb = groupedHorizontalBars({
+      categories: ["A"],
+      series: [barSeries("S", [10])],
+      legendLoc: "top",
+      ...horizontalChrome,
+      marks: [referenceLine(5)],
+    });
+    const shb = stackedHorizontalBars({
+      categories: ["A"],
+      series: [barSeries("S", [10])],
+      legendLoc: "top",
+      ...horizontalChrome,
+      marks: [referenceLine(5)],
+    });
+    const ff = footballField({
+      ranges: [footballFieldRange("DCF", 10, 20)],
+      legendLoc: "top",
+      ...horizontalChrome,
+      marks: [referenceLine(15)],
+    });
+    for (const spec of [hb, ghb, shb, ff]) {
+      assertNoUndefinedOwnProperties(spec);
+      expect(Object.keys(spec).slice(-9)).toEqual([
+        "legendLoc",
+        "valueAxis",
+        "gridlines",
+        "axisSpine",
+        "zeroBaseline",
+        "tickMarks",
+        "xAxisPosition",
+        "tickUnits",
+        "marks",
+      ]);
+      expect(chart(spec).spec).toEqual(spec);
+    }
+
+    // All 3 XY presets preserve exact XY chrome field order between legend and marks.
+    const sc = scatter({
+      series: [scatterSeries("A", [{ x: 1, y: 2 }])],
+      legendLoc: "top",
+      ...xyChrome,
+      marks: [yReferenceLine(1)],
+    });
+    const bb = bubble({
+      series: [bubbleSeries("A", [{ x: 1, y: 2, size: 10 }])],
+      legendLoc: "top",
+      ...xyChrome,
+      marks: [yReferenceLine(1)],
+    });
+    const xyl = xyLines({
+      series: [
+        xyLineSeries(
+          "A",
+          [
+            { x: 0, y: 1 },
+            { x: 1, y: 2 },
+          ],
+          { emphasis: "muted", markerPlacement: "endpoints" },
+        ),
+      ],
+      legendLoc: "top",
+      ...xyChrome,
+      marks: [yReferenceLine(1)],
+    });
+    for (const spec of [sc, bb, xyl]) {
+      assertNoUndefinedOwnProperties(spec);
+      expect(Object.keys(spec).slice(-11)).toEqual([
+        "legendLoc",
+        "xAxis",
+        "yAxis",
+        "gridlines",
+        "xSpine",
+        "ySpine",
+        "zeroBaseline",
+        "tickMarks",
+        "xAxisPosition",
+        "tickUnits",
+        "marks",
+      ]);
+      expect(chart(spec).spec).toEqual(spec);
+    }
+
+    // Reject xAxisPosition on all 6 vertical presets.
+    expectInvalidValueAt(
+      invoke(timelineBars, { categories: ["A"], values: [1], xAxisPosition: "top" }),
+      "xAxisPosition",
+    );
+    expectInvalidValueAt(
+      invoke(stackedTimelineBars, {
+        categories: ["A"],
+        series: [barSeries("S", [1])],
+        xAxisPosition: "top",
+      }),
+      "xAxisPosition",
+    );
+    expectInvalidValueAt(
+      invoke(groupedBars, {
+        categories: ["A"],
+        series: [barSeries("S", [1])],
+        xAxisPosition: "top",
+      }),
+      "xAxisPosition",
+    );
+    expectInvalidValueAt(
+      invoke(varianceBridge, { steps: [bridgeTotal("A", 1)], xAxisPosition: "top" }),
+      "xAxisPosition",
+    );
+    expectInvalidValueAt(
+      invoke(multiScenarioLines, {
+        categories: ["A"],
+        series: [lineSeries("S", [1])],
+        xAxisPosition: "top",
+      }),
+      "xAxisPosition",
+    );
+    expectInvalidValueAt(
+      invoke(stackedArea, {
+        categories: ["A", "B"],
+        series: [areaSeries("S", [1, 2])],
+        xAxisPosition: "top",
+      }),
+      "xAxisPosition",
+    );
+
+    // Reject snake_case keys.
+    expectInvalidValueAt(
+      invoke(timelineBars, { categories: ["A"], values: [1], value_axis: "hidden" }),
+      "value_axis",
+    );
+    expectInvalidValueAt(
+      invoke(horizontalBars, { categories: ["A"], values: [1], x_axis_position: "top" }),
+      "x_axis_position",
+    );
+    expectInvalidValueAt(
+      invoke(lineSeries, "S", [1], { marker_placement: "last" }),
+      "marker_placement",
+    );
+
+    // Reject chrome keys on all 5 non-Cartesian presets.
+    expectInvalidValueAt(
+      invoke(pie, { slices: [pieSlice("A", 1)], gridlines: "hidden" }),
+      "gridlines",
+    );
+    expectInvalidValueAt(
+      invoke(donut, { slices: [pieSlice("A", 1)], valueAxis: "hidden" }),
+      "valueAxis",
+    );
+    expectInvalidValueAt(
+      invoke(treemap, { items: [treemapItem("A", 1)], tickUnits: "topOnly" }),
+      "tickUnits",
+    );
+    expectInvalidValueAt(
+      invoke(groupedTreemap, {
+        groups: [treemapGroup("G", [treemapItem("A", 1)])],
+        axisSpine: "hidden",
+      }),
+      "axisSpine",
+    );
+    expectInvalidValueAt(
+      invoke(sankey, {
+        stages: [sankeyStage([sankeyNode("a", "A")]), sankeyStage([sankeyNode("b", "B")])],
+        links: [sankeyLink("a", "b", 1)],
+        gridlines: "hidden",
+      }),
+      "gridlines",
     );
   });
 });

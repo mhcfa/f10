@@ -7,6 +7,7 @@ registerAutoInit(initNode);
 
 export {
   areaSeries,
+  barHighlight,
   barSeries,
   bridgeDelta,
   bridgeTotal,

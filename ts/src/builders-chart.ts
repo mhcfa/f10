@@ -13,6 +13,7 @@ import type {
   BandMarkSpec,
   BandSpanSpec,
   BarColorMode,
+  BarHighlightSpec,
   BarSeriesSpec,
   BoxSpec,
   BubblePointSpec,
@@ -20,6 +21,7 @@ import type {
   BubbleSizeLegendLoc,
   BubbleSpec,
   CalloutMarkSpec,
+  CartesianChromeOptions,
   CategoryLineMarkSpec,
   CategoryLinePosition,
   ChartLegendLoc,
@@ -38,10 +40,12 @@ import type {
   GroupedTreemapSpec,
   GrowthArrowMarkSpec,
   HorizontalBarsSpec,
+  HorizontalCartesianChromeOptions,
   LineGapMode,
   LineOverlayMarkSpec,
   LineSeriesSpec,
   MarkLabelPlacement,
+  MarkerPlacement,
   MultiScenarioLinesSpec,
   NodeSpec,
   PieLegendLoc,
@@ -60,6 +64,7 @@ import type {
   ScatterSeriesSpec,
   ScatterSpec,
   SegmentLabelMode,
+  SeriesEmphasis,
   SeriesMarker,
   SliceLabelMode,
   SliceLabelPlacement,
@@ -85,6 +90,7 @@ import type {
   XyBandSpanSpec,
   XyCalloutMarkSpec,
   XyChartMarkSpec,
+  XyChromeOptions,
   XyLinePointSpec,
   XyLineSeriesSpec,
   XyLinesSpec,
@@ -111,6 +117,7 @@ import {
   VARIANCE_BRIDGE_KEYS,
   XY_LINES_KEYS,
   normalizeBandSpan,
+  normalizeBarHighlight,
   normalizeBarSeries,
   normalizeBubbleFields,
   normalizeBubbleSeries,
@@ -236,7 +243,17 @@ export interface LineOverlayOptions {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
   readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
   readonly showValues?: boolean;
+}
+
+export interface BarHighlightOptions {
+  readonly label?: string;
+}
+
+export interface BridgeStepOptions {
+  readonly color?: string;
 }
 
 export interface BarSeriesOptions {
@@ -249,9 +266,11 @@ export interface LineSeriesOptions {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
   readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
 }
 
-export interface TimelineBarsOptions {
+export interface TimelineBarsOptions extends CartesianChromeOptions {
   readonly categories: readonly string[];
   readonly values: readonly number[];
   readonly forecastStart?: number;
@@ -259,6 +278,7 @@ export interface TimelineBarsOptions {
   readonly forecastColor?: string;
   readonly actualLabel?: string;
   readonly forecastLabel?: string;
+  readonly highlights?: readonly Maybe<BarHighlightSpec>[];
   readonly axisLabel?: string;
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsInput;
@@ -269,7 +289,7 @@ export interface TimelineBarsOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
-export interface StackedTimelineBarsOptions {
+export interface StackedTimelineBarsOptions extends CartesianChromeOptions {
   readonly categories: readonly string[];
   readonly series: readonly Maybe<BarSeriesSpec>[];
   readonly forecastStart?: number;
@@ -284,7 +304,7 @@ export interface StackedTimelineBarsOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
-export interface GroupedBarsOptions {
+export interface GroupedBarsOptions extends CartesianChromeOptions {
   readonly categories: readonly string[];
   readonly series: readonly Maybe<BarSeriesSpec>[];
   readonly axisLabel?: string;
@@ -297,7 +317,7 @@ export interface GroupedBarsOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
-export interface MultiScenarioLinesOptions {
+export interface MultiScenarioLinesOptions extends CartesianChromeOptions {
   readonly categories: readonly string[];
   readonly series: readonly Maybe<LineSeriesSpec>[];
   readonly forecastStart?: number;
@@ -313,7 +333,7 @@ export interface MultiScenarioLinesOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
-export interface StackedAreaOptions {
+export interface StackedAreaOptions extends CartesianChromeOptions {
   readonly categories: readonly string[];
   readonly series: readonly Maybe<AreaSeriesSpec>[];
   readonly forecastStart?: number;
@@ -329,7 +349,7 @@ export interface StackedAreaOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
-export interface VarianceBridgeOptions {
+export interface VarianceBridgeOptions extends CartesianChromeOptions {
   readonly steps: readonly Maybe<VarianceBridgeStepSpec>[];
   readonly totalColor?: string;
   readonly positiveColor?: string;
@@ -347,7 +367,7 @@ export interface VarianceBridgeOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
-export interface HorizontalBarsOptions {
+export interface HorizontalBarsOptions extends HorizontalCartesianChromeOptions {
   readonly categories: readonly string[];
   readonly values: readonly number[];
   readonly colorMode?: BarColorMode;
@@ -369,7 +389,7 @@ export interface HorizontalBarsOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
-export interface GroupedHorizontalBarsOptions {
+export interface GroupedHorizontalBarsOptions extends HorizontalCartesianChromeOptions {
   readonly categories: readonly string[];
   readonly series: readonly Maybe<BarSeriesSpec>[];
   readonly axisLabel?: string;
@@ -381,7 +401,7 @@ export interface GroupedHorizontalBarsOptions {
   readonly marks?: readonly Maybe<ChartMarkSpec>[];
 }
 
-export interface StackedHorizontalBarsOptions {
+export interface StackedHorizontalBarsOptions extends HorizontalCartesianChromeOptions {
   readonly categories: readonly string[];
   readonly series: readonly Maybe<BarSeriesSpec>[];
   readonly axisLabel?: string;
@@ -401,7 +421,7 @@ export interface FootballFieldRangeOptions {
   readonly highColor?: string;
 }
 
-export interface FootballFieldOptions {
+export interface FootballFieldOptions extends HorizontalCartesianChromeOptions {
   readonly ranges: readonly Maybe<FootballFieldRangeSpec>[];
   readonly colorMode?: FootballFieldColorMode;
   readonly barColor?: string;
@@ -451,9 +471,11 @@ export interface XyLineSeriesOptions {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
   readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
 }
 
-export interface ScatterOptions {
+export interface ScatterOptions extends XyChromeOptions {
   readonly series: readonly Maybe<ScatterSeriesSpec>[];
   readonly xAxisLabel?: string;
   readonly yAxisLabel?: string;
@@ -468,7 +490,7 @@ export interface ScatterOptions {
   readonly marks?: readonly Maybe<XyChartMarkSpec>[];
 }
 
-export interface XyLinesOptions {
+export interface XyLinesOptions extends XyChromeOptions {
   readonly series: readonly Maybe<XyLineSeriesSpec>[];
   readonly xAxisLabel?: string;
   readonly yAxisLabel?: string;
@@ -484,7 +506,7 @@ export interface XyLinesOptions {
   readonly marks?: readonly Maybe<XyChartMarkSpec>[];
 }
 
-export interface BubbleOptions {
+export interface BubbleOptions extends XyChromeOptions {
   readonly series: readonly Maybe<BubbleSeriesSpec>[];
   readonly xAxisLabel?: string;
   readonly yAxisLabel?: string;
@@ -708,11 +730,15 @@ const FOOTBALL_FIELD_RANGE_OPTIONS_KEYS = keysOf<FootballFieldRangeOptions>({
   lowColor: true,
   highColor: true,
 });
+const BAR_HIGHLIGHT_OPTIONS_KEYS = keysOf<BarHighlightOptions>({ label: true });
+const BRIDGE_STEP_OPTIONS_KEYS = keysOf<BridgeStepOptions>({ color: true });
 const BAR_SERIES_OPTIONS_KEYS = keysOf<BarSeriesOptions>({ color: true });
 const LINE_SERIES_OPTIONS_KEYS = keysOf<LineSeriesOptions>({
   color: true,
   lineStyle: true,
   marker: true,
+  emphasis: true,
+  markerPlacement: true,
 });
 const SCATTER_SERIES_OPTIONS_KEYS = keysOf<ScatterSeriesOptions>({
   color: true,
@@ -723,6 +749,8 @@ const XY_LINE_SERIES_OPTIONS_KEYS = keysOf<XyLineSeriesOptions>({
   color: true,
   lineStyle: true,
   marker: true,
+  emphasis: true,
+  markerPlacement: true,
 });
 const PIE_SLICE_OPTIONS_KEYS = keysOf<PieSliceOptions>({ color: true });
 const SANKEY_NODE_OPTIONS_KEYS = keysOf<SankeyNodeOptions>({ color: true, value: true });
@@ -1015,12 +1043,54 @@ export function xyCallout(options: XyCalloutOptions): XyCalloutMarkSpec {
   return out;
 }
 
-export function bridgeTotal(label: string, value: number): VarianceBridgeStepSpec {
-  return normalizeVarianceBridgeStep({ label, kind: "total", value }, "");
+export function barHighlight(
+  indices: readonly number[],
+  color: string,
+  options?: BarHighlightOptions,
+): BarHighlightSpec {
+  assertOptionalObjectWithKeys(options, BAR_HIGHLIGHT_OPTIONS_KEYS, "barHighlight", "");
+  return normalizeBarHighlight(
+    {
+      indices,
+      color,
+      ...(options?.label !== undefined ? { label: options.label } : {}),
+    },
+    "",
+  );
 }
 
-export function bridgeDelta(label: string, value: number): VarianceBridgeStepSpec {
-  return normalizeVarianceBridgeStep({ label, kind: "delta", value }, "");
+export function bridgeTotal(
+  label: string,
+  value: number,
+  options?: BridgeStepOptions,
+): VarianceBridgeStepSpec {
+  assertOptionalObjectWithKeys(options, BRIDGE_STEP_OPTIONS_KEYS, "bridgeTotal", "");
+  return normalizeVarianceBridgeStep(
+    {
+      label,
+      kind: "total",
+      value,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
+}
+
+export function bridgeDelta(
+  label: string,
+  value: number,
+  options?: BridgeStepOptions,
+): VarianceBridgeStepSpec {
+  assertOptionalObjectWithKeys(options, BRIDGE_STEP_OPTIONS_KEYS, "bridgeDelta", "");
+  return normalizeVarianceBridgeStep(
+    {
+      label,
+      kind: "delta",
+      value,
+      ...(options?.color !== undefined ? { color: options.color } : {}),
+    },
+    "",
+  );
 }
 
 export function footballFieldRange(
@@ -1094,6 +1164,10 @@ export function lineSeries(
       ...(options?.color !== undefined ? { color: options.color } : {}),
       ...(options?.lineStyle !== undefined ? { lineStyle: options.lineStyle } : {}),
       ...(options?.marker !== undefined ? { marker: options.marker } : {}),
+      ...(options?.emphasis !== undefined ? { emphasis: options.emphasis } : {}),
+      ...(options?.markerPlacement !== undefined
+        ? { markerPlacement: options.markerPlacement }
+        : {}),
     },
     "",
   );
@@ -1145,6 +1219,10 @@ export function xyLineSeries(
       ...(options?.color !== undefined ? { color: options.color } : {}),
       ...(options?.lineStyle !== undefined ? { lineStyle: options.lineStyle } : {}),
       ...(options?.marker !== undefined ? { marker: options.marker } : {}),
+      ...(options?.emphasis !== undefined ? { emphasis: options.emphasis } : {}),
+      ...(options?.markerPlacement !== undefined
+        ? { markerPlacement: options.markerPlacement }
+        : {}),
     },
     "",
   );
@@ -1255,10 +1333,16 @@ export function timelineBars(options: TimelineBarsOptions): TimelineBarsSpec {
     assertAllowedKeys(options, TIMELINE_BARS_KEYS.options, "timelineBars", "");
     assertArrayInput(options.categories, "categories");
     assertArrayInput(options.values, "values");
+    let highlights: readonly BarHighlightSpec[] | undefined;
+    if (options.highlights !== undefined) {
+      assertArrayInput(options.highlights, "highlights");
+      highlights = compactMaybe(options.highlights);
+    }
 
     return normalizeTimelineBarsFields(
       {
         ...options,
+        highlights,
         marks: compactOptionalMarks(options.marks),
       },
       "",

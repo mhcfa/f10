@@ -18,10 +18,13 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::resolve_legible_label_color;
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{Rgba, SeriesEmphasis, StrokeStyle};
 
-use super::series::marker_obstacle_extent;
-use super::{END_LABEL_WEIGHT, PreparedSeries, category_center};
+use super::series::{
+    emphasis_label_fallback_color, emphasis_label_weight, emphasis_marker_radius_pt,
+    marker_obstacle_extent, should_draw_series_marker,
+};
+use super::{PreparedSeries, category_center};
 
 const END_LABEL_CONNECTOR_INSET_PT: f64 = 1.5;
 const END_LABEL_CONNECTOR_STROKE_PT: f64 = 0.6;
@@ -51,6 +54,7 @@ pub(crate) struct RightEdgeEndLabelItem<'a> {
     pub(crate) series_idx: usize,
     pub(crate) text: &'a str,
     pub(crate) color: Rgba,
+    pub(crate) emphasis: SeriesEmphasis,
     pub(crate) metrics: TextBoxMetrics,
     pub(crate) top_offset: f64,
     pub(crate) bottom_offset: f64,
@@ -64,6 +68,7 @@ pub(crate) struct EarlyEndLabelItem<'a> {
     pub(crate) series_idx: usize,
     pub(crate) text: &'a str,
     pub(crate) color: Rgba,
+    pub(crate) emphasis: SeriesEmphasis,
     pub(crate) metrics: TextBoxMetrics,
     pub(crate) top_offset: f64,
     pub(crate) bottom_offset: f64,
@@ -112,9 +117,9 @@ pub(super) fn partition_end_labels<'a>(
     ctx: &CartesianPlotContext<'_>,
     prepared_series: &'a [PreparedSeries],
     last_cat_idx: usize,
-    marker_radius_f64: f64,
 ) -> Result<PartitionedEndLabels<'a>, ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
+    let is_compact = ctx.resolved_viewport.is_compact;
     let mut right_edge: Vec<RightEdgeEndLabelItem<'a>> = Vec::new();
     let mut early_by_idx: BTreeMap<usize, Vec<EarlyEndLabelItem<'a>>> = BTreeMap::new();
     for s in prepared_series {
@@ -122,11 +127,20 @@ pub(super) fn partition_end_labels<'a>(
             continue;
         };
         let clamped_point_y = f64::from(ctx.value_scale.map(s.last_val.clamp(d_min, d_max))?.get());
-        let drew_marker = s
-            .marker
-            .filter(|_| s.last_val >= d_min && s.last_val <= d_max);
+        let drew_marker = s.marker.filter(|_| {
+            s.last_val >= d_min
+                && s.last_val <= d_max
+                && should_draw_series_marker(
+                    s.last_idx,
+                    s.first_idx,
+                    s.last_idx,
+                    s.marker_placement,
+                )
+        });
         let marker_clearance_pt = match drew_marker {
-            Some(shape) => marker_obstacle_extent(shape, marker_radius_f64),
+            Some(shape) => {
+                marker_obstacle_extent(shape, emphasis_marker_radius_pt(s.emphasis, is_compact))
+            }
             None => 0.0,
         };
         if s.last_idx == last_cat_idx {
@@ -134,6 +148,7 @@ pub(super) fn partition_end_labels<'a>(
                 series_idx: s.series_idx,
                 text: &label.text,
                 color: s.color,
+                emphasis: s.emphasis,
                 metrics: label.metrics,
                 top_offset: label.top_offset,
                 bottom_offset: label.bottom_offset,
@@ -148,6 +163,7 @@ pub(super) fn partition_end_labels<'a>(
                     series_idx: s.series_idx,
                     text: &label.text,
                     color: s.color,
+                    emphasis: s.emphasis,
                     metrics: label.metrics,
                     top_offset: label.top_offset,
                     bottom_offset: label.bottom_offset,
@@ -323,7 +339,7 @@ pub(crate) fn emit_right_edge_end_labels(
         let label_color = resolve_legible_label_color(
             item.color,
             canvas.theme.marker_halo_color,
-            canvas.theme.label_color,
+            emphasis_label_fallback_color(item.emphasis, canvas.theme),
         );
         let text_prim_idx = canvas.unclipped_primitives.len();
         canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
@@ -334,7 +350,7 @@ pub(crate) fn emit_right_edge_end_labels(
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::CapCenter,
                 size: value_size,
-                weight: END_LABEL_WEIGHT,
+                weight: emphasis_label_weight(item.emphasis),
                 italic: false,
                 tnum: params.end_label_tnum,
                 color: label_color,
@@ -446,7 +462,7 @@ fn emit_early_label_with_backdrop(
     let label_color = resolve_legible_label_color(
         emit.item.color,
         canvas.theme.marker_halo_color,
-        canvas.theme.label_color,
+        emphasis_label_fallback_color(emit.item.emphasis, canvas.theme),
     );
     let text_prim_idx = canvas.unclipped_primitives.len();
     canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
@@ -457,7 +473,7 @@ fn emit_early_label_with_backdrop(
             anchor: emit.anchor,
             baseline: emit.baseline,
             size: canvas.resolved_viewport.typography.value_size,
-            weight: END_LABEL_WEIGHT,
+            weight: emphasis_label_weight(emit.item.emphasis),
             italic: false,
             tnum: emit.end_label_tnum,
             color: label_color,

@@ -20,6 +20,7 @@ use crate::charts::bars::ClusterSlotLayout;
 use crate::charts::cartesian::{
     CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
 };
+use crate::charts::multi_scenario_lines::series::validate_series_marker_placement;
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList, LabeledRect,
@@ -27,7 +28,9 @@ use crate::charts::scene::{
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
-use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
+use crate::spec::{
+    MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker, StrokeStyle, ValueDomainMode,
+};
 
 pub(crate) use self::bar_label::{
     BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, LabelBackdrop,
@@ -187,6 +190,8 @@ pub struct LineOverlayMark {
     pub color: Option<Rgba>,
     pub line_style: Option<StrokeStyle>,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
     pub show_values: bool,
 }
 
@@ -312,6 +317,7 @@ pub(super) fn reference_line_legend_entry(
         swatch: LegendSwatch::Line {
             style: line_style.unwrap_or(StrokeStyle::Dashed),
             marker: None,
+            emphasis: SeriesEmphasis::Secondary,
         },
     })
 }
@@ -422,6 +428,7 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
                         swatch: LegendSwatch::Line {
                             style: style.line_style,
                             marker: style.marker,
+                            emphasis: style.emphasis,
                         },
                     });
                 }
@@ -854,6 +861,12 @@ pub(crate) fn validate_marks(
                 if let Some(text) = lo.label.as_deref() {
                     validate_chart_text("marks", &format!("marks[{idx}].label"), text)?;
                 }
+                validate_series_marker_placement(
+                    "marks",
+                    &format!("marks[{idx}]"),
+                    lo.marker,
+                    lo.marker_placement,
+                )?;
             }
         }
     }
@@ -896,8 +909,6 @@ pub(crate) fn collect_fixed_mark_marker_obstacles(
     let is_compact = ctx.resolved_viewport.is_compact;
     let plot_aabb = Aabb::from_rect(ctx.plot_box);
     let pm_radius = point_marker::point_marker_radius_f64(is_compact);
-    let line_marker_radius =
-        crate::charts::multi_scenario_lines::series::line_marker_radius_pt(is_compact);
     let callout_dot_r = callout_dot_outer_radius_pt(is_compact);
     let mut line_overlay_idx = 0_usize;
 
@@ -925,7 +936,6 @@ pub(crate) fn collect_fixed_mark_marker_obstacles(
                     ctx,
                     lo,
                     overlay_idx,
-                    line_marker_radius,
                     plot_aabb,
                     &mut obstacles,
                 )?;
@@ -1065,6 +1075,7 @@ mod fixed_obstacle_and_pill_tests {
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
+            chrome: crate::charts::cartesian::CartesianChrome::default(),
             top_pad: Pt::ZERO,
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
@@ -1125,6 +1136,8 @@ mod fixed_obstacle_and_pill_tests {
                     color: None,
                     line_style: None,
                     marker: SeriesMarker::Auto,
+                    emphasis: SeriesEmphasis::Secondary,
+                    marker_placement: None,
                     show_values: false,
                 }),
                 ChartMark::LineOverlay(LineOverlayMark {
@@ -1139,6 +1152,8 @@ mod fixed_obstacle_and_pill_tests {
                     color: None,
                     line_style: None,
                     marker: SeriesMarker::Auto,
+                    emphasis: SeriesEmphasis::Secondary,
+                    marker_placement: None,
                     show_values: false,
                 }),
                 ChartMark::Callout(CalloutMark {
@@ -1229,6 +1244,7 @@ mod fixed_obstacle_and_pill_tests {
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
+            chrome: crate::charts::cartesian::CartesianChrome::default(),
             top_pad: Pt::ZERO,
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
@@ -1288,6 +1304,8 @@ mod fixed_obstacle_and_pill_tests {
                 color: Some(rgb(220, 38, 38)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Secondary,
+                marker_placement: None,
                 show_values: false,
             })];
             let mut label_boxes = vec![PrimaryLabelEntry::new(

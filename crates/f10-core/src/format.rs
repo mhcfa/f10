@@ -80,6 +80,12 @@ enum PositiveSignPolicy {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum AffixMode {
+    Full,
+    Bare,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SigFigNormalization {
     Excel15,
     Exact,
@@ -223,18 +229,26 @@ impl ValueFormatSpec {
 
     /// Formats a finite `f64` according to this format specification.
     pub fn format(&self, value: f64) -> Result<String, FormatError> {
-        self.format_inner(value, PositiveSignPolicy::SpecDefault)
+        self.format_inner(value, PositiveSignPolicy::SpecDefault, AffixMode::Full)
+    }
+
+    /// Formats a finite `f64` without leading prefix, currency prefix, `%`, or suffix while
+    /// retaining percent `x100` scaling, `PercentageOverflow` checks, grouping, decimals,
+    /// `-0.0` normalization, and sign formatting (`-`, `+`, or accounting parentheses).
+    pub fn format_bare(&self, value: f64) -> Result<String, FormatError> {
+        self.format_inner(value, PositiveSignPolicy::SpecDefault, AffixMode::Bare)
     }
 
     /// Formats a finite `f64` as a signed delta (`+` on positive, spec sign on negative, unsigned zero).
     pub fn format_signed_delta(&self, value: f64) -> Result<String, FormatError> {
-        self.format_inner(value, PositiveSignPolicy::ForcePlus)
+        self.format_inner(value, PositiveSignPolicy::ForcePlus, AffixMode::Full)
     }
 
     fn format_inner(
         &self,
         value: f64,
         positive_sign: PositiveSignPolicy,
+        affix_mode: AffixMode,
     ) -> Result<String, FormatError> {
         if !value.is_finite() {
             return Err(FormatError::NonFiniteValue);
@@ -256,24 +270,35 @@ impl ValueFormatSpec {
             self.grouping,
             SigFigNormalization::Excel15,
         );
-        let percent_str = match self.kind {
-            FormatKind::Percent => "%",
-            FormatKind::Default | FormatKind::Fixed | FormatKind::Integer => "",
+        let (leading_prefix, currency_prefix, suffix, percent_str) = match affix_mode {
+            AffixMode::Full => {
+                let pct = match self.kind {
+                    FormatKind::Percent => "%",
+                    FormatKind::Default | FormatKind::Fixed | FormatKind::Integer => "",
+                };
+                (
+                    self.leading_prefix.as_str(),
+                    self.currency_prefix.as_str(),
+                    self.suffix.as_str(),
+                    pct,
+                )
+            }
+            AffixMode::Bare => ("", "", "", ""),
         };
 
         if is_zero {
             let mut out = String::with_capacity(
-                self.leading_prefix.len()
-                    + self.currency_prefix.len()
+                leading_prefix.len()
+                    + currency_prefix.len()
                     + digits.len()
                     + percent_str.len()
-                    + self.suffix.len(),
+                    + suffix.len(),
             );
-            out.push_str(&self.leading_prefix);
-            out.push_str(&self.currency_prefix);
+            out.push_str(leading_prefix);
+            out.push_str(currency_prefix);
             out.push_str(&digits);
             out.push_str(percent_str);
-            out.push_str(&self.suffix);
+            out.push_str(suffix);
             return Ok(out);
         }
 
@@ -281,37 +306,37 @@ impl ValueFormatSpec {
             match self.sign {
                 SignMode::AccountingParens => {
                     let mut out = String::with_capacity(
-                        self.leading_prefix.len()
-                            + self.currency_prefix.len()
+                        leading_prefix.len()
+                            + currency_prefix.len()
                             + digits.len()
                             + percent_str.len()
-                            + self.suffix.len()
+                            + suffix.len()
                             + 2,
                     );
-                    out.push_str(&self.leading_prefix);
+                    out.push_str(leading_prefix);
                     out.push('(');
-                    out.push_str(&self.currency_prefix);
+                    out.push_str(currency_prefix);
                     out.push_str(&digits);
                     out.push_str(percent_str);
-                    out.push_str(&self.suffix);
+                    out.push_str(suffix);
                     out.push(')');
                     Ok(out)
                 }
                 SignMode::MinusOnly | SignMode::AlwaysPlus => {
                     let mut out = String::with_capacity(
-                        self.leading_prefix.len()
+                        leading_prefix.len()
                             + 1
-                            + self.currency_prefix.len()
+                            + currency_prefix.len()
                             + digits.len()
                             + percent_str.len()
-                            + self.suffix.len(),
+                            + suffix.len(),
                     );
-                    out.push_str(&self.leading_prefix);
+                    out.push_str(leading_prefix);
                     out.push('-');
-                    out.push_str(&self.currency_prefix);
+                    out.push_str(currency_prefix);
                     out.push_str(&digits);
                     out.push_str(percent_str);
-                    out.push_str(&self.suffix);
+                    out.push_str(suffix);
                     Ok(out)
                 }
             }
@@ -324,21 +349,21 @@ impl ValueFormatSpec {
                 },
             };
             let mut out = String::with_capacity(
-                self.leading_prefix.len()
+                leading_prefix.len()
                     + usize::from(emit_plus)
-                    + self.currency_prefix.len()
+                    + currency_prefix.len()
                     + digits.len()
                     + percent_str.len()
-                    + self.suffix.len(),
+                    + suffix.len(),
             );
-            out.push_str(&self.leading_prefix);
+            out.push_str(leading_prefix);
             if emit_plus {
                 out.push('+');
             }
-            out.push_str(&self.currency_prefix);
+            out.push_str(currency_prefix);
             out.push_str(&digits);
             out.push_str(percent_str);
-            out.push_str(&self.suffix);
+            out.push_str(suffix);
             Ok(out)
         }
     }
@@ -1124,5 +1149,63 @@ mod tests {
             grouped_0.format(1_234_567_890_123_456.0).unwrap(),
             "1,234,567,890,123,460"
         );
+    }
+
+    #[test]
+    fn format_bare_strips_affixes_while_retaining_scaling_signs_grouping_and_errors() {
+        let usd = ValueFormatSpec::parse("${:,.1f}M").unwrap();
+        assert_eq!(usd.format_bare(1234.56).unwrap(), "1,234.6");
+        assert_eq!(usd.format_bare(-45.0).unwrap(), "-45.0");
+        assert_eq!(usd.format_bare(0.0).unwrap(), "0.0");
+        assert_eq!(usd.format_bare(-0.0).unwrap(), "0.0");
+        assert_eq!(usd.format_bare(-0.001).unwrap(), "0.0");
+
+        let acct = ValueFormatSpec::parse("${:(,.0f}M").unwrap();
+        assert_eq!(acct.format_bare(-45.0).unwrap(), "(45)");
+        assert_eq!(acct.format_bare(45.0).unwrap(), "45");
+        assert_eq!(acct.format_bare(0.0).unwrap(), "0");
+        assert_eq!(acct.format_bare(-0.001).unwrap(), "0");
+
+        let prefixed_plus = ValueFormatSpec::parse("Rev: US${:+.0f}M").unwrap();
+        assert_eq!(prefixed_plus.format_bare(45.0).unwrap(), "+45");
+        assert_eq!(prefixed_plus.format_bare(-45.0).unwrap(), "-45");
+        assert_eq!(prefixed_plus.format_bare(0.0).unwrap(), "0");
+
+        let pct_1 = ValueFormatSpec::parse("{:.1%}").unwrap();
+        assert_eq!(pct_1.format_bare(0.342).unwrap(), "34.2");
+        assert_eq!(pct_1.format_bare(-0.342).unwrap(), "-34.2");
+        assert_eq!(pct_1.format_bare(0.0).unwrap(), "0.0");
+        assert_eq!(
+            pct_1.format_bare(1e308).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+        assert_eq!(
+            pct_1.format_bare(-1e308).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+
+        let pct_0 = ValueFormatSpec::parse("{:.0%}").unwrap();
+        assert_eq!(pct_0.format_bare(0.5).unwrap(), "50");
+        assert_eq!(pct_0.format_bare(-0.25).unwrap(), "-25");
+
+        let mult = ValueFormatSpec::parse("{:.1f}x").unwrap();
+        assert_eq!(mult.format_bare(12.5).unwrap(), "12.5");
+        assert_eq!(mult.format_bare(-3.25).unwrap(), "-3.3");
+
+        let bps = ValueFormatSpec::parse("{:,d} bps").unwrap();
+        assert_eq!(bps.format_bare(1250.0).unwrap(), "1,250");
+        assert_eq!(bps.format_bare(-50.0).unwrap(), "-50");
+        assert_eq!(bps.format_bare(-0.1).unwrap(), "0");
+
+        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                usd.format_bare(non_finite).unwrap_err(),
+                FormatError::NonFiniteValue
+            );
+            assert_eq!(
+                pct_1.format_bare(non_finite).unwrap_err(),
+                FormatError::NonFiniteValue
+            );
+        }
     }
 }

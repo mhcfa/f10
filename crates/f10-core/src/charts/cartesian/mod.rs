@@ -8,7 +8,7 @@ mod xy;
 use std::num::NonZeroUsize;
 
 pub(crate) use self::xy::{
-    BubbleSizeLegendSample, BubbleSizeLegendSpec, XyCartesianFrameSpec, XyPlotContext,
+    BubbleSizeLegendSample, BubbleSizeLegendSpec, XyCartesianFrameSpec, XyChrome, XyPlotContext,
     render_xy_cartesian_frame_with_premeasured,
 };
 #[cfg(test)]
@@ -35,7 +35,7 @@ use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt, Rect};
 pub(crate) use crate::spec::{ChartLegendLoc, ValueDomainMode};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{ChartVisibility, Rgba, StrokeStyle, TickUnitMode, XAxisPosition};
 use crate::text::{FontMeasurer, MissingGlyph, format_missing_glyphs_message};
 
 use self::axis::{
@@ -81,6 +81,47 @@ impl ChartOrientation {
     }
 }
 
+/// Shared frame-subtraction, spine/zero-baseline, tick-mark, X-axis placement, and tick-unit
+/// controls across all 10 categorical Cartesian chart presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CartesianChrome {
+    pub value_axis: ChartVisibility,
+    pub gridlines: ChartVisibility,
+    pub axis_spine: ChartVisibility,
+    pub zero_baseline: ChartVisibility,
+    pub tick_marks: ChartVisibility,
+    pub x_axis_position: XAxisPosition,
+    pub tick_units: TickUnitMode,
+}
+
+impl Default for CartesianChrome {
+    fn default() -> Self {
+        Self {
+            value_axis: ChartVisibility::Visible,
+            gridlines: ChartVisibility::Visible,
+            axis_spine: ChartVisibility::Visible,
+            zero_baseline: ChartVisibility::Visible,
+            tick_marks: ChartVisibility::Hidden,
+            x_axis_position: XAxisPosition::Bottom,
+            tick_units: TickUnitMode::All,
+        }
+    }
+}
+
+/// Returns the density-scaled tick mark length (`3.5pt` regular / `2.5pt` compact) when
+/// `tick_marks == Visible`, else `0.0`.
+pub(crate) const fn tick_mark_len_for_viewport(
+    resolved_vp: ResolvedChartViewport,
+    tick_marks: ChartVisibility,
+) -> f64 {
+    match tick_marks {
+        ChartVisibility::Visible => {
+            FrameSpacing::for_density(ViewportDensity::from_resolved(resolved_vp)).tick_mark_len
+        }
+        ChartVisibility::Hidden => 0.0,
+    }
+}
+
 /// Secondary right-hand linear value-axis specification (vertical Cartesian frames only).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SecondaryValueAxisSpec {
@@ -111,6 +152,7 @@ pub struct CartesianFrameSpec {
     pub legend_entries: Vec<LegendEntry>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub top_pad: Pt,
     pub bottom_pad: Pt,
     pub right_pad: Pt,
@@ -148,6 +190,7 @@ pub(crate) struct CartesianPlotContext<'a> {
     pub external_legend_boxes: &'a [ExternalLegendBox],
     pub frame_label_boxes: &'a [Rect],
     pub category_tick_boxes: &'a [LabeledRect],
+    pub bottom_tick_mark_len: f64,
     pub corner_legend_overlaps_series: bool,
     pub theme: &'a ChartTheme,
     pub fonts: &'a dyn FontMeasurer,
@@ -524,6 +567,13 @@ where
         )?;
     }
 
+    let bottom_tick_mark_len = match spec.orientation {
+        ChartOrientation::Vertical => {
+            tick_mark_len_for_viewport(solved.resolved_viewport, spec.chrome.tick_marks)
+        }
+        ChartOrientation::Horizontal => 0.0,
+    };
+
     let mut ctx = CartesianPlotContext {
         plot_box,
         resolved_viewport: solved.resolved_viewport,
@@ -538,6 +588,7 @@ where
         external_legend_boxes: &external_legend_boxes,
         frame_label_boxes: &frame_label_boxes,
         category_tick_boxes: &category_tick_boxes,
+        bottom_tick_mark_len,
         corner_legend_overlaps_series: false,
         theme,
         fonts,
@@ -620,6 +671,7 @@ where
     emit_gridlines_and_axes(
         &mut primitives,
         spec.orientation,
+        spec.chrome,
         plot_box,
         &solved.domain,
         &value_scale,

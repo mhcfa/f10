@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::cartesian::{
-    ChartLegendLoc, LegendEntry, LegendSwatch, ValueDomainMode, XyCartesianFrameSpec,
+    ChartLegendLoc, LegendEntry, LegendSwatch, ValueDomainMode, XyCartesianFrameSpec, XyChrome,
     render_xy_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
@@ -62,6 +62,7 @@ pub struct ScatterInput {
     pub y_domain_mode: Option<ValueDomainMode>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<XyChartMark>,
 }
 
@@ -207,6 +208,7 @@ pub fn render_scatter(
         legend_loc,
         legend_ncol: spec.legend_ncol,
         size_legend: None,
+        chrome: spec.chrome,
         top_pad: Pt::ZERO,
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,

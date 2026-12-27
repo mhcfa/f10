@@ -1094,3 +1094,152 @@ fn c02_scenario_1_and_7_theme_slots_and_variance_bridge_pass1_validation() {
     assert_eq!(err.code(), ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
 }
+
+#[test]
+fn editorial_tier_1a_pass1_highlights_step_color_vertical_chrome_and_tick_units() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{ChartVisibility, TickUnitMode, XAxisPosition};
+
+    let base = chart_doc_base();
+
+    // 1. Valid timelineBars with highlights, vertical chrome (including valueAxis: hidden + tickMarks: visible),
+    //    and tickUnits: topOnly lowers cleanly.
+    let mut valid_tb = base.clone();
+    valid_tb["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2", "Q3", "Q4"],
+        "values": [10.0, 25.0, 18.0, 40.0],
+        "forecastStart": 3,
+        "highlights": [
+            { "indices": [0, 2], "color": "accent", "label": "Promo" },
+            { "indices": [3], "color": "#dc2626" }
+        ],
+        "valueFmt": "${:.0f}M",
+        "valueAxis": "hidden",
+        "gridlines": "hidden",
+        "axisSpine": "hidden",
+        "zeroBaseline": "visible",
+        "tickMarks": "visible",
+        "tickUnits": "topOnly"
+    });
+    let validated = ingest_value(&valid_tb).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart");
+    };
+    let ValidatedChartSpec::TimelineBars(ref tb) = chart.spec else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb.highlights.len(), 2);
+    assert_eq!(tb.highlights[0].indices, vec![0, 2]);
+    assert_eq!(tb.highlights[0].label.as_deref(), Some("Promo"));
+    assert_eq!(tb.highlights[1].indices, vec![3]);
+    assert_eq!(tb.highlights[1].label, None);
+    assert_eq!(tb.chrome.value_axis, ChartVisibility::Hidden);
+    assert_eq!(tb.chrome.gridlines, ChartVisibility::Hidden);
+    assert_eq!(tb.chrome.axis_spine, ChartVisibility::Hidden);
+    assert_eq!(tb.chrome.zero_baseline, ChartVisibility::Visible);
+    assert_eq!(tb.chrome.tick_marks, ChartVisibility::Visible);
+    assert_eq!(tb.chrome.x_axis_position, XAxisPosition::Bottom);
+    assert_eq!(tb.chrome.tick_units, TickUnitMode::TopOnly);
+
+    // 2. timelineBars.highlights validation errors and exact astPaths.
+    for (highlights_json, expected_code, expected_path) in [
+        (
+            json!([{ "indices": [], "color": "accent" }]),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.highlights[0].indices",
+        ),
+        (
+            json!([{ "indices": [0, 4], "color": "accent" }]),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.highlights[0].indices[1]",
+        ),
+        (
+            json!([{ "indices": [1, 1], "color": "accent" }]),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.highlights[0].indices[1]",
+        ),
+        (
+            json!([
+                { "indices": [0, 2], "color": "accent" },
+                { "indices": [2], "color": "#dc2626" }
+            ]),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.highlights[1].indices[0]",
+        ),
+        (
+            json!([{ "indices": [0], "color": "noSuchToken" }]),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.spec.highlights[0].color",
+        ),
+        (
+            json!([{ "indices": [0], "color": "#zzzzzz" }]),
+            ErrorCode::InvalidColor,
+            "pages[0].root.spec.highlights[0].color",
+        ),
+        (
+            json!([{ "indices": [0], "color": "accent", "label": "Bad\nLine" }]),
+            ErrorCode::ControlCharacter,
+            "pages[0].root.spec.highlights[0].label",
+        ),
+        (
+            json!([{ "indices": [0], "color": "accent", "label": "   " }]),
+            ErrorCode::InvalidValue,
+            "pages[0].root.spec.highlights[0].label",
+        ),
+    ] {
+        let mut bad = valid_tb.clone();
+        bad["pages"][0]["root"]["spec"]["highlights"] = highlights_json;
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), expected_code, "{expected_path}");
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 3. varianceBridge step `color` validation (token, hex, unknown token, malformed hex).
+    let mut valid_vb = base.clone();
+    valid_vb["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [
+            { "label": "Start", "kind": "total", "value": 100.0, "color": "accent" },
+            { "label": "Shock", "kind": "delta", "value": -20.0, "color": "#dc2626" },
+            { "label": "End", "kind": "total", "value": 80.0 }
+        ],
+        "tickUnits": "topOnly"
+    });
+    let validated_vb = ingest_value(&valid_vb).unwrap();
+    let ValidatedNode::Chart(ref vb_chart) = validated_vb.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart");
+    };
+    let ValidatedChartSpec::VarianceBridge(ref vb) = vb_chart.spec else {
+        panic!("expected VarianceBridge");
+    };
+    assert!(vb.steps[0].color.is_some());
+    assert!(vb.steps[1].color.is_some());
+    assert!(vb.steps[2].color.is_none());
+    assert_eq!(vb.chrome.tick_units, TickUnitMode::TopOnly);
+
+    for (bad_color, expected_code) in [
+        ("missingColor", ErrorCode::UnknownColorToken),
+        ("#12345", ErrorCode::InvalidColor),
+    ] {
+        let mut bad = valid_vb.clone();
+        bad["pages"][0]["root"]["spec"]["steps"][1]["color"] = json!(bad_color);
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps[1].color"));
+    }
+
+    // 4. tickUnits: topOnly still catches eager percent overflow on non-terminal bare ticks.
+    let mut pct_ovf = base;
+    pct_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1"],
+        "values": [0.5],
+        "valueFmt": "{:.0%}",
+        "yLim": { "min": -1.0e307, "max": 1.0 },
+        "tickUnits": "topOnly"
+    });
+    let err = ingest_value(&pct_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
+}

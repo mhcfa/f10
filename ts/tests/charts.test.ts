@@ -11,6 +11,7 @@ import {
   FontSet,
   appendFallbackFonts,
   areaSeries,
+  barHighlight,
   barSeries,
   box,
   bridgeDelta,
@@ -67,6 +68,8 @@ import {
   xBand,
   xReferenceLine,
   xyCallout,
+  xyLineSeries,
+  xyLines,
   xyPointMarker,
   yBand,
   yReferenceLine,
@@ -1212,7 +1215,7 @@ describe("C02 Scenario 9: varianceBridge WASM E2E, scoped light/dark themes, f64
             type: "chart",
             spec: {
               type: "varianceBridge",
-              steps: [{ label: "A", kind: "total", value: 10, color: "ink" }],
+              steps: [{ label: "A", kind: "total", value: 10, extraStepField: true }],
             },
           },
         },
@@ -7051,6 +7054,308 @@ describe("multiScenarioLines interior null gapMode", () => {
         () => Reflect.apply(compile, undefined, [makeRawDoc(badSpec)]),
         "INVALID_JSON",
       );
+    }
+  });
+});
+
+describe("Editorial Tier 1a (Scenarios 1–9): E2E WASM frame subtraction, top X-axis, topOnly units, emphasis, and highlights", () => {
+  it("compiles editorial vertical, bridge, line, horizontal, and XY charts cleanly to deterministic PDF/PPTX/PNG and enforces Pass 1 rejections", () => {
+    const light = makeLightTheme();
+
+    const buildEditorialDeck = () =>
+      document({
+        defaultPageSize: pageSize("16:9", "landscape"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "editorial-vertical", fill: "canvas" },
+            box(
+              { padding: 24 },
+              grid(
+                {
+                  cols: 2,
+                  rows: [{ type: "fr", weight: 1 }],
+                  colGap: 20,
+                  align: "stretch",
+                  valign: "stretch",
+                },
+                [
+                  gridItem(
+                    { col: 0, row: 0 },
+                    chart(
+                      timelineBars({
+                        categories: ["FY22", "FY23", "FY24", "FY25E"],
+                        values: [120, 155, 210, 260],
+                        forecastStart: 3,
+                        highlights: [barHighlight([2], "#DC2626", { label: "Breakout" })],
+                        axisLabel: "$ millions",
+                        valueFmt: "${:,.0f}M",
+                        valueAxis: "hidden",
+                        gridlines: "hidden",
+                        axisSpine: "visible",
+                        zeroBaseline: "hidden",
+                        tickMarks: "visible",
+                        tickUnits: "topOnly",
+                        marks: [
+                          lineOverlay({
+                            values: [18, 20, 24, 27],
+                            axis: { type: "secondary", axisLabel: "Margin %", valueFmt: "{:.0f}%" },
+                            label: "EBIT %",
+                            emphasis: "primary",
+                            marker: "circle",
+                            markerPlacement: "endpoints",
+                            showValues: true,
+                          }),
+                        ],
+                      }),
+                      { label: "ed-bars" },
+                    ),
+                  ),
+                  gridItem(
+                    { col: 1, row: 0 },
+                    chart(
+                      varianceBridge({
+                        steps: [
+                          bridgeTotal("FY23", 100, { color: "ink" }),
+                          bridgeDelta("Price", 24),
+                          bridgeDelta("FX", -11, { color: "#D97706" }),
+                          bridgeTotal("FY24", 113),
+                        ],
+                        valueFmt: "${:,.0f}M",
+                        gridlines: "hidden",
+                        axisSpine: "hidden",
+                        zeroBaseline: "visible",
+                        tickMarks: "visible",
+                        tickUnits: "topOnly",
+                      }),
+                      { label: "ed-bridge" },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          page(
+            { id: "editorial-lines-horiz-xy", fill: "canvas" },
+            box(
+              { padding: 24 },
+              grid(
+                {
+                  cols: 3,
+                  rows: [{ type: "fr", weight: 1 }],
+                  colGap: 16,
+                  align: "stretch",
+                  valign: "stretch",
+                },
+                [
+                  gridItem(
+                    { col: 0, row: 0 },
+                    chart(
+                      multiScenarioLines({
+                        categories: ["Q1", "Q2", "Q3", "Q4"],
+                        series: [
+                          lineSeries("Focus", [12, 16, 21, 28], {
+                            emphasis: "primary",
+                            marker: "circle",
+                            markerPlacement: "last",
+                          }),
+                          lineSeries("Peer A", [10, 12, 13, 15], {
+                            emphasis: "muted",
+                            marker: "square",
+                            markerPlacement: "endpoints",
+                          }),
+                        ],
+                        valueFmt: "{:.0f}%",
+                        tickUnits: "topOnly",
+                        tickMarks: "visible",
+                        endLabels: "nameAndValue",
+                      }),
+                      { label: "ed-lines" },
+                    ),
+                  ),
+                  gridItem(
+                    { col: 1, row: 0 },
+                    chart(
+                      horizontalBars({
+                        categories: ["North America", "EMEA", "APAC"],
+                        values: [48, 31, 21],
+                        axisLabel: "Revenue share",
+                        valueFmt: "{:.0f}%",
+                        gridlines: "hidden",
+                        axisSpine: "visible",
+                        tickMarks: "visible",
+                        xAxisPosition: "top",
+                        tickUnits: "topOnly",
+                      }),
+                      { label: "ed-horiz" },
+                    ),
+                  ),
+                  gridItem(
+                    { col: 2, row: 0 },
+                    chart(
+                      xyLines({
+                        series: [
+                          xyLineSeries(
+                            "Cohort 24",
+                            [
+                              { x: 0, y: 0.02 },
+                              { x: 6, y: 0.09 },
+                              { x: 12, y: 0.16 },
+                            ],
+                            { emphasis: "primary", marker: "circle", markerPlacement: "last" },
+                          ),
+                          xyLineSeries(
+                            "Cohort 22",
+                            [
+                              { x: 0, y: 0.01 },
+                              { x: 6, y: 0.05 },
+                              { x: 12, y: 0.08 },
+                            ],
+                            { emphasis: "muted", marker: "none" },
+                          ),
+                        ],
+                        xAxisLabel: "Months",
+                        yAxisLabel: "Loss Rate",
+                        xValueFmt: "{:.0f}m",
+                        yValueFmt: "{:.0%}",
+                        gridlines: "horizontal",
+                        ySpine: "hidden",
+                        zeroBaseline: "horizontal",
+                        tickMarks: "x",
+                        xAxisPosition: "top",
+                        tickUnits: "topOnly",
+                        endLabels: "name",
+                      }),
+                      { label: "ed-xy" },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildEditorialDeck());
+    using compiledB = compile(buildEditorialDeck());
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    // Deterministic PDF, PPTX, and PNG across runs.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+    expect(compiledA.emitPptx()).toEqual(compiledB.emitPptx());
+    expect(compiledA.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(2, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(2, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Verify topOnly tick formatting reaches PPTX text runs (top/right tick keeps `%`, earlier ticks bare).
+    const pptxZip = parseZip(compiledA.emitPptx());
+    const slide2Xml = pptxZip.readText("ppt/slides/slide2.xml");
+    expect(slide2Xml).toContain("<a:t>50%</a:t>");
+    expect(slide2Xml).toContain("<a:t>0</a:t>");
+
+    // Pass 1 WASM error contracts with exact astPaths.
+    const wrapSpec = (spec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 440, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p", fill: "canvas" }, chart(spec))],
+      });
+
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            horizontalBars({
+              categories: ["A"],
+              values: [10],
+              valueAxis: "hidden",
+              tickMarks: "visible",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.tickMarks",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            scatter({
+              series: [scatterSeries("A", [{ x: 1, y: 2 }])],
+              xAxis: "hidden",
+              tickMarks: "x",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.tickMarks",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            multiScenarioLines({
+              categories: ["Q1", "Q2"],
+              series: [lineSeries("A", [1, 2], { marker: "none", markerPlacement: "last" })],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].markerPlacement",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["Q1", "Q2"],
+              values: [10, 20],
+              highlights: [barHighlight([0, 0], "accent")],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.highlights[0].indices[1]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["Q1"],
+              values: [10],
+              highlights: [barHighlight([0], "noSuchToken")],
+            }),
+          ),
+        ),
+      "UNKNOWN_COLOR_TOKEN",
+      "pages[0].root.spec.highlights[0].color",
+    );
+
+    // Raw JSON chrome keys on non-Cartesian presets and xAxisPosition on vertical fail with INVALID_JSON.
+    const makeRaw = (spec: Record<string, unknown>) => ({
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [{ type: "page", id: "bad", root: { type: "chart", spec } }],
+    });
+    for (const badSpec of [
+      { type: "timelineBars", categories: ["Q1"], values: [10], xAxisPosition: "top" },
+      { type: "pie", slices: [{ label: "A", value: 1 }], gridlines: "hidden" },
+      { type: "donut", slices: [{ label: "A", value: 1 }], tickUnits: "topOnly" },
+      { type: "treemap", items: [{ label: "A", value: 1 }], valueAxis: "hidden" },
+    ]) {
+      expectF10Error(() => Reflect.apply(compile, undefined, [makeRaw(badSpec)]), "INVALID_JSON");
     }
   });
 });

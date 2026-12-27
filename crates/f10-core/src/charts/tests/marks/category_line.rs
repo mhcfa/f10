@@ -129,6 +129,8 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
                 line_style: Some(StrokeStyle::Dotted),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let tb_out = render_timeline_bars(&tb_input, vp_reg, &theme, &shaper).unwrap();
     assert!(tb_out.diagnostics.is_empty(), "{:?}", tb_out.diagnostics);
@@ -219,6 +221,8 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
             color: None,
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -248,6 +252,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let msl_out = render_multi_scenario_lines(&msl_input, vp_reg, &theme, &shaper).unwrap();
     assert!(msl_out.diagnostics.is_empty(), "{:?}", msl_out.diagnostics);
@@ -308,6 +313,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_out = render_horizontal_bars(&hb_input, vp_reg, &theme, &shaper).unwrap();
     assert!(hb_out.diagnostics.is_empty(), "{:?}", hb_out.diagnostics);
@@ -408,6 +414,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
             color: Some(c_start),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_out = render_football_field(&ff_input, vp_reg, &theme, &shaper).unwrap();
     assert!(ff_out.diagnostics.is_empty(), "{:?}", ff_out.diagnostics);
@@ -459,6 +466,8 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let tb_auto_with = TimelineBarsInput {
         marks: vec![cat_mark.clone()],
@@ -515,6 +524,7 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_auto_with = HorizontalBarsInput {
         marks: vec![cat_mark],
@@ -606,6 +616,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
 
     let ref_first = render_timeline_bars(
@@ -697,6 +709,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             ChartMark::CategoryLine(CategoryLineMark {
                 category_index: 2,
@@ -732,6 +746,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let z_out = render_timeline_bars(&z_chart, vp, &theme, &shaper).unwrap();
     let z_clipped = clipped_children_for_plot(&z_out.scene.primitives, z_out.scene.plot_box);
@@ -797,6 +813,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![co_mark.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -830,6 +848,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 }),
                 co_mark,
             ],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -926,6 +946,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let gap_out = render_timeline_bars(&gap_chart, vp, &theme, &shaper).unwrap();
     assert!(gap_out.diagnostics.is_empty(), "{:?}", gap_out.diagnostics);
@@ -1000,6 +1022,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 color: Some(cat_color),
                 line_style: None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -1049,6 +1073,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 color: Some(cat_color),
                 line_style: None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -1119,6 +1145,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                     line_style: None,
                 }),
             ],
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -1200,6 +1227,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dotted,
                     marker: None,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
                 },
             },
             LegendEntry {
@@ -1208,6 +1236,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Solid,
                     marker: None,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
                 },
             },
             LegendEntry {
@@ -1216,6 +1245,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dashed,
                     marker: None,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
                 },
             },
         ]
@@ -1266,6 +1296,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                     line_style: None,
                 }),
             ],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -1295,11 +1327,13 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                     label: "Start".to_owned(),
                     kind: BridgeStepKind::Total,
                     value: 100.0,
+                    color: None,
                 },
                 VarianceBridgeStepInput {
                     label: "Gain".to_owned(),
                     kind: BridgeStepKind::Delta,
                     value: 25.0,
+                    color: None,
                 },
             ],
             total_color: None,
@@ -1316,6 +1350,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             legend_loc: None,
             legend_ncol: None,
             marks: vec![legend_cat.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -1351,6 +1386,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                     color: None,
                     line_style: None,
                     marker: SeriesMarker::Auto,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 },
                 LineSeriesInput {
                     name: "Base".to_owned(),
@@ -1358,6 +1395,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                     color: None,
                     line_style: None,
                     marker: SeriesMarker::Auto,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 },
             ],
             forecast_start: None,
@@ -1371,6 +1410,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             legend_loc: None,
             legend_ncol: None,
             marks: vec![legend_cat],
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -1423,6 +1463,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 color: None,
                 line_style: None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         tiny_vp,
         &theme,
@@ -1467,6 +1509,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 color: None,
                 line_style: None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -1502,6 +1546,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
         bottom_pad: crate::geometry::Pt::ZERO,
         right_pad: crate::geometry::Pt::ZERO,
         left_pad: crate::geometry::Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     crate::charts::render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
         let obs = collect_fixed_mark_marker_obstacles(

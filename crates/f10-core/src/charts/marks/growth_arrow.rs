@@ -29,7 +29,8 @@ use crate::charts::marks::{
     ChartMark, GrowthArrowMark, LineOverlayAxis, OverlayMarksOutcome, resolve_growth_arrow_color,
 };
 use crate::charts::multi_scenario_lines::series::{
-    line_marker_radius_pt, line_stroke_width_pt, marker_obstacle_extent,
+    emphasis_marker_radius_pt, emphasis_stroke_width_pt, marker_obstacle_extent,
+    should_draw_series_marker, sparse_non_null_bounds,
 };
 use crate::charts::scales::{BandScale, normalize_f64_zero};
 use crate::charts::scene::{
@@ -339,6 +340,11 @@ pub(crate) enum GrowthArrowPrimaryLabels<'a> {
     /// Explicit-`y_lim` vertical bar label demands solved jointly with `growthArrow` pads in one
     /// unpadded plot-box probe, replacing `frame_spec.top_pad` / `frame_spec.bottom_pad`.
     ExplicitVerticalBarDemands(&'a [VerticalLabelDemand]),
+    /// Auto-domain without immediate `bottom_pad` reservation (covering both `lo < 0.0` and
+    /// `lo == 0.0` cases such as non-negative `varianceBridge` negative deltas) with visible
+    /// bottom tick marks: `Below`-only demands checked so `bottom_pad` stays `0.0` unless a
+    /// `Below` label spills past `plot_bottom`.
+    AutoBelowTickGuard(&'a [VerticalLabelDemand]),
     ReservedOrAbsent,
 }
 
@@ -426,11 +432,26 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             ChartOrientation::Vertical | ChartOrientation::Horizontal,
             GrowthArrowPrimaryLabels::Unreserved
             | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
+            | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+            | GrowthArrowPrimaryLabels::ReservedOrAbsent,
+        ) => None,
+    };
+    let raw_auto_below = match (frame_spec.orientation, primary_labels) {
+        (ChartOrientation::Vertical, GrowthArrowPrimaryLabels::AutoBelowTickGuard(demands))
+            if !demands.is_empty() =>
+        {
+            Some(demands)
+        }
+        (
+            ChartOrientation::Vertical | ChartOrientation::Horizontal,
+            GrowthArrowPrimaryLabels::Unreserved
+            | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
+            | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
             | GrowthArrowPrimaryLabels::ReservedOrAbsent,
         ) => None,
     };
     let has_growth_arrow = marks.iter().any(ChartMark::is_growth_arrow);
-    if !has_growth_arrow && raw_explicit.is_none() {
+    if !has_growth_arrow && raw_explicit.is_none() && raw_auto_below.is_none() {
         return Ok(());
     }
 
@@ -480,7 +501,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         }
     }
 
-    if active_explicit.is_none() && measured_arrows.is_empty() {
+    if active_explicit.is_none() && raw_auto_below.is_none() && measured_arrows.is_empty() {
         return Ok(());
     }
 
@@ -565,7 +586,11 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             compute_side_pad(&low_lanes, metrics),
         )
     };
-    if active_explicit.is_none() && high_pad_full == 0.0 && low_pad_full == 0.0 {
+    if active_explicit.is_none()
+        && raw_auto_below.is_none()
+        && high_pad_full == 0.0
+        && low_pad_full == 0.0
+    {
         return Ok(());
     }
 
@@ -625,40 +650,90 @@ pub(crate) fn apply_growth_arrow_frame_pads(
                             ChartOrientation::Horizontal => None,
                         },
                     };
-                    if let Some((ov_min, ov_max)) = domain_pair {
-                        let mut f_hi_ov = 0.0_f64;
-                        let mut f_lo_ov = 0.0_f64;
-                        let mut has_in_domain = false;
-                        for raw in lo.values.iter().flatten() {
+                    if let Some((ov_min, ov_max)) = domain_pair
+                        && frame_spec.orientation == ChartOrientation::Vertical
+                        && let Some((first_idx, last_idx)) = sparse_non_null_bounds(&lo.values)
+                    {
+                        let style = resolve_line_overlay_style(lo, cur_idx, theme);
+                        let mut f_hi_marked = 0.0_f64;
+                        let mut f_lo_marked = 0.0_f64;
+                        let mut has_marked = false;
+                        let mut f_hi_unmarked = 0.0_f64;
+                        let mut f_lo_unmarked = 0.0_f64;
+                        let mut has_unmarked = false;
+                        for (v_idx, opt_val) in lo.values.iter().enumerate() {
+                            let Some(raw) = opt_val else {
+                                continue;
+                            };
                             let v = normalize_f64_zero(*raw);
-                            if v.is_finite() && v >= ov_min && v <= ov_max {
+                            if !v.is_finite() || v < ov_min || v > ov_max {
+                                continue;
+                            }
+                            let is_marked = style.marker.is_some()
+                                && should_draw_series_marker(
+                                    v_idx,
+                                    first_idx,
+                                    last_idx,
+                                    style.marker_placement,
+                                );
+                            if is_marked {
                                 update_domain_extrema(
                                     v,
                                     ov_min,
                                     ov_max,
-                                    &mut f_hi_ov,
-                                    &mut f_lo_ov,
+                                    &mut f_hi_marked,
+                                    &mut f_lo_marked,
                                 );
-                                has_in_domain = true;
+                                has_marked = true;
+                            } else {
+                                update_domain_extrema(
+                                    v,
+                                    ov_min,
+                                    ov_max,
+                                    &mut f_hi_unmarked,
+                                    &mut f_lo_unmarked,
+                                );
+                                has_unmarked = true;
                             }
                         }
-                        if has_in_domain && frame_spec.orientation == ChartOrientation::Vertical {
-                            let style = resolve_line_overlay_style(lo, cur_idx, theme);
+                        if has_marked && let Some(shape) = style.marker {
                             let overlay_ext = if lo.show_values {
-                                line_overlay_label_offset_pt(style.marker, resolved_vp.is_compact)
-                                    + max_pill_text_h
+                                line_overlay_label_offset_pt(
+                                    Some(shape),
+                                    style.emphasis,
+                                    resolved_vp.is_compact,
+                                ) + max_pill_text_h
                             } else {
-                                match style.marker {
-                                    Some(shape) => marker_obstacle_extent(
-                                        shape,
-                                        line_marker_radius_pt(resolved_vp.is_compact),
+                                marker_obstacle_extent(
+                                    shape,
+                                    emphasis_marker_radius_pt(
+                                        style.emphasis,
+                                        resolved_vp.is_compact,
                                     ),
-                                    None => 0.5 * line_stroke_width_pt(resolved_vp.is_compact),
-                                }
+                                )
                             };
                             overlay_demands.push(OverlayLabelDemand {
-                                f_hi: f_hi_ov,
-                                f_lo: f_lo_ov,
+                                f_hi: f_hi_marked,
+                                f_lo: f_lo_marked,
+                                overlay_ext,
+                            });
+                        }
+                        if has_unmarked {
+                            let overlay_ext = if lo.show_values {
+                                line_overlay_label_offset_pt(
+                                    None,
+                                    style.emphasis,
+                                    resolved_vp.is_compact,
+                                ) + max_pill_text_h
+                            } else {
+                                0.5 * emphasis_stroke_width_pt(
+                                    style.emphasis,
+                                    resolved_vp.is_compact,
+                                )
+                            };
+                            overlay_demands.push(OverlayLabelDemand {
+                                f_hi: f_hi_unmarked,
+                                f_lo: f_lo_unmarked,
                                 overlay_ext,
                             });
                         }
@@ -732,11 +807,8 @@ pub(crate) fn apply_growth_arrow_frame_pads(
                 VerticalLabelPlacement::Below => {
                     let f = ((d_max - clamped) / span).clamp(0.0, 1.0);
                     let d = low_pad_full + entry.extent;
-                    low_demands.push(AxisPadDemand {
-                        f,
-                        demand: d,
-                        cap: d,
-                    });
+                    let cap = low_pad_full + entry.extent.max(entry.below_tick_shifted_extent);
+                    low_demands.push(AxisPadDemand { f, demand: d, cap });
                 }
             }
         }
@@ -754,7 +826,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
                 cap: low_pad_full,
             });
         }
-        let (top_pad, bottom_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
+        let (mut top_pad, mut bottom_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
             raw_span: solved.raw_plot_height,
             high_floor,
             low_floor,
@@ -762,6 +834,27 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             high_demands: &high_demands,
             low_demands: &low_demands,
         });
+        let actual_jump = if bottom_pad > 0.0 {
+            max_cat_above_cap
+        } else {
+            0.0
+        };
+        let h_est = (solved.raw_plot_height - top_pad - bottom_pad - actual_jump).max(0.0);
+        let crossed_shifted_extent =
+            max_crossed_below_tick_extent(demands, d_min, d_max, span, h_est);
+        if crossed_shifted_extent > 0.0 {
+            let raised_low_floor = low_floor.max(low_pad_full + crossed_shifted_extent);
+            if raised_low_floor > low_floor {
+                (top_pad, bottom_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
+                    raw_span: solved.raw_plot_height,
+                    high_floor,
+                    low_floor: raised_low_floor,
+                    low_nonzero_jump: max_cat_above_cap,
+                    high_demands: &high_demands,
+                    low_demands: &low_demands,
+                });
+            }
+        }
         frame_spec.top_pad = pt_non_neg_from_f64("top_pad", top_pad)?;
         frame_spec.bottom_pad = pt_non_neg_from_f64("bottom_pad", bottom_pad)?;
         return Ok(());
@@ -780,7 +873,9 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         ),
     };
     let bar_label_ext = match primary_labels {
-        GrowthArrowPrimaryLabels::Unreserved => bar_label_gap_pt(resolved_vp) + max_pill_text_h,
+        GrowthArrowPrimaryLabels::Unreserved | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_) => {
+            bar_label_gap_pt(resolved_vp) + max_pill_text_h
+        }
         GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
         | GrowthArrowPrimaryLabels::ReservedOrAbsent => 0.0,
     };
@@ -806,7 +901,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         ChartOrientation::Vertical if existing_low_pad == 0.0 => max_cat_above_cap,
         ChartOrientation::Vertical | ChartOrientation::Horizontal => 0.0,
     };
-    let (high_pad, low_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
+    let (mut high_pad, mut low_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
         raw_span,
         high_floor,
         low_floor,
@@ -814,6 +909,27 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         high_demands: &high_demands,
         low_demands: &low_demands,
     });
+
+    if let Some(auto_below_demands) = raw_auto_below {
+        let actual_jump = if low_pad > 0.0 { low_nonzero_jump } else { 0.0 };
+        let h_est = (raw_span - high_pad - low_pad - actual_jump).max(0.0);
+        let crossed_shifted_extent =
+            max_crossed_below_tick_extent(auto_below_demands, d_min, d_max, span, h_est);
+        if crossed_shifted_extent > 0.0 {
+            let needed = (crossed_shifted_extent - existing_low_pad).max(0.0);
+            let raised_low_floor = low_floor.max(low_pad_full + needed);
+            if raised_low_floor > low_floor {
+                (high_pad, low_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
+                    raw_span,
+                    high_floor,
+                    low_floor: raised_low_floor,
+                    low_nonzero_jump,
+                    high_demands: &high_demands,
+                    low_demands: &low_demands,
+                });
+            }
+        }
+    }
 
     match frame_spec.orientation {
         ChartOrientation::Vertical => {
@@ -826,6 +942,27 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         }
     }
     Ok(())
+}
+
+fn max_crossed_below_tick_extent(
+    demands: &[VerticalLabelDemand],
+    d_min: f64,
+    d_max: f64,
+    span: f64,
+    h_est: f64,
+) -> f64 {
+    let mut max_shifted = 0.0_f64;
+    for &entry in demands {
+        if entry.placement == VerticalLabelPlacement::Below && entry.below_tick_shifted_extent > 0.0
+        {
+            let clamped = normalize_f64_zero(entry.anchor_val).clamp(d_min, d_max);
+            let f = ((d_max - clamped) / span).clamp(0.0, 1.0);
+            if entry.anchor_val <= d_min || (1.0 - f) * h_est < entry.extent {
+                max_shifted = max_shifted.max(entry.below_tick_shifted_extent);
+            }
+        }
+    }
+    max_shifted
 }
 
 #[derive(Debug, Clone, Copy)]

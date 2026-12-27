@@ -10,8 +10,8 @@ use crate::charts::bars::{
     prepare_bar_series, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode, ZeroBaselinePolicy,
-    render_cartesian_frame_with_premeasured,
+    CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
+    ZeroBaselinePolicy, render_cartesian_frame_with_premeasured, tick_mark_len_for_viewport,
 };
 use crate::charts::marks::{
     AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -45,6 +45,7 @@ pub struct GroupedBarsInput {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -92,12 +93,14 @@ pub fn render_grouped_bars(
         (extra, mark_vals)
     };
 
+    let bottom_tick_mark_len = tick_mark_len_for_viewport(resolved_vp, spec.chrome.tick_marks);
     let mut label_pads = if spec.show_values {
         premeasure_vertical_bar_labels(
             &VerticalPremeasureArgs {
                 y_lim: spec.y_lim,
                 auto_domain_values: &domain_values,
                 mark_domain_values: &mark_domain_values,
+                bottom_tick_mark_len,
                 capacity: total_values,
                 resolved_vp,
                 theme,
@@ -151,6 +154,7 @@ pub fn render_grouped_bars(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: label_pads.top_pad,
         bottom_pad: label_pads.bottom_pad,
         right_pad: Pt::ZERO,

@@ -54,6 +54,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let wrapped = ChartRenderSpec::StackedHorizontalBars(spec.clone());
     assert_eq!(wrapped.preset_name(), "stackedHorizontalBars");
@@ -215,6 +216,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_shifted = render_stacked_horizontal_bars(&shifted_base, vp, &theme, &shaper).unwrap();
     assert_eq!(out_shifted.scene.clip_state, ChartClipState::Clipped);
@@ -234,6 +236,7 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_abs = render_stacked_horizontal_bars(&absorbed, vp, &theme, &shaper).unwrap();
     assert_eq!(
@@ -252,6 +255,8 @@ fn stacked_horizontal_bars_scenario_5_diverging_geometry_separators_totals_and_c
         line_style: None,
         marker: SeriesMarker::Auto,
         show_values: false,
+        emphasis: crate::spec::SeriesEmphasis::Secondary,
+        marker_placement: None,
     }));
     assert!(matches!(
         render_stacked_horizontal_bars(&bad_lo, vp, &theme, &shaper),
@@ -317,6 +322,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     for show_totals in [false, true] {
@@ -464,6 +470,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_omitted =
         render_stacked_horizontal_bars(&narrow_unmapped, vp, &theme, &shaper).unwrap();
@@ -525,6 +532,7 @@ fn stacked_horizontal_bars_scenario_6_inside_segment_labels_fit_occluders_and_mi
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_coll = render_stacked_horizontal_bars(
         &colliding_marks,
@@ -611,6 +619,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ref = render_stacked_horizontal_bars(&ref_spec, vp, &theme, &shaper).unwrap();
     assert!(
@@ -726,6 +735,7 @@ fn stacked_horizontal_bars_scenario_7_overlay_marks_and_labeled_segment_total_pr
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     // Probe plot_box to compute the exact data value corresponding to `bar.right - 3.0pt` on Row 2.
     let probe = render_stacked_horizontal_bars(&callout_base, vp, &theme, &shaper).unwrap();
@@ -912,6 +922,7 @@ fn stacked_horizontal_bars_records_segment_label_stats_across_fit_omission_zero_
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     // 1. SegmentLabelMode::None -> None.
@@ -1133,6 +1144,7 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_horizontal_bar
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_auto = render_stacked_horizontal_bars(&base_spec, vp, &theme, &shaper).unwrap();

@@ -45,6 +45,8 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
                 })
             })
             .collect(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let col_out = render_timeline_bars(&colliding, tight_vp, &theme, &shaper).unwrap();
     assert!(
@@ -277,6 +279,8 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Secondary Margin Series".to_owned(),
@@ -284,6 +288,8 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -302,6 +308,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
             text: "Note".to_owned(),
             color: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_legend = render_multi_scenario_lines(&anchor_in_legend, vp, &theme, &shaper).unwrap();
     let diag_legend = out_legend
@@ -329,6 +336,8 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
             color: None,
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -362,6 +371,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_enclosed = render_multi_scenario_lines(
         &enclosed_msl,
@@ -496,6 +506,8 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
             color: None,
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -545,6 +557,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
@@ -763,6 +776,8 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let tl_narrow = render_timeline_bars(&tl, narrow_v, &theme, &shaper).unwrap();
     let tl_diag = tl_narrow
@@ -811,6 +826,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let st_narrow = render_stacked_timeline_bars(&stacked, narrow_v, &theme, &shaper).unwrap();
     let st_diag = st_narrow
@@ -856,7 +872,10 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
             line_style: None,
             marker: SeriesMarker::Auto,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let st_crown_out =
         render_stacked_timeline_bars(&stacked_crown, wide_v, &theme, &shaper).unwrap();
@@ -873,36 +892,43 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                 label: "S0".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 10_094.5,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "S1".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 15_000.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "S2".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -14_000.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "S3".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 17_000.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "S4".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -16_000.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "S5".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 12_094.5,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "S6".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 29_000.0,
+                color: None,
             },
         ],
         total_color: None,
@@ -919,6 +945,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vb_narrow = render_variance_bridge(&bridge, narrow_v, &theme, &shaper).unwrap();
     let vb_diag = vb_narrow
@@ -960,6 +987,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_short = render_horizontal_bars(&hbars, short_h, &theme, &shaper).unwrap();
     let hb_diag = hb_short
@@ -1001,6 +1029,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ghb_short = render_grouped_horizontal_bars(&ghbars, short_h, &theme, &shaper).unwrap();
     let ghb_diag = ghb_short
@@ -1062,6 +1091,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_in_out = render_football_field(&ff_inside, tall_h, &theme, &shaper).unwrap();
     assert!(

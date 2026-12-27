@@ -3,11 +3,12 @@
 
 use super::common::{
     AutoDomainInputs, StackedBarPrefixInput, check_formatted_value,
-    validate_auto_domain_with_mark_attribution, validate_categories_list, validate_category_index,
-    validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
-    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
-    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
+    validate_auto_domain_with_mark_attribution, validate_cartesian_chrome,
+    validate_categories_list, validate_category_index, validate_explicit_lim, validate_finite_f64,
+    validate_grouped_bar_prefix, validate_legend_ncol, validate_non_blank_text,
+    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
+    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
+    validate_zero_anchored_bar_limits,
 };
 use super::marks::{ChartMarksContext, collect_validated_mark_values, validate_chart_marks};
 use super::{
@@ -16,7 +17,7 @@ use super::{
     ValidatedStackedHorizontalBars,
 };
 use crate::charts::bars::ValueLabelHeadroom;
-use crate::charts::{ChartOrientation, ValueDomainMode};
+use crate::charts::{CartesianChrome, ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
 use crate::spec::{
@@ -162,6 +163,20 @@ pub(super) fn validate_horizontal_bars(
         spec_path,
     )?;
 
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Horizontal,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: spec.x_axis_position,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -170,6 +185,7 @@ pub(super) fn validate_horizontal_bars(
             orientation: ChartOrientation::Horizontal,
             clustered_series_count: None,
             primary_value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -183,6 +199,7 @@ pub(super) fn validate_horizontal_bars(
             domain_values: &values,
             mark_values: &mark_values,
             value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             data_path: &values_path,
             spec_path,
         },
@@ -211,6 +228,7 @@ pub(super) fn validate_horizontal_bars(
         show_values: spec.show_values,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -229,6 +247,19 @@ pub(super) fn validate_grouped_horizontal_bars(
         spec_path,
         active_theme,
     )?;
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Horizontal,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: spec.x_axis_position,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -237,6 +268,7 @@ pub(super) fn validate_grouped_horizontal_bars(
             orientation: ChartOrientation::Horizontal,
             clustered_series_count: Some(prefix.series.len()),
             primary_value_fmt: prefix.value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -249,6 +281,7 @@ pub(super) fn validate_grouped_horizontal_bars(
             domain_values: &prefix.domain_values,
             mark_values: &mark_values,
             value_fmt: prefix.value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             data_path: &prefix.series_path,
             spec_path,
         },
@@ -266,6 +299,7 @@ pub(super) fn validate_grouped_horizontal_bars(
         show_values: spec.show_values,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -287,6 +321,19 @@ pub(super) fn validate_stacked_horizontal_bars(
         spec_path,
         active_theme,
     )?;
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Horizontal,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: spec.x_axis_position,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -295,6 +342,7 @@ pub(super) fn validate_stacked_horizontal_bars(
             orientation: ChartOrientation::Horizontal,
             clustered_series_count: None,
             primary_value_fmt: prefix.value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -307,6 +355,7 @@ pub(super) fn validate_stacked_horizontal_bars(
             domain_values: &prefix.domain_values,
             mark_values: &mark_values,
             value_fmt: prefix.value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             data_path: &prefix.series_path,
             spec_path,
         },
@@ -325,6 +374,7 @@ pub(super) fn validate_stacked_horizontal_bars(
         segment_labels: spec.segment_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -609,6 +659,20 @@ pub(super) fn validate_football_field(
             Ok(())
         })?;
 
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Horizontal,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: spec.x_axis_position,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -617,6 +681,7 @@ pub(super) fn validate_football_field(
             orientation: ChartOrientation::Horizontal,
             clustered_series_count: None,
             primary_value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -631,6 +696,7 @@ pub(super) fn validate_football_field(
             &domain_values,
             effective_domain_mode,
             value_fmt.as_ref(),
+            chrome.tick_units,
             spec_path,
         )?),
         None => {
@@ -639,6 +705,7 @@ pub(super) fn validate_football_field(
                     domain_values: &domain_values,
                     mark_values: &mark_values,
                     value_fmt: value_fmt.as_ref(),
+                    tick_units: chrome.tick_units,
                     data_path: &ranges_path,
                     spec_path,
                 },
@@ -662,6 +729,7 @@ pub(super) fn validate_football_field(
         show_values: spec.show_values,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }

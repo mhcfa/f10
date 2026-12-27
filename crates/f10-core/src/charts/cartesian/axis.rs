@@ -9,11 +9,11 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartChromeKind, ChartTag};
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::geometry::{Point, Rect};
-use crate::spec::StrokeStyle;
+use crate::spec::{ChartVisibility, StrokeStyle, XAxisPosition};
 
 use super::layout::MeasuredFrameMetrics;
 use super::{
-    AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, CartesianFrameSpec, ChartOrientation,
+    AXIS_LABEL_WEIGHT, AXIS_LINE_WIDTH_PT, CartesianChrome, CartesianFrameSpec, ChartOrientation,
     FORECAST_TICK_WEIGHT, SolvedPlotBox, TICK_WEIGHT, effective_category_tick_step,
     should_render_category_tick,
 };
@@ -64,20 +64,28 @@ pub(super) fn forecast_zone_rect(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct GridlineSkips {
+    pub(super) min: bool,
+    pub(super) max: bool,
+    pub(super) zero: bool,
+}
+
 pub(super) fn emit_horizontal_value_gridlines(
     primitives: &mut Vec<ChartPrimitive>,
     plot_box: Rect,
     domain: &NiceLinearDomain,
     y_scale: &LinearScale,
     grid_stroke: ChartStroke,
+    skips: GridlineSkips,
 ) -> Result<(), ChartError> {
     let right = f64::from(plot_box.x().get()) + f64::from(plot_box.width().get());
-    let has_elevated_zero = domain.min < 0.0 && domain.max >= 0.0;
     for &tick in &domain.ticks {
         let y = y_scale.map(tick)?;
-        let is_bottom_edge = tick == domain.min;
-        let is_zero = has_elevated_zero && tick == 0.0;
-        if is_bottom_edge || is_zero {
+        if (skips.min && tick == domain.min)
+            || (skips.max && tick == domain.max)
+            || (skips.zero && tick == 0.0)
+        {
             continue;
         }
         primitives.push(ChartPrimitive::Line {
@@ -98,14 +106,15 @@ pub(super) fn emit_vertical_value_gridlines(
     domain: &NiceLinearDomain,
     x_scale: &LinearScale,
     grid_stroke: ChartStroke,
+    skips: GridlineSkips,
 ) -> Result<(), ChartError> {
     let bottom = f64::from(plot_box.y().get()) + f64::from(plot_box.height().get());
-    let has_elevated_zero = domain.min < 0.0 && domain.max >= 0.0;
     for &tick in &domain.ticks {
         let x = x_scale.map(tick)?;
-        let is_left_edge = tick == domain.min;
-        let is_zero = has_elevated_zero && tick == 0.0;
-        if is_left_edge || is_zero {
+        if (skips.min && tick == domain.min)
+            || (skips.max && tick == domain.max)
+            || (skips.zero && tick == 0.0)
+        {
             continue;
         }
         primitives.push(ChartPrimitive::Line {
@@ -137,6 +146,22 @@ pub(super) fn emit_bottom_spine(
     Ok(())
 }
 
+pub(super) fn emit_top_spine(
+    primitives: &mut Vec<ChartPrimitive>,
+    plot_box: Rect,
+    axis_stroke: ChartStroke,
+) -> Result<(), ChartError> {
+    let px = f64::from(plot_box.x().get());
+    let py = f64::from(plot_box.y().get());
+    let right = px + f64::from(plot_box.width().get());
+    primitives.push(ChartPrimitive::Line {
+        start: point_from_f64("axis.start", px, py)?,
+        end: point_from_f64("axis.end", right, py)?,
+        stroke: axis_stroke,
+    });
+    Ok(())
+}
+
 pub(super) fn emit_left_spine(
     primitives: &mut Vec<ChartPrimitive>,
     plot_box: Rect,
@@ -153,59 +178,54 @@ pub(super) fn emit_left_spine(
     Ok(())
 }
 
-pub(super) fn emit_horizontal_zero_baseline(
+pub(super) fn emit_horizontal_zero_baseline_line(
     primitives: &mut Vec<ChartPrimitive>,
     plot_box: Rect,
-    domain: &NiceLinearDomain,
     y_scale: &LinearScale,
     axis_stroke: ChartStroke,
 ) -> Result<(), ChartError> {
-    if domain.min < 0.0 && domain.max >= 0.0 {
-        let right = f64::from(plot_box.x().get()) + f64::from(plot_box.width().get());
-        let y_zero = y_scale.map(0.0)?;
-        primitives.push(ChartPrimitive::Line {
-            start: Point {
-                x: plot_box.x(),
-                y: y_zero,
-            },
-            end: Point {
-                x: pt_from_f64("zero.right", right)?,
-                y: y_zero,
-            },
-            stroke: axis_stroke,
-        });
-    }
+    let right = f64::from(plot_box.x().get()) + f64::from(plot_box.width().get());
+    let y_zero = y_scale.map(0.0)?;
+    primitives.push(ChartPrimitive::Line {
+        start: Point {
+            x: plot_box.x(),
+            y: y_zero,
+        },
+        end: Point {
+            x: pt_from_f64("zero.right", right)?,
+            y: y_zero,
+        },
+        stroke: axis_stroke,
+    });
     Ok(())
 }
 
-pub(super) fn emit_vertical_zero_baseline(
+pub(super) fn emit_vertical_zero_baseline_line(
     primitives: &mut Vec<ChartPrimitive>,
     plot_box: Rect,
-    domain: &NiceLinearDomain,
     x_scale: &LinearScale,
     axis_stroke: ChartStroke,
 ) -> Result<(), ChartError> {
-    if domain.min < 0.0 && domain.max >= 0.0 {
-        let bottom = f64::from(plot_box.y().get()) + f64::from(plot_box.height().get());
-        let x_zero = x_scale.map(0.0)?;
-        primitives.push(ChartPrimitive::Line {
-            start: Point {
-                x: x_zero,
-                y: plot_box.y(),
-            },
-            end: Point {
-                x: x_zero,
-                y: pt_from_f64("zero.bottom", bottom)?,
-            },
-            stroke: axis_stroke,
-        });
-    }
+    let bottom = f64::from(plot_box.y().get()) + f64::from(plot_box.height().get());
+    let x_zero = x_scale.map(0.0)?;
+    primitives.push(ChartPrimitive::Line {
+        start: Point {
+            x: x_zero,
+            y: plot_box.y(),
+        },
+        end: Point {
+            x: x_zero,
+            y: pt_from_f64("zero.bottom", bottom)?,
+        },
+        stroke: axis_stroke,
+    });
     Ok(())
 }
 
 pub(super) fn emit_gridlines_and_axes(
     primitives: &mut Vec<ChartPrimitive>,
     orientation: ChartOrientation,
+    chrome: CartesianChrome,
     plot_box: Rect,
     domain: &NiceLinearDomain,
     value_scale: &LinearScale,
@@ -224,40 +244,76 @@ pub(super) fn emit_gridlines_and_axes(
 
     let mut grid_primitives = Vec::new();
     let mut spine_primitives = Vec::new();
+    let emit_spine = match chrome.axis_spine {
+        ChartVisibility::Visible => true,
+        ChartVisibility::Hidden => false,
+    };
+    let emit_zero = match chrome.zero_baseline {
+        ChartVisibility::Visible => {
+            domain.min <= 0.0 && domain.max >= 0.0 && !(emit_spine && domain.min == 0.0)
+        }
+        ChartVisibility::Hidden => false,
+    };
     match orientation {
         ChartOrientation::Vertical => {
-            emit_horizontal_value_gridlines(
-                &mut grid_primitives,
-                plot_box,
-                domain,
-                value_scale,
-                grid_stroke,
-            )?;
-            emit_bottom_spine(&mut spine_primitives, plot_box, axis_stroke)?;
-            emit_horizontal_zero_baseline(
-                &mut spine_primitives,
-                plot_box,
-                domain,
-                value_scale,
-                axis_stroke,
-            )?;
+            match chrome.gridlines {
+                ChartVisibility::Visible => {
+                    emit_horizontal_value_gridlines(
+                        &mut grid_primitives,
+                        plot_box,
+                        domain,
+                        value_scale,
+                        grid_stroke,
+                        GridlineSkips {
+                            min: emit_spine,
+                            max: false,
+                            zero: emit_zero,
+                        },
+                    )?;
+                }
+                ChartVisibility::Hidden => {}
+            }
+            if emit_spine {
+                emit_bottom_spine(&mut spine_primitives, plot_box, axis_stroke)?;
+            }
+            if emit_zero {
+                emit_horizontal_zero_baseline_line(
+                    &mut spine_primitives,
+                    plot_box,
+                    value_scale,
+                    axis_stroke,
+                )?;
+            }
         }
         ChartOrientation::Horizontal => {
-            emit_vertical_value_gridlines(
-                &mut grid_primitives,
-                plot_box,
-                domain,
-                value_scale,
-                grid_stroke,
-            )?;
-            emit_left_spine(&mut spine_primitives, plot_box, axis_stroke)?;
-            emit_vertical_zero_baseline(
-                &mut spine_primitives,
-                plot_box,
-                domain,
-                value_scale,
-                axis_stroke,
-            )?;
+            match chrome.gridlines {
+                ChartVisibility::Visible => {
+                    emit_vertical_value_gridlines(
+                        &mut grid_primitives,
+                        plot_box,
+                        domain,
+                        value_scale,
+                        grid_stroke,
+                        GridlineSkips {
+                            min: emit_spine,
+                            max: false,
+                            zero: emit_zero,
+                        },
+                    )?;
+                }
+                ChartVisibility::Hidden => {}
+            }
+            if emit_spine {
+                emit_left_spine(&mut spine_primitives, plot_box, axis_stroke)?;
+            }
+            if emit_zero {
+                emit_vertical_zero_baseline_line(
+                    &mut spine_primitives,
+                    plot_box,
+                    value_scale,
+                    axis_stroke,
+                )?;
+            }
         }
     }
     ChartPrimitive::push_tagged(
@@ -320,9 +376,19 @@ pub(super) fn emit_axis_labels_and_ticks(
     let py = f64::from(plot_box.y().get());
     let pw = f64::from(plot_box.width().get());
     let bottom = py + f64::from(plot_box.height().get());
+    let top_pad_f64 = f64::from(env.spec.top_pad.get());
     let bottom_pad_f64 = f64::from(env.spec.bottom_pad.get());
     let right_pad_f64 = f64::from(env.spec.right_pad.get());
     let left_pad_f64 = f64::from(env.spec.left_pad.get());
+    let x_tick_mark_len = match env.spec.chrome.tick_marks {
+        ChartVisibility::Visible => env.spacing.tick_mark_len,
+        ChartVisibility::Hidden => 0.0,
+    };
+    let tick_mark_stroke = ChartStroke {
+        color: env.theme.axis_color,
+        width: pt_non_neg_from_f64("tick_mark.width", AXIS_LINE_WIDTH_PT)?,
+        style: StrokeStyle::Solid,
+    };
     let active_axis_label = env.spec.axis_label.as_deref();
     let forecast_tick_color = resolve_legible_label_color(
         env.spec
@@ -335,49 +401,66 @@ pub(super) fn emit_axis_labels_and_ticks(
 
     match env.spec.orientation {
         ChartOrientation::Vertical => {
-            let tick_x = pt_from_f64("tick.x", px - left_pad_f64 - env.spacing.tick_gap)?;
-            for (idx, (&tick_val, label)) in env
-                .solved
-                .domain
-                .ticks
-                .iter()
-                .zip(env.solved.formatted_ticks.iter())
-                .enumerate()
-            {
-                let y = env.value_scale.map(tick_val)?;
-                push_frame_text(
-                    primitives,
-                    label_boxes,
-                    ChartText {
-                        content: label.clone(),
-                        position: Point { x: tick_x, y },
-                        anchor: ChartTextAnchor::End,
-                        baseline: ChartTextBaseline::CapCenter,
-                        size: typo.tick_size,
-                        weight: TICK_WEIGHT,
-                        italic: false,
-                        tnum: true,
-                        color: env.theme.muted_label_color,
-                    },
-                    env.metrics.value_tick_metrics.get(idx).copied(),
-                )?;
+            match env.spec.chrome.value_axis {
+                ChartVisibility::Visible => {
+                    let tick_x = pt_from_f64("tick.x", px - left_pad_f64 - env.spacing.tick_gap)?;
+                    for (idx, (&tick_val, label)) in env
+                        .solved
+                        .domain
+                        .ticks
+                        .iter()
+                        .zip(env.solved.formatted_ticks.iter())
+                        .enumerate()
+                    {
+                        let y = env.value_scale.map(tick_val)?;
+                        push_frame_text(
+                            primitives,
+                            label_boxes,
+                            ChartText {
+                                content: label.clone(),
+                                position: Point { x: tick_x, y },
+                                anchor: ChartTextAnchor::End,
+                                baseline: ChartTextBaseline::CapCenter,
+                                size: typo.tick_size,
+                                weight: TICK_WEIGHT,
+                                italic: false,
+                                tnum: true,
+                                color: env.theme.muted_label_color,
+                            },
+                            env.metrics.value_tick_metrics.get(idx).copied(),
+                        )?;
+                    }
+                }
+                ChartVisibility::Hidden => {}
             }
 
             let cat_bottom_offset = if bottom_pad_f64 > 0.0 {
-                bottom_pad_f64 + env.metrics.max_cat_above_cap
+                bottom_pad_f64.max(x_tick_mark_len) + env.metrics.max_cat_above_cap
             } else {
-                0.0
+                x_tick_mark_len
             };
             let cat_y = pt_from_f64(
                 "category.y",
                 bottom + cat_bottom_offset + env.spacing.tick_gap,
             )?;
             let cat_step = effective_category_tick_step(env.spec);
+            let tick_y0 = pt_from_f64("tick_mark.y0", bottom)?;
+            let tick_y1 = pt_from_f64("tick_mark.y1", bottom + x_tick_mark_len)?;
             for (idx, cat) in env.spec.categories.iter().enumerate() {
                 if !should_render_category_tick(idx, cat_step) {
                     continue;
                 }
                 if let Some(cx) = env.category_scale.center(idx) {
+                    match env.spec.chrome.tick_marks {
+                        ChartVisibility::Visible => {
+                            primitives.push(ChartPrimitive::Line {
+                                start: Point { x: cx, y: tick_y0 },
+                                end: Point { x: cx, y: tick_y1 },
+                                stroke: tick_mark_stroke,
+                            });
+                        }
+                        ChartVisibility::Hidden => {}
+                    }
                     let is_forecast = env.spec.forecast_start.is_some_and(|fs| idx >= fs);
                     let (weight, color) = if is_forecast {
                         (FORECAST_TICK_WEIGHT, forecast_tick_color)
@@ -498,32 +581,73 @@ pub(super) fn emit_axis_labels_and_ticks(
             }
         }
         ChartOrientation::Horizontal => {
-            let tick_y = pt_from_f64("tick.y", bottom + bottom_pad_f64 + env.spacing.tick_gap)?;
-            for (idx, (&tick_val, label)) in env
-                .solved
-                .domain
-                .ticks
-                .iter()
-                .zip(env.solved.formatted_ticks.iter())
-                .enumerate()
-            {
-                let x = env.value_scale.map(tick_val)?;
-                push_frame_text(
-                    primitives,
-                    label_boxes,
-                    ChartText {
-                        content: label.clone(),
-                        position: Point { x, y: tick_y },
-                        anchor: ChartTextAnchor::Middle,
-                        baseline: ChartTextBaseline::Hanging,
-                        size: typo.tick_size,
-                        weight: TICK_WEIGHT,
-                        italic: false,
-                        tnum: true,
-                        color: env.theme.muted_label_color,
-                    },
-                    env.metrics.value_tick_metrics.get(idx).copied(),
-                )?;
+            match env.spec.chrome.value_axis {
+                ChartVisibility::Visible => {
+                    let (tick_y, baseline, tick_mark_y0, tick_mark_y1) = match env
+                        .spec
+                        .chrome
+                        .x_axis_position
+                    {
+                        XAxisPosition::Bottom => (
+                            pt_from_f64(
+                                "tick.y",
+                                bottom + bottom_pad_f64 + x_tick_mark_len + env.spacing.tick_gap,
+                            )?,
+                            ChartTextBaseline::Hanging,
+                            pt_from_f64("tick_mark.y0", bottom)?,
+                            pt_from_f64("tick_mark.y1", bottom + x_tick_mark_len)?,
+                        ),
+                        XAxisPosition::Top => (
+                            pt_from_f64(
+                                "tick.y",
+                                py - top_pad_f64
+                                    - x_tick_mark_len
+                                    - env.spacing.tick_gap
+                                    - env.metrics.value_tick_max_descent,
+                            )?,
+                            ChartTextBaseline::Alphabetic,
+                            pt_from_f64("tick_mark.y0", py)?,
+                            pt_from_f64("tick_mark.y1", py - x_tick_mark_len)?,
+                        ),
+                    };
+                    for (idx, (&tick_val, label)) in env
+                        .solved
+                        .domain
+                        .ticks
+                        .iter()
+                        .zip(env.solved.formatted_ticks.iter())
+                        .enumerate()
+                    {
+                        let x = env.value_scale.map(tick_val)?;
+                        match env.spec.chrome.tick_marks {
+                            ChartVisibility::Visible => {
+                                primitives.push(ChartPrimitive::Line {
+                                    start: Point { x, y: tick_mark_y0 },
+                                    end: Point { x, y: tick_mark_y1 },
+                                    stroke: tick_mark_stroke,
+                                });
+                            }
+                            ChartVisibility::Hidden => {}
+                        }
+                        push_frame_text(
+                            primitives,
+                            label_boxes,
+                            ChartText {
+                                content: label.clone(),
+                                position: Point { x, y: tick_y },
+                                anchor: ChartTextAnchor::Middle,
+                                baseline,
+                                size: typo.tick_size,
+                                weight: TICK_WEIGHT,
+                                italic: false,
+                                tnum: true,
+                                color: env.theme.muted_label_color,
+                            },
+                            env.metrics.value_tick_metrics.get(idx).copied(),
+                        )?;
+                    }
+                }
+                ChartVisibility::Hidden => {}
             }
 
             let cat_x = pt_from_f64("category.x", px - left_pad_f64 - env.spacing.tick_gap)?;
@@ -556,11 +680,18 @@ pub(super) fn emit_axis_labels_and_ticks(
 
             if let Some(axis_label) = active_axis_label {
                 let label_x = px + 0.5 * pw;
-                let label_y = bottom
-                    + bottom_pad_f64
-                    + env.spacing.tick_gap
-                    + env.metrics.value_tick_h
-                    + env.spacing.axis_label_gap;
+                let label_y = match env.spec.chrome.x_axis_position {
+                    XAxisPosition::Bottom => {
+                        let tick_band = match env.spec.chrome.value_axis {
+                            ChartVisibility::Visible => {
+                                x_tick_mark_len + env.spacing.tick_gap + env.metrics.value_tick_h
+                            }
+                            ChartVisibility::Hidden => 0.0,
+                        };
+                        bottom + bottom_pad_f64 + tick_band + env.spacing.axis_label_gap
+                    }
+                    XAxisPosition::Top => env.spacing.pad_outer + env.metrics.top_legend_h,
+                };
                 emitted_axis_labels.primary = push_frame_text(
                     primitives,
                     label_boxes,

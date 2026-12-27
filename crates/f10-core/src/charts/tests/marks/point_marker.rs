@@ -65,6 +65,8 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
                 color: Some(explicit_color),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&tb, regular_vp, &theme, &shaper).unwrap();
     let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
@@ -136,6 +138,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
             label_placement: None,
             color: Some(explicit_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let h_out = render_horizontal_bars(&hb, regular_vp, &theme, &shaper).unwrap();
     let h_plot = h_out.scene.plot_box;
@@ -200,6 +203,8 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let obs_out = render_timeline_bars(&v_obs, regular_vp, &theme, &shaper).unwrap();
     let v_plot = obs_out.scene.plot_box;
@@ -391,6 +396,8 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
             label_placement: Some(MarkLabelPlacement::Legend),
             color: Some(marker_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
@@ -478,6 +485,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
             label_placement: None,
             color: Some(marker_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let h_out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     assert!(h_out.diagnostics.is_empty(), "{:?}", h_out.diagnostics);
@@ -567,6 +575,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
             label_placement: None,
             color: Some(marker_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let tight_vp = ChartViewport::new(pt(255.0), pt(185.0)).unwrap();
     let tight_out = render_grouped_bars(&blocked_grouped, tight_vp, &theme, &shaper).unwrap();

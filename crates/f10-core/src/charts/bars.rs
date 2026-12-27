@@ -344,12 +344,14 @@ pub(crate) struct PremeasuredLabel {
     pub(crate) metrics: TextBoxMetrics,
 }
 
-/// Per-label clearance demand recorded under explicit `y_lim` for unified closed-form pad solving.
+/// Per-label clearance demand recorded under explicit `y_lim` or auto-domain bottom tick-mark
+/// guarding for unified closed-form pad solving.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct VerticalLabelDemand {
     pub(crate) anchor_val: f64,
     pub(crate) placement: VerticalLabelPlacement,
     pub(crate) extent: f64,
+    pub(crate) below_tick_shifted_extent: f64,
 }
 
 /// Primary label visibility and demand accounting carried on `VerticalLabelPads`.
@@ -359,6 +361,7 @@ enum VerticalLabelDemandState {
     Hidden,
     Unreserved,
     Explicit(Vec<VerticalLabelDemand>),
+    AutoBelowTickGuard(Vec<VerticalLabelDemand>),
 }
 
 /// Result of pre-measuring vertical direct bar labels for `top_pad` and `bottom_pad` reservation.
@@ -396,6 +399,7 @@ pub(crate) struct VerticalPremeasureArgs<'a> {
     pub(crate) y_lim: Option<(f64, f64)>,
     pub(crate) auto_domain_values: &'a [f64],
     pub(crate) mark_domain_values: &'a [f64],
+    pub(crate) bottom_tick_mark_len: f64,
     pub(crate) capacity: usize,
     pub(crate) resolved_vp: ResolvedChartViewport,
     pub(crate) theme: &'a ChartTheme,
@@ -403,8 +407,9 @@ pub(crate) struct VerticalPremeasureArgs<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExplicitDemandMode {
-    Record,
+enum DemandCollectionMode {
+    ExplicitAll,
+    AutoBelowTickOnly,
     Skip,
 }
 
@@ -414,7 +419,7 @@ fn measure_vertical_bar_labels(
     capacity: usize,
     above_min_anchor: Option<f64>,
     below_max_anchor: Option<f64>,
-    explicit_demand_mode: ExplicitDemandMode,
+    demand_mode: DemandCollectionMode,
 ) -> Result<VerticalLabelPads, ChartError> {
     let label_gap = bar_label_gap_pt(args.resolved_vp);
     let family_refs: Vec<&str> = args
@@ -425,12 +430,15 @@ fn measure_vertical_bar_labels(
         .collect();
     let mut cached = Vec::with_capacity(capacity);
     let mut missing_glyphs = Vec::new();
-    let mut explicit_demands = match explicit_demand_mode {
-        ExplicitDemandMode::Record => Vec::with_capacity(capacity),
-        ExplicitDemandMode::Skip => Vec::new(),
+    let mut demands = match demand_mode {
+        DemandCollectionMode::ExplicitAll | DemandCollectionMode::AutoBelowTickOnly => {
+            Vec::with_capacity(capacity)
+        }
+        DemandCollectionMode::Skip => Vec::new(),
     };
     let mut max_above_ascent = 0.0_f64;
     let mut max_below_height = 0.0_f64;
+    let mut max_below_asc_plus_desc = 0.0_f64;
     let mut has_above_label = false;
     let mut has_below_label = false;
 
@@ -446,21 +454,41 @@ fn measure_vertical_bar_labels(
         };
         let measured = args.fonts.measure_text(&entry.text, &style);
         missing_glyphs.extend(measured.missing_glyphs.iter().copied());
-        let asc = f64::from(measured.ascent.get()).max(f64::from(measured.cap_height.get()));
-        let below_h = f64::from(measured.cap_height.get()) + f64::from(measured.descent.get());
-        match explicit_demand_mode {
-            ExplicitDemandMode::Record => {
+        let cap_h = f64::from(measured.cap_height.get());
+        let asc = f64::from(measured.ascent.get()).max(cap_h);
+        let desc = f64::from(measured.descent.get());
+        let below_h = cap_h + desc;
+        let below_asc_plus_desc = asc + desc;
+        let below_tick_shifted_extent = match entry.placement {
+            VerticalLabelPlacement::Below if args.bottom_tick_mark_len > 0.0 => {
+                args.bottom_tick_mark_len + label_gap + below_asc_plus_desc
+            }
+            VerticalLabelPlacement::Above | VerticalLabelPlacement::Below => 0.0,
+        };
+        match demand_mode {
+            DemandCollectionMode::ExplicitAll => {
                 let extent = match entry.placement {
                     VerticalLabelPlacement::Above => label_gap + asc,
                     VerticalLabelPlacement::Below => label_gap + below_h,
                 };
-                explicit_demands.push(VerticalLabelDemand {
+                demands.push(VerticalLabelDemand {
                     anchor_val: entry.anchor_val,
                     placement: entry.placement,
                     extent,
+                    below_tick_shifted_extent,
                 });
             }
-            ExplicitDemandMode::Skip => {}
+            DemandCollectionMode::AutoBelowTickOnly => {
+                if entry.placement == VerticalLabelPlacement::Below {
+                    demands.push(VerticalLabelDemand {
+                        anchor_val: entry.anchor_val,
+                        placement: VerticalLabelPlacement::Below,
+                        extent: label_gap + below_h,
+                        below_tick_shifted_extent,
+                    });
+                }
+            }
+            DemandCollectionMode::Skip => {}
         }
         match entry.placement {
             VerticalLabelPlacement::Above
@@ -474,6 +502,7 @@ fn measure_vertical_bar_labels(
             {
                 has_below_label = true;
                 max_below_height = max_below_height.max(below_h);
+                max_below_asc_plus_desc = max_below_asc_plus_desc.max(below_asc_plus_desc);
             }
             VerticalLabelPlacement::Above | VerticalLabelPlacement::Below => {}
         }
@@ -489,13 +518,21 @@ fn measure_vertical_bar_labels(
         Pt::ZERO
     };
     let bottom_pad = if has_below_label {
-        pt_non_neg_from_f64("bottom_pad", label_gap + max_below_height)?
+        let reserved = if args.bottom_tick_mark_len > 0.0 {
+            args.bottom_tick_mark_len + label_gap + max_below_asc_plus_desc
+        } else {
+            label_gap + max_below_height
+        };
+        pt_non_neg_from_f64("bottom_pad", reserved)?
     } else {
         Pt::ZERO
     };
-    let demand_state = match explicit_demand_mode {
-        ExplicitDemandMode::Record => VerticalLabelDemandState::Explicit(explicit_demands),
-        ExplicitDemandMode::Skip => VerticalLabelDemandState::Unreserved,
+    let demand_state = match demand_mode {
+        DemandCollectionMode::ExplicitAll => VerticalLabelDemandState::Explicit(demands),
+        DemandCollectionMode::AutoBelowTickOnly => {
+            VerticalLabelDemandState::AutoBelowTickGuard(demands)
+        }
+        DemandCollectionMode::Skip => VerticalLabelDemandState::Unreserved,
     };
     Ok(VerticalLabelPads {
         top_pad,
@@ -507,9 +544,12 @@ fn measure_vertical_bar_labels(
 }
 
 /// Pre-measures vertical direct bar labels under valid explicit `y_lim` (reserving both `top_pad`
-/// and `bottom_pad`) or under auto-domain when a zero-anchored domain boundary carries a label
+/// and `bottom_pad`), under auto-domain when a zero-anchored domain boundary carries a label
 /// within `VALUE_LABEL_HEADROOM_FRACTION` (`12%`) of the boundary (`hi == 0` with `Above` label,
-/// or `lo == 0` with `Below` label), preserving exact `MissingGlyph` order under `CHART_TOO_SMALL`.
+/// or `lo == 0` with `Below` label), or under any auto-domain without immediate `bottom_pad`
+/// reservation when visible bottom tick marks are active and a `Below` label is present (guarding
+/// against `plot_bottom` crossings across both `lo < 0.0` and `lo == 0.0`), preserving exact
+/// `MissingGlyph` order under `CHART_TOO_SMALL`.
 pub(crate) fn premeasure_vertical_bar_labels<F, I>(
     args: &VerticalPremeasureArgs<'_>,
     build_entries: F,
@@ -529,7 +569,7 @@ where
             args.capacity,
             Some(f64::NEG_INFINITY),
             Some(f64::INFINITY),
-            ExplicitDemandMode::Record,
+            DemandCollectionMode::ExplicitAll,
         );
     }
 
@@ -548,7 +588,10 @@ where
         }
     }
     let span = hi - lo;
-    if !span.is_finite() || span <= 0.0 || (hi > 0.0 && lo < 0.0) {
+    if !span.is_finite()
+        || span <= 0.0
+        || (hi > 0.0 && lo < 0.0 && args.bottom_tick_mark_len <= 0.0)
+    {
         return Ok(VerticalLabelPads::unreserved());
     }
 
@@ -568,10 +611,20 @@ where
             entry.placement == VerticalLabelPlacement::Below && entry.anchor_val <= lo + threshold
         }))
     .then_some(lo + threshold);
-    if above_min_anchor.is_none() && below_max_anchor.is_none() {
+    let need_auto_below_tick_guard = below_max_anchor.is_none()
+        && args.bottom_tick_mark_len > 0.0
+        && entries
+            .iter()
+            .any(|entry| entry.placement == VerticalLabelPlacement::Below);
+    if above_min_anchor.is_none() && below_max_anchor.is_none() && !need_auto_below_tick_guard {
         return Ok(VerticalLabelPads::unreserved());
     }
 
+    let demand_mode = if need_auto_below_tick_guard {
+        DemandCollectionMode::AutoBelowTickOnly
+    } else {
+        DemandCollectionMode::Skip
+    };
     let entry_len = entries.len();
     measure_vertical_bar_labels(
         args,
@@ -579,7 +632,7 @@ where
         entry_len,
         above_min_anchor,
         below_max_anchor,
-        ExplicitDemandMode::Skip,
+        demand_mode,
     )
 }
 
@@ -599,6 +652,9 @@ pub(crate) fn apply_vertical_bar_frame_pads(
         VerticalLabelDemandState::Unreserved => GrowthArrowPrimaryLabels::Unreserved,
         VerticalLabelDemandState::Explicit(demands) => {
             GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(demands)
+        }
+        VerticalLabelDemandState::AutoBelowTickGuard(demands) => {
+            GrowthArrowPrimaryLabels::AutoBelowTickGuard(demands)
         }
     };
     apply_growth_arrow_frame_pads(
@@ -755,7 +811,25 @@ pub(crate) fn compute_vertical_bar_label_geometry(
     let anchor_y = f64::from(ctx.value_scale.map(anchor_val.clamp(d_min, d_max))?.get());
     let label_gap = bar_label_gap_pt(ctx.resolved_viewport);
     let (pos_y_f64, baseline) = match placement {
-        VerticalLabelPlacement::Below => (anchor_y + label_gap, ChartTextBaseline::Hanging),
+        VerticalLabelPlacement::Below => {
+            let raw_y = anchor_y + label_gap;
+            let pos_y = if ctx.bottom_tick_mark_len > 0.0 {
+                let plot_bottom =
+                    f64::from(ctx.plot_box.y().get()) + f64::from(ctx.plot_box.height().get());
+                let cap_h = f64::from(metrics.cap_height.get());
+                let asc = f64::from(metrics.ascent.get()).max(cap_h);
+                let desc = f64::from(metrics.descent.get());
+                let above_cap = (asc - cap_h).max(0.0);
+                if anchor_val <= d_min || raw_y + cap_h + desc > plot_bottom {
+                    raw_y.max(plot_bottom + ctx.bottom_tick_mark_len + label_gap + above_cap)
+                } else {
+                    raw_y
+                }
+            } else {
+                raw_y
+            };
+            (pos_y, ChartTextBaseline::Hanging)
+        }
         VerticalLabelPlacement::Above => (anchor_y - label_gap, ChartTextBaseline::Alphabetic),
     };
     let position = Point {
@@ -1580,6 +1654,7 @@ mod tests {
                 bottom_pad: Pt::ZERO,
                 right_pad: Pt::ZERO,
                 left_pad: Pt::ZERO,
+                chrome: crate::charts::CartesianChrome::default(),
             };
             render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
                 let mut label_boxes = Vec::new();

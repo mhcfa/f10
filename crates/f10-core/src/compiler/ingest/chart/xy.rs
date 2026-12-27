@@ -3,8 +3,9 @@
 
 use super::common::{
     AutoDomainInputs, check_formatted_value, validate_auto_domain_with_mark_attribution,
-    validate_explicit_lim, validate_finite_f64, validate_legend_ncol, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text, validate_optional_value_fmt,
+    validate_explicit_lim, validate_finite_f64, validate_legend_ncol, validate_marker_placement,
+    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_value_fmt, validate_xy_chrome,
 };
 use super::marks::validate_mark_label_and_placement;
 use super::{
@@ -13,16 +14,17 @@ use super::{
     ValidatedXyCalloutMark, ValidatedXyChartMark, ValidatedXyLinePoint, ValidatedXyLineSeries,
     ValidatedXyLines, ValidatedXyPointMarkerMark, ValidatedXyReferenceLineMark,
 };
-use crate::charts::ValueDomainMode;
 use crate::charts::xy::bubble::{compute_bubble_size_legend_samples, format_bubble_size_samples};
 use crate::charts::xy::{
     BUBBLE_AUTO_PAD_FRACTION, SCATTER_AUTO_PAD_FRACTION, compute_xy_auto_headroom,
 };
+use crate::charts::{ValueDomainMode, XyChrome};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    AxisLimitsSpec, BubbleSpec, ScatterSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, XyLinesSpec,
+    AxisLimitsSpec, BubbleSpec, ScatterSpec, TickUnitMode, XyAxis, XyBandSpanSpec, XyChartMarkSpec,
+    XyLinesSpec,
 };
 
 struct XyAxisLimitValidation<'a> {
@@ -33,6 +35,7 @@ struct XyAxisLimitValidation<'a> {
     domain_mode: ValueDomainMode,
     pad_fraction: Option<f64>,
     value_fmt: Option<&'a ValueFormatSpec>,
+    tick_units: TickUnitMode,
     series_path: &'a str,
     spec_path: &'a str,
 }
@@ -45,6 +48,7 @@ fn validate_xy_axis_limit(args: XyAxisLimitValidation<'_>) -> Result<Option<(f64
             args.domain_values,
             args.domain_mode,
             args.value_fmt,
+            args.tick_units,
             args.spec_path,
         )?)),
         None => {
@@ -66,6 +70,7 @@ fn validate_xy_axis_limit(args: XyAxisLimitValidation<'_>) -> Result<Option<(f64
                     domain_values: args.domain_values,
                     mark_values: args.mark_values,
                     value_fmt: args.value_fmt,
+                    tick_units: args.tick_units,
                     data_path: args.series_path,
                     spec_path: args.spec_path,
                 },
@@ -353,6 +358,21 @@ pub(super) fn validate_scatter(
         },
     )?;
 
+    let chrome = validate_xy_chrome(
+        XyChrome {
+            x_axis: spec.x_axis,
+            y_axis: spec.y_axis,
+            gridlines: spec.gridlines,
+            x_spine: spec.x_spine,
+            y_spine: spec.y_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: spec.x_axis_position,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_xy_marks(&spec.marks, spec_path, active_theme)?;
     let (mark_x, mark_y) = collect_validated_xy_mark_values(&marks);
 
@@ -366,6 +386,7 @@ pub(super) fn validate_scatter(
         domain_mode: effective_x_mode,
         pad_fraction: Some(SCATTER_AUTO_PAD_FRACTION),
         value_fmt: x_value_fmt.as_ref(),
+        tick_units: chrome.tick_units,
         series_path: &series_path,
         spec_path,
     })?;
@@ -377,6 +398,7 @@ pub(super) fn validate_scatter(
         domain_mode: effective_y_mode,
         pad_fraction: Some(SCATTER_AUTO_PAD_FRACTION),
         value_fmt: y_value_fmt.as_ref(),
+        tick_units: chrome.tick_units,
         series_path: &series_path,
         spec_path,
     })?;
@@ -395,6 +417,7 @@ pub(super) fn validate_scatter(
         y_domain_mode: spec.y_domain_mode,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -593,6 +616,21 @@ pub(super) fn validate_bubble(
         }
     }
 
+    let chrome = validate_xy_chrome(
+        XyChrome {
+            x_axis: spec.x_axis,
+            y_axis: spec.y_axis,
+            gridlines: spec.gridlines,
+            x_spine: spec.x_spine,
+            y_spine: spec.y_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: spec.x_axis_position,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_xy_marks(&spec.marks, spec_path, active_theme)?;
     let (mark_x, mark_y) = collect_validated_xy_mark_values(&marks);
 
@@ -606,6 +644,7 @@ pub(super) fn validate_bubble(
         domain_mode: effective_x_mode,
         pad_fraction: Some(BUBBLE_AUTO_PAD_FRACTION),
         value_fmt: x_value_fmt.as_ref(),
+        tick_units: chrome.tick_units,
         series_path: &series_path,
         spec_path,
     })?;
@@ -617,6 +656,7 @@ pub(super) fn validate_bubble(
         domain_mode: effective_y_mode,
         pad_fraction: Some(BUBBLE_AUTO_PAD_FRACTION),
         value_fmt: y_value_fmt.as_ref(),
+        tick_units: chrome.tick_units,
         series_path: &series_path,
         spec_path,
     })?;
@@ -640,6 +680,7 @@ pub(super) fn validate_bubble(
         fill_opacity,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -679,6 +720,7 @@ pub(super) fn validate_xy_lines(
             y_values.push(y);
             points.push(ValidatedXyLinePoint { x, y });
         }
+        validate_marker_placement(s.marker, s.marker_placement, &s_path)?;
         let color =
             validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
         validated_series.push(ValidatedXyLineSeries {
@@ -687,6 +729,8 @@ pub(super) fn validate_xy_lines(
             color,
             line_style: s.line_style,
             marker: s.marker,
+            emphasis: s.emphasis,
+            marker_placement: s.marker_placement,
         });
     }
 
@@ -732,6 +776,21 @@ pub(super) fn validate_xy_lines(
         },
     )?;
 
+    let chrome = validate_xy_chrome(
+        XyChrome {
+            x_axis: spec.x_axis,
+            y_axis: spec.y_axis,
+            gridlines: spec.gridlines,
+            x_spine: spec.x_spine,
+            y_spine: spec.y_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: spec.x_axis_position,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_xy_marks(&spec.marks, spec_path, active_theme)?;
     let (mark_x, mark_y) = collect_validated_xy_mark_values(&marks);
 
@@ -745,6 +804,7 @@ pub(super) fn validate_xy_lines(
         domain_mode: effective_x_mode,
         pad_fraction: None,
         value_fmt: x_value_fmt.as_ref(),
+        tick_units: chrome.tick_units,
         series_path: &series_path,
         spec_path,
     })?;
@@ -756,6 +816,7 @@ pub(super) fn validate_xy_lines(
         domain_mode: effective_y_mode,
         pad_fraction: None,
         value_fmt: y_value_fmt.as_ref(),
+        tick_units: chrome.tick_units,
         series_path: &series_path,
         spec_path,
     })?;
@@ -775,6 +836,7 @@ pub(super) fn validate_xy_lines(
         end_labels: spec.end_labels,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }

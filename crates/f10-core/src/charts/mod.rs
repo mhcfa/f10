@@ -32,10 +32,12 @@ use crate::text::FontMeasurer;
 
 #[cfg(test)]
 pub(crate) use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
-    LineGapMode, MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode,
-    SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
-    TreemapLabelMode, TreemapLegendLoc, TreemapSort, XyAxis,
+    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartVisibility,
+    EndLabelMode, LineGapMode, MarkLabelPlacement, MarkerPlacement, PieLegendLoc,
+    SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode, SeriesEmphasis, SeriesMarker,
+    SliceLabelMode, SliceLabelPlacement, StackMode, TickUnitMode, TreemapLabelMode,
+    TreemapLegendLoc, TreemapSort, XAxisPosition, XyAxis, XyGridlinesMode, XyTickMarksMode,
+    XyZeroBaselineMode,
 };
 pub(crate) use bars::BarSeriesInput;
 #[cfg(test)]
@@ -45,7 +47,9 @@ pub(crate) use cartesian::{
     render_cartesian_frame_with, render_xy_cartesian_frame, render_xy_cartesian_frame_with,
     solve_plot_box, solve_xy_plot_box,
 };
-pub(crate) use cartesian::{ChartOrientation, ValueDomainMode, solve_value_domain};
+pub(crate) use cartesian::{
+    CartesianChrome, ChartOrientation, ValueDomainMode, XyChrome, solve_value_domain,
+};
 #[cfg(test)]
 pub(crate) use football_field::FOOTBALL_FIELD_BAND_PADDING;
 pub(crate) use football_field::{
@@ -85,7 +89,7 @@ pub(crate) use sankey::DEFAULT_SANKEY_FILL_OPACITY;
 pub(crate) use sankey::{
     SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, render_sankey,
 };
-pub(crate) use scales::format_ticks;
+pub(crate) use scales::format_ticks_with_mode;
 #[cfg(test)]
 pub(crate) use scales::{BandScale, LinearScale};
 pub(crate) use scene::{
@@ -118,7 +122,7 @@ pub(crate) use theme::{
 };
 #[cfg(test)]
 pub(crate) use timeline_bars::TIMELINE_BARS_BAND_PADDING;
-pub(crate) use timeline_bars::{TimelineBarsInput, render_timeline_bars};
+pub(crate) use timeline_bars::{BarHighlightInput, TimelineBarsInput, render_timeline_bars};
 pub(crate) use treemap::{
     GroupedTreemapInput, TreemapGroupInput, TreemapInput, TreemapItemInput, render_grouped_treemap,
     render_treemap, treemap_layout_ranks,

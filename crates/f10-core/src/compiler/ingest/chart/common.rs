@@ -7,20 +7,113 @@ use crate::charts::bars::{
     ValueLabelHeadroom, accumulate_stacked_bars, compute_bar_label_headroom,
 };
 use crate::charts::cartesian::CARTESIAN_MAX_TICK_COUNTS;
-use crate::charts::{ValueDomainMode, format_ticks, solve_value_domain};
+use crate::charts::{
+    CartesianChrome, ChartOrientation, ValueDomainMode, XyChrome, format_ticks_with_mode,
+    solve_value_domain,
+};
 use crate::compiler::ingest::validate::{
     ActiveTheme, NewlinePolicy, check_control_chars, validate_color_spec,
 };
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
-use crate::spec::{AxisLimitsSpec, BarSeriesSpec, ColorSpec, SegmentLabelMode};
+use crate::spec::{
+    AxisLimitsSpec, BarSeriesSpec, ChartVisibility, ColorSpec, MarkerPlacement, SegmentLabelMode,
+    SeriesMarker, TickUnitMode, XAxisPosition, XyTickMarksMode,
+};
 
 pub(super) struct AutoDomainInputs<'a> {
     pub(super) domain_values: &'a [f64],
     pub(super) mark_values: &'a [f64],
     pub(super) value_fmt: Option<&'a ValueFormatSpec>,
+    pub(super) tick_units: TickUnitMode,
     pub(super) data_path: &'a str,
     pub(super) spec_path: &'a str,
+}
+
+pub(super) fn validate_cartesian_chrome(
+    orientation: ChartOrientation,
+    chrome: CartesianChrome,
+    spec_path: &str,
+) -> Result<CartesianChrome, F10Error> {
+    match orientation {
+        ChartOrientation::Vertical => match chrome.x_axis_position {
+            XAxisPosition::Bottom => {}
+            XAxisPosition::Top => {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.xAxisPosition"),
+                    reason: "`xAxisPosition: \"top\"` is only supported on horizontal and XY chart presets".to_owned(),
+                });
+            }
+        },
+        ChartOrientation::Horizontal => match (chrome.value_axis, chrome.tick_marks) {
+            (ChartVisibility::Hidden, ChartVisibility::Visible) => {
+                return Err(F10Error::InvalidChart {
+                    ast_path: format!("{spec_path}.tickMarks"),
+                    reason: "horizontal chart `tickMarks: \"visible\"` cannot be combined with `valueAxis: \"hidden\"`".to_owned(),
+                });
+            }
+            (ChartVisibility::Visible, ChartVisibility::Visible)
+            | (ChartVisibility::Visible, ChartVisibility::Hidden)
+            | (ChartVisibility::Hidden, ChartVisibility::Hidden) => {}
+        },
+    }
+    Ok(chrome)
+}
+
+pub(super) fn validate_xy_chrome(chrome: XyChrome, spec_path: &str) -> Result<XyChrome, F10Error> {
+    let x_marks_enabled = match chrome.tick_marks {
+        XyTickMarksMode::Both | XyTickMarksMode::X => true,
+        XyTickMarksMode::Y | XyTickMarksMode::None => false,
+    };
+    let y_marks_enabled = match chrome.tick_marks {
+        XyTickMarksMode::Both | XyTickMarksMode::Y => true,
+        XyTickMarksMode::X | XyTickMarksMode::None => false,
+    };
+    match chrome.x_axis {
+        ChartVisibility::Hidden if x_marks_enabled => {
+            return Err(F10Error::InvalidChart {
+                ast_path: format!("{spec_path}.tickMarks"),
+                reason: "XY chart `tickMarks` cannot enable X tick marks when `xAxis: \"hidden\"`"
+                    .to_owned(),
+            });
+        }
+        ChartVisibility::Visible | ChartVisibility::Hidden => {}
+    }
+    match chrome.y_axis {
+        ChartVisibility::Hidden if y_marks_enabled => {
+            return Err(F10Error::InvalidChart {
+                ast_path: format!("{spec_path}.tickMarks"),
+                reason: "XY chart `tickMarks` cannot enable Y tick marks when `yAxis: \"hidden\"`"
+                    .to_owned(),
+            });
+        }
+        ChartVisibility::Visible | ChartVisibility::Hidden => {}
+    }
+    Ok(chrome)
+}
+
+pub(super) fn validate_marker_placement(
+    marker: SeriesMarker,
+    marker_placement: Option<MarkerPlacement>,
+    parent_path: &str,
+) -> Result<(), F10Error> {
+    match (marker, marker_placement) {
+        (SeriesMarker::None, Some(_)) => Err(F10Error::InvalidChart {
+            ast_path: format!("{parent_path}.markerPlacement"),
+            reason: "`markerPlacement` cannot be set when `marker: \"none\"`".to_owned(),
+        }),
+        (SeriesMarker::None, None)
+        | (
+            SeriesMarker::Auto
+            | SeriesMarker::Circle
+            | SeriesMarker::Square
+            | SeriesMarker::Diamond
+            | SeriesMarker::TriangleUp
+            | SeriesMarker::TriangleDown
+            | SeriesMarker::Plus,
+            Some(_) | None,
+        ) => Ok(()),
+    }
 }
 
 pub(super) struct ValidatedGroupedBarPrefix {
@@ -385,6 +478,7 @@ pub(super) fn validate_explicit_lim(
     domain_values: &[f64],
     domain_mode: ValueDomainMode,
     value_fmt: Option<&ValueFormatSpec>,
+    tick_units: TickUnitMode,
     spec_path: &str,
 ) -> Result<(f64, f64), F10Error> {
     let lim_path = format!("{spec_path}.{lim_field}");
@@ -411,9 +505,11 @@ pub(super) fn validate_explicit_lim(
                     ast_path: lim_path.clone(),
                     reason: err.to_string(),
                 })?;
-        format_ticks(&domain, value_fmt).map_err(|err| F10Error::InvalidChart {
-            ast_path: lim_path.clone(),
-            reason: err.to_string(),
+        format_ticks_with_mode(&domain, value_fmt, tick_units).map_err(|err| {
+            F10Error::InvalidChart {
+                ast_path: lim_path.clone(),
+                reason: err.to_string(),
+            }
         })?;
     }
     Ok((min, max))
@@ -433,6 +529,7 @@ pub(super) fn validate_zero_anchored_bar_limits(
             inputs.domain_values,
             ValueDomainMode::ZeroAnchored,
             inputs.value_fmt,
+            inputs.tick_units,
             inputs.spec_path,
         )?)),
         None => {
@@ -467,6 +564,7 @@ pub(super) fn validate_auto_domain_with_mark_attribution(
         &combined_extra,
         domain_mode,
         inputs.value_fmt,
+        inputs.tick_units,
     ) else {
         return Ok(());
     };
@@ -482,6 +580,7 @@ pub(super) fn validate_auto_domain_with_mark_attribution(
         base_extra,
         domain_mode,
         inputs.value_fmt,
+        inputs.tick_units,
     ) {
         return Err(F10Error::InvalidChart {
             ast_path: inputs.data_path.to_owned(),
@@ -516,11 +615,12 @@ pub(super) fn check_auto_domain_and_ticks(
     extra_values: &[f64],
     domain_mode: ValueDomainMode,
     value_fmt: Option<&ValueFormatSpec>,
+    tick_units: TickUnitMode,
 ) -> Result<(), String> {
     for max_ticks in CARTESIAN_MAX_TICK_COUNTS {
         let domain = solve_value_domain(domain_values, extra_values, domain_mode, None, max_ticks)
             .map_err(|err| err.to_string())?;
-        format_ticks(&domain, value_fmt).map_err(|err| err.to_string())?;
+        format_ticks_with_mode(&domain, value_fmt, tick_units).map_err(|err| err.to_string())?;
     }
     Ok(())
 }

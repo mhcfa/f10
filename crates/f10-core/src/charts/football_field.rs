@@ -9,8 +9,9 @@ use crate::charts::bars::{
     bar_label_gap_pt, premeasure_horizontal_bar_labels, resolve_bar_label,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
+    CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
+    LegendEntry, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
+    render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -104,6 +105,7 @@ pub struct FootballFieldInput {
     pub show_values: bool,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -1526,6 +1528,7 @@ pub fn render_football_field(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: Pt::ZERO,
         bottom_pad: Pt::ZERO,
         right_pad,

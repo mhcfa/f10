@@ -193,6 +193,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_tb = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     let leaves_tb = audit_scene_tagging("timelineBars", &out_tb.scene);
@@ -236,6 +238,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_hb = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     let leaves_hb = audit_scene_tagging("horizontalBars", &out_hb.scene);
@@ -277,6 +280,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_gb = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
     let leaves_gb = audit_scene_tagging("groupedBars", &out_gb.scene);
@@ -311,6 +315,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ghb = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
     let leaves_ghb = audit_scene_tagging("groupedHorizontalBars", &out_ghb.scene);
@@ -359,6 +364,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_stb = render_stacked_timeline_bars(&stb, vp, &theme, &shaper).unwrap();
     let leaves_stb = audit_scene_tagging("stackedTimelineBars", &out_stb.scene);
@@ -403,6 +409,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_shb = render_stacked_horizontal_bars(&shb, vp, &theme, &shaper).unwrap();
     let leaves_shb = audit_scene_tagging("stackedHorizontalBars", &out_shb.scene);
@@ -442,21 +449,25 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 label: "FY24".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 100.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "Volume".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 35.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "FX".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -15.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "FY25".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 120.0,
+                color: None,
             },
         ],
         total_color: None,
@@ -473,6 +484,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_vb = render_variance_bridge(&vb, vp, &theme, &shaper).unwrap();
     let leaves_vb = audit_scene_tagging("varianceBridge", &out_vb.scene);
@@ -516,6 +528,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 color: Some(rgb(30, 58, 138)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossA".to_owned(),
@@ -523,6 +537,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossB".to_owned(),
@@ -530,6 +546,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossC".to_owned(),
@@ -537,6 +555,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -550,6 +570,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_msl_zero = render_multi_scenario_lines(&msl_with_zero, vp, &theme, &shaper).unwrap();
     let leaves_msl_zero = audit_scene_tagging("multiScenarioLines(zero)", &out_msl_zero.scene);
@@ -620,6 +641,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_sa = render_stacked_area(&sa, vp, &theme, &shaper).unwrap();
     let leaves_sa = audit_scene_tagging("stackedArea", &out_sa.scene);
@@ -727,6 +749,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ff_no_zero = render_football_field(&ff_no_zero, vp, &theme, &shaper).unwrap();
     let leaves_ff = audit_scene_tagging("footballField(no_zero)", &out_ff_no_zero.scene);
@@ -819,6 +842,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ff_div = render_football_field(&ff_div, vp, &theme, &shaper).unwrap();
     let leaves_ff_div = audit_scene_tagging("footballField(diverging)", &out_ff_div.scene);
@@ -937,6 +961,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_sc = render_scatter(&sc, vp, &theme, &shaper).unwrap();
     let leaves_sc = audit_scene_tagging("scatter", &out_sc.scene);
@@ -994,6 +1019,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_bub = render_bubble(&bub, vp, &theme, &shaper).unwrap();
     let leaves_bub = audit_scene_tagging("bubble", &out_bub.scene);
@@ -1407,6 +1433,8 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
                 values: vec![Some(0.2), Some(0.3), Some(0.25), Some(0.4)],
@@ -1421,8 +1449,12 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::Square,
                 show_values: true,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_m = render_timeline_bars(&tb_marks, vp, &theme, &shaper).unwrap();
     let leaves_m = audit_scene_tagging("timelineBars+all_7_marks", &out_m.scene);
@@ -1579,7 +1611,11 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
             line_style: None,
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_def = render_timeline_bars(&deferred_tb, vp, &theme, &shaper).unwrap();
     let leaves_def = audit_scene_tagging("deferred_primary_backdrop", &out_def.scene);
@@ -1612,6 +1648,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
         bottom_pad: crate::geometry::Pt::ZERO,
         right_pad: crate::geometry::Pt::ZERO,
         left_pad: crate::geometry::Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let occ_marks = vec![
         ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1727,6 +1764,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 color: Some(rgb(15, 23, 42)),
             }),
         ],
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_xy_m = render_scatter(&sc_marks, vp, &theme, &shaper).unwrap();
     let leaves_xy_m = audit_scene_tagging("scatter+all_4_xy_marks", &out_xy_m.scene);
@@ -1978,6 +2016,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_bub = render_bubble(&bub, vp, &theme, &shaper).unwrap();
     let leaves_bub = audit_scene_tagging("bubble_painters_order", &out_bub.scene);
@@ -2008,6 +2047,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "StartLowEndHigh".to_owned(),
@@ -2015,6 +2056,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -2028,6 +2071,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_cmsl = render_multi_scenario_lines(&crossing_msl, vp, &theme, &shaper).unwrap();
     let leaves_cmsl = audit_scene_tagging("crossing_msl", &out_cmsl.scene);
@@ -2072,6 +2116,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_sa_l = render_stacked_area(&sa_labels, vp, &theme, &shaper).unwrap();
     let leaves_sa_l = audit_scene_tagging("stacked_area_end_labels", &out_sa_l.scene);
@@ -2144,6 +2189,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_im = render_timeline_bars(&interleaved, vp, &theme, &shaper).unwrap();
     let leaves_im = audit_scene_tagging("interleaved_marks", &out_im.scene);
@@ -2196,6 +2243,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: Some(rgb(30, 58, 138)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "CrossA".to_owned(),
@@ -2207,6 +2256,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "CrossB".to_owned(),
@@ -2218,6 +2269,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "CrossC".to_owned(),
@@ -2229,6 +2282,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         x_axis_label: Some("Lag".to_owned()),
@@ -2277,6 +2332,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
             }),
         ],
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_xl = render_xy_lines(&xl, vp, &theme, &shaper).unwrap();
     let leaves_xl = audit_scene_tagging("xyLines", &out_xl.scene);

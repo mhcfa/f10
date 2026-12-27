@@ -5,10 +5,13 @@ use crate::charts::legend::{
     ViewportDensity, clamp_plot_box, measure_legend_grid_with_mode, measured_line_height,
     validate_legend_entries,
 };
-use crate::charts::scales::{format_ticks, validate_categories, validate_optional_chart_text};
+use crate::charts::scales::{
+    format_ticks_with_mode, validate_categories, validate_optional_chart_text,
+};
 use crate::charts::scene::{ChartError, ChartViewport, TextBoxMetrics};
 use crate::charts::theme::ChartTheme;
 use crate::geometry::{GeometryError, GeometryErrorKind, Pt};
+use crate::spec::{ChartVisibility, XAxisPosition};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use super::legend::compute_corner_legend_card;
@@ -21,6 +24,7 @@ use super::{
 #[derive(Debug, Clone)]
 pub(super) struct MeasuredFrameMetrics {
     pub(super) value_tick_h: f64,
+    pub(super) value_tick_max_descent: f64,
     pub(super) max_cat_above_cap: f64,
     pub(super) top_legend_h: f64,
     pub(super) value_tick_metrics: Vec<TextBoxMetrics>,
@@ -59,7 +63,8 @@ pub(super) fn solve_plot_box_internal(
         spec.explicit_lim,
         max_ticks,
     )?;
-    let formatted_ticks = format_ticks(&domain, spec.value_fmt.as_ref())?;
+    let formatted_ticks =
+        format_ticks_with_mode(&domain, spec.value_fmt.as_ref(), spec.chrome.tick_units)?;
 
     let (secondary_domain, secondary_formatted_ticks) =
         if let Some(secondary) = &spec.secondary_axis {
@@ -70,7 +75,11 @@ pub(super) fn solve_plot_box_internal(
                 secondary.explicit_lim,
                 max_ticks,
             )?;
-            let sec_ticks = format_ticks(&sec_domain, secondary.value_fmt.as_ref())?;
+            let sec_ticks = format_ticks_with_mode(
+                &sec_domain,
+                secondary.value_fmt.as_ref(),
+                spec.chrome.tick_units,
+            )?;
             (Some(sec_domain), Some(sec_ticks))
         } else {
             (None, None)
@@ -126,17 +135,22 @@ pub(super) fn solve_plot_box_internal(
 
     let mut missing_glyphs = Vec::new();
 
-    // 1. Measure formatted value ticks (`tnum: true`).
-    let measured_value_ticks = measure_value_ticks(
-        &formatted_ticks,
-        &value_tick_style,
-        fonts,
-        &mut missing_glyphs,
-    );
+    // 1. Measure formatted value ticks (`tnum: true`) iff `value_axis == Visible`.
+    let measured_value_ticks = match spec.chrome.value_axis {
+        ChartVisibility::Visible => measure_value_ticks(
+            &formatted_ticks,
+            &value_tick_style,
+            fonts,
+            &mut missing_glyphs,
+        ),
+        ChartVisibility::Hidden => MeasuredTicks::empty(),
+    };
     let max_value_tick_w = measured_value_ticks.max_w;
     let first_value_tick_w = measured_value_ticks.first_w;
     let last_value_tick_w = measured_value_ticks.last_w;
     let value_tick_h = measured_value_ticks.max_h;
+    let value_tick_max_descent = measured_value_ticks.max_descent;
+    let top_tick_band_h = measured_value_ticks.top_tick_band_h();
     let value_tick_metrics = measured_value_ticks.metrics;
 
     // 1b. Measure optional secondary right-hand value ticks (`tnum: true`) before `too_small`.
@@ -247,6 +261,10 @@ pub(super) fn solve_plot_box_internal(
     let bottom_pad_f64 = f64::from(spec.bottom_pad.get());
     let right_pad_f64 = f64::from(spec.right_pad.get());
     let left_pad_f64 = f64::from(spec.left_pad.get());
+    let x_tick_mark_len = match spec.chrome.tick_marks {
+        ChartVisibility::Visible => spacing.tick_mark_len,
+        ChartVisibility::Hidden => 0.0,
+    };
     let (margin_left, margin_right, margin_top, margin_bottom) = match spec.orientation {
         ChartOrientation::Vertical => {
             let has_any_axis_label =
@@ -261,14 +279,19 @@ pub(super) fn solve_plot_box_internal(
             let top_overhang = (0.5 * effective_tick_h).max(top_pad_f64);
             let top = spacing.pad_outer + top_legend_h + axis_label_band + top_overhang;
             let cat_bottom_offset = if bottom_pad_f64 > 0.0 {
-                bottom_pad_f64 + max_cat_above_cap
+                bottom_pad_f64.max(x_tick_mark_len) + max_cat_above_cap
             } else {
-                0.0
+                x_tick_mark_len
             };
             let bottom = (cat_bottom_offset + spacing.tick_gap + cat_h).max(0.5 * effective_tick_h)
                 + bottom_legend_h
                 + spacing.pad_outer;
-            let left = spacing.pad_outer + max_value_tick_w + spacing.tick_gap + left_pad_f64;
+            let left = match spec.chrome.value_axis {
+                ChartVisibility::Visible => {
+                    spacing.pad_outer + max_value_tick_w + spacing.tick_gap + left_pad_f64
+                }
+                ChartVisibility::Hidden => spacing.pad_outer + left_pad_f64,
+            };
             let right = if spec.secondary_axis.is_some() {
                 spacing.pad_outer + right_pad_f64 + spacing.tick_gap + max_secondary_tick_w
             } else {
@@ -277,21 +300,51 @@ pub(super) fn solve_plot_box_internal(
             (left, right, top, bottom)
         }
         ChartOrientation::Horizontal => {
-            let axis_label_band = if active_axis_label.is_some() {
-                spacing.axis_label_gap + axis_label_h
-            } else {
-                0.0
-            };
-            let top = spacing.pad_outer + top_legend_h + top_pad_f64;
-            let bottom = bottom_pad_f64
-                + spacing.tick_gap
-                + value_tick_h
-                + axis_label_band
-                + bottom_legend_h
-                + spacing.pad_outer;
             let left = spacing.pad_outer
                 + (max_cat_w + spacing.tick_gap + left_pad_f64).max(0.5 * first_value_tick_w);
             let right = spacing.pad_outer + (0.5 * last_value_tick_w).max(right_pad_f64);
+            let (top, bottom) = match spec.chrome.x_axis_position {
+                XAxisPosition::Bottom => {
+                    let tick_band = match spec.chrome.value_axis {
+                        ChartVisibility::Visible => {
+                            x_tick_mark_len + spacing.tick_gap + value_tick_h
+                        }
+                        ChartVisibility::Hidden => 0.0,
+                    };
+                    let axis_label_band = if active_axis_label.is_some() {
+                        spacing.axis_label_gap + axis_label_h
+                    } else {
+                        0.0
+                    };
+                    let top = spacing.pad_outer + top_legend_h + top_pad_f64;
+                    let bottom = bottom_pad_f64
+                        + tick_band
+                        + axis_label_band
+                        + bottom_legend_h
+                        + spacing.pad_outer;
+                    (top, bottom)
+                }
+                XAxisPosition::Top => {
+                    let tick_band = match spec.chrome.value_axis {
+                        ChartVisibility::Visible => {
+                            top_tick_band_h + spacing.tick_gap + x_tick_mark_len
+                        }
+                        ChartVisibility::Hidden => 0.0,
+                    };
+                    let axis_label_band = if active_axis_label.is_some() {
+                        axis_label_h + spacing.axis_label_gap
+                    } else {
+                        0.0
+                    };
+                    let top = spacing.pad_outer
+                        + top_legend_h
+                        + axis_label_band
+                        + tick_band
+                        + top_pad_f64;
+                    let bottom = bottom_pad_f64 + bottom_legend_h + spacing.pad_outer;
+                    (top, bottom)
+                }
+            };
             (left, right, top, bottom)
         }
     };
@@ -333,6 +386,7 @@ pub(super) fn solve_plot_box_internal(
         missing_glyphs,
         metrics: MeasuredFrameMetrics {
             value_tick_h,
+            value_tick_max_descent,
             max_cat_above_cap,
             top_legend_h,
             value_tick_metrics,
@@ -360,6 +414,31 @@ fn validate_frame_spec(spec: &CartesianFrameSpec) -> Result<(), ChartError> {
     validate_frame_pads(spec.top_pad, spec.bottom_pad, spec.right_pad, spec.left_pad)?;
     validate_forecast_start(spec.forecast_start, spec.categories.len())?;
     validate_optional_chart_text("axis_label", spec.axis_label.as_deref())?;
+    match spec.orientation {
+        ChartOrientation::Vertical => match spec.chrome.x_axis_position {
+            XAxisPosition::Bottom => {}
+            XAxisPosition::Top => {
+                return Err(ChartError::InvalidInput {
+                    field: "chrome.x_axis_position",
+                    message:
+                        "x_axis_position Top is only supported for horizontal Cartesian orientation"
+                            .to_owned(),
+                });
+            }
+        },
+        ChartOrientation::Horizontal => match (spec.chrome.value_axis, spec.chrome.tick_marks) {
+            (ChartVisibility::Hidden, ChartVisibility::Visible) => {
+                return Err(ChartError::InvalidInput {
+                    field: "chrome.tick_marks",
+                    message:
+                        "tick_marks Visible cannot be used when value_axis is Hidden on horizontal Cartesian orientation"
+                            .to_owned(),
+                });
+            }
+            (ChartVisibility::Visible, ChartVisibility::Visible | ChartVisibility::Hidden)
+            | (ChartVisibility::Hidden, ChartVisibility::Hidden) => {}
+        },
+    }
     if spec.category_tick_step.is_some() {
         match spec.orientation {
             ChartOrientation::Vertical => {}
@@ -395,7 +474,31 @@ pub(super) struct MeasuredTicks {
     pub(super) first_w: f64,
     pub(super) last_w: f64,
     pub(super) max_h: f64,
+    pub(super) max_ascent: f64,
+    pub(super) max_descent: f64,
+    pub(super) max_cap_center_top: f64,
+    pub(super) max_cap_center_bottom: f64,
     pub(super) metrics: Vec<TextBoxMetrics>,
+}
+
+impl MeasuredTicks {
+    pub(super) const fn empty() -> Self {
+        Self {
+            max_w: 0.0,
+            first_w: 0.0,
+            last_w: 0.0,
+            max_h: 0.0,
+            max_ascent: 0.0,
+            max_descent: 0.0,
+            max_cap_center_top: 0.0,
+            max_cap_center_bottom: 0.0,
+            metrics: Vec::new(),
+        }
+    }
+
+    pub(super) fn top_tick_band_h(&self) -> f64 {
+        self.max_h.max(self.max_ascent + self.max_descent)
+    }
 }
 
 pub(super) fn measure_value_ticks(
@@ -408,18 +511,29 @@ pub(super) fn measure_value_ticks(
     let mut first_w: Option<f64> = None;
     let mut last_w = 0.0_f64;
     let mut max_h = f64::from(style.size.get());
+    let mut max_ascent = 0.0_f64;
+    let mut max_descent = 0.0_f64;
+    let mut max_cap_center_top = 0.0_f64;
+    let mut max_cap_center_bottom = 0.0_f64;
     let mut metrics = Vec::with_capacity(formatted_ticks.len());
     for label in formatted_ticks {
         let measured = fonts.measure_text(label, style);
         metrics.push(TextBoxMetrics::from_measured(&measured));
         let w = f64::from(measured.width.get());
         let h = measured_line_height(&measured, style.size);
+        let cap_h = f64::from(measured.cap_height.get());
+        let asc = f64::from(measured.ascent.get()).max(cap_h);
+        let desc = f64::from(measured.descent.get());
         max_w = max_w.max(w);
         if first_w.is_none() {
             first_w = Some(w);
         }
         last_w = w;
         max_h = max_h.max(h);
+        max_ascent = max_ascent.max(asc);
+        max_descent = max_descent.max(desc);
+        max_cap_center_top = max_cap_center_top.max((asc - 0.5 * cap_h).max(0.0));
+        max_cap_center_bottom = max_cap_center_bottom.max((0.5 * cap_h + desc).max(0.0));
         missing_glyphs.extend(measured.missing_glyphs);
     }
     MeasuredTicks {
@@ -427,6 +541,10 @@ pub(super) fn measure_value_ticks(
         first_w: first_w.unwrap_or(0.0),
         last_w,
         max_h,
+        max_ascent,
+        max_descent,
+        max_cap_center_top,
+        max_cap_center_bottom,
         metrics,
     }
 }

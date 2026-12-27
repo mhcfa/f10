@@ -60,6 +60,8 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: marks_high.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_tb = render_timeline_bars(&tb_input, vp, &theme, &shaper).unwrap();
     assert!(
@@ -115,6 +117,8 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -133,6 +137,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_msl = render_multi_scenario_lines(&msl_input, compact_vp, &theme, &shaper).unwrap();
     assert!(
@@ -227,6 +232,8 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -245,6 +252,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_flip = render_multi_scenario_lines(&base_ref_flip, vp, &theme, &shaper).unwrap();
     assert!(
@@ -304,6 +312,8 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         color: None,
         line_style: None,
         marker: SeriesMarker::Circle,
+        emphasis: crate::spec::SeriesEmphasis::Secondary,
+        marker_placement: None,
     }];
     let out_below = render_multi_scenario_lines(&both_top_blocked, vp, &theme, &shaper).unwrap();
     assert!(out_below.diagnostics.is_empty());
@@ -353,6 +363,8 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -365,6 +377,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut zero_anchored_spec = autofit_spec.clone();
     zero_anchored_spec.domain_mode = Some(ValueDomainMode::ZeroAnchored);
@@ -442,6 +455,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_bars = render_timeline_bars(&ascending_bars, vp, &theme, &shaper).unwrap();
     assert!(
@@ -475,6 +490,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::TriangleUp,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Base".to_owned(),
@@ -490,6 +507,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
                 color: None,
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(3),
@@ -509,6 +528,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_lines = render_multi_scenario_lines(&ascending_lines, vp, &theme, &shaper).unwrap();
     assert!(out_lines.diagnostics.is_empty());
@@ -552,6 +572,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_dual = render_timeline_bars(&dual_refs, vp, &theme, &shaper).unwrap();
     assert!(
@@ -649,6 +671,8 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp_wide_short = ChartViewport::new(pt(552.0), pt(120.0)).unwrap();
     let out_occ = render_timeline_bars(&occluded, vp_wide_short, &theme, &shaper).unwrap();
@@ -754,6 +778,8 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp_reg = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
     let out_open = render_timeline_bars(&open_air, vp_reg, &theme, &shaper).unwrap();
@@ -817,6 +843,8 @@ fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
                 line_style: Some(StrokeStyle::Dotted),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp = ChartViewport::new(pt(468.0), pt(260.0)).unwrap();
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -956,6 +984,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
@@ -1076,6 +1105,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
                 line_style: Some(StrokeStyle::Solid),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_break = render_horizontal_bars(&hb_break, vp, &theme, &shaper).unwrap();
     let break_plot = out_break.scene.plot_box;
@@ -1174,6 +1204,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let bot_vp = ChartViewport::new(pt(460.0), pt(105.0)).unwrap();
     let out_bot = render_horizontal_bars(&hb_bottom_clear, bot_vp, &theme, &shaper).unwrap();
@@ -1219,6 +1250,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_full = render_horizontal_bars(&hb_all_full, tight_vp, &theme, &shaper).unwrap();
     let has_backdrop =
@@ -1269,6 +1301,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_bl = render_horizontal_bars(&hb_bl, reg_bl_vp, &theme, &shaper).unwrap();
     assert!(out_bl.diagnostics.is_empty(), "{:?}", out_bl.diagnostics);
@@ -1315,6 +1348,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_pad_base = render_horizontal_bars(&base_pad, reg_bl_vp, &theme, &shaper).unwrap();
     let pad_plot = out_pad_base.scene.plot_box;
@@ -1413,6 +1447,8 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -1450,6 +1486,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
                 color: Some(pm_color),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(
         &input,
@@ -1557,6 +1594,8 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -1603,6 +1642,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
                 edge_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let br_vp = ChartViewport::new(pt(360.0), pt(140.0)).unwrap();
     let out_br = render_multi_scenario_lines(&band_ref_input, br_vp, &theme, &shaper).unwrap();
@@ -1737,6 +1777,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
                 color: Some(h_pm_color),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let h_out = crate::charts::render_horizontal_bars(
         &h_input,
@@ -1841,6 +1882,8 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
                     edge_style: Some(StrokeStyle::Dashed),
                 }),
             ],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         ChartViewport::new(pt(360.0), pt(220.0)).unwrap(),
         &theme,
@@ -1927,6 +1970,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_pos = render_horizontal_bars(&hb_pos, vp, &theme, &shaper).unwrap();
     assert!(
@@ -2011,6 +2055,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_neg = render_horizontal_bars(&hb_neg, vp, &theme, &shaper).unwrap();
     assert!(out_neg.diagnostics.is_empty(), "{:?}", out_neg.diagnostics);
@@ -2056,6 +2101,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ghb = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
     assert!(out_ghb.diagnostics.is_empty(), "{:?}", out_ghb.diagnostics);

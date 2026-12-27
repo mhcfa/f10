@@ -10,8 +10,9 @@ use crate::charts::bars::{
     premeasure_vertical_bar_labels, resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
-    AXIS_LINE_WIDTH_PT, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
+    AXIS_LINE_WIDTH_PT, CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
+    LegendEntry, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
+    render_cartesian_frame_with_premeasured, tick_mark_len_for_viewport,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -30,7 +31,7 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
 use crate::geometry::{Point, Pt};
-use crate::spec::{BridgeStepKind, Rgba, StrokeStyle};
+use crate::spec::{BridgeStepKind, ChartVisibility, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
@@ -48,6 +49,7 @@ pub struct VarianceBridgeStepInput {
     pub label: String,
     pub kind: BridgeStepKind,
     pub value: f64,
+    pub color: Option<Rgba>,
 }
 
 /// Bound, theme-token-free input for the `varianceBridge` chart preset.
@@ -67,6 +69,7 @@ pub struct VarianceBridgeInput {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -195,7 +198,10 @@ fn build_legend_entries(
     let mut has_total = false;
     let mut has_positive = false;
     let mut has_negative = false;
-    for step in steps {
+    for (step, input_step) in steps.iter().zip(&spec.steps) {
+        if input_step.color.is_some() {
+            continue;
+        }
         match step.kind {
             BridgeStepKind::Total => has_total = true,
             BridgeStepKind::Delta => {
@@ -301,12 +307,14 @@ pub fn render_variance_bridge(
         (extra, mark_vals)
     };
 
+    let bottom_tick_mark_len = tick_mark_len_for_viewport(resolved_vp, spec.chrome.tick_marks);
     let mut label_pads = if spec.show_values {
         premeasure_vertical_bar_labels(
             &VerticalPremeasureArgs {
                 y_lim: spec.y_lim,
                 auto_domain_values: &domain_values,
                 mark_domain_values: &mark_domain_values,
+                bottom_tick_mark_len,
                 capacity: accumulated.steps.len(),
                 resolved_vp,
                 theme,
@@ -366,6 +374,7 @@ pub fn render_variance_bridge(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: label_pads.top_pad,
         bottom_pad: label_pads.bottom_pad,
         right_pad: Pt::ZERO,
@@ -423,12 +432,13 @@ pub fn render_variance_bridge(
                 }
 
                 let obs_start = series_obstacles.rects.len();
+                let step_override_color = spec.steps.get(idx).and_then(|s| s.color);
                 let drawn = if step.value != 0.0 {
-                    let color = match step.kind {
+                    let color = step_override_color.unwrap_or(match step.kind {
                         BridgeStepKind::Total => total_color,
                         BridgeStepKind::Delta if step.value > 0.0 => positive_color,
                         BridgeStepKind::Delta => negative_color,
-                    };
+                    });
                     let y_step_start = ctx
                         .value_scale
                         .map(step.start.clamp(bounds.d_min, bounds.d_max))?;
@@ -581,16 +591,35 @@ pub fn render_variance_bridge(
                         metrics,
                         "value_label.y",
                     )?;
+                    let step_override_color = spec.steps.get(idx).and_then(|s| s.color);
                     let label_color = match step.kind {
                         BridgeStepKind::Total => ctx.theme.label_color,
-                        BridgeStepKind::Delta if step.value > 0.0 => positive_label_color,
-                        BridgeStepKind::Delta if step.value < 0.0 => negative_label_color,
-                        BridgeStepKind::Delta => ctx.theme.label_color,
+                        BridgeStepKind::Delta => {
+                            if let Some(custom_color) = step_override_color {
+                                resolve_legible_label_color(
+                                    custom_color,
+                                    ctx.theme.marker_halo_color,
+                                    ctx.theme.label_color,
+                                )
+                            } else if step.value > 0.0 {
+                                positive_label_color
+                            } else if step.value < 0.0 {
+                                negative_label_color
+                            } else {
+                                ctx.theme.label_color
+                            }
+                        }
                     };
                     let (bar_rect, bar_color, own_rects) = match drawn_bars.get(idx).copied() {
                         Some((Some((rect, color)), span)) => (Some(rect), color, span),
-                        Some((None, span)) => (None, total_color, span),
-                        None => (None, total_color, BarObstacleSpan::default()),
+                        Some((None, span)) => {
+                            (None, step_override_color.unwrap_or(total_color), span)
+                        }
+                        None => (
+                            None,
+                            step_override_color.unwrap_or(total_color),
+                            BarObstacleSpan::default(),
+                        ),
                     };
                     prepared_labels.push(PreparedStepLabel {
                         x: bar_cx,
@@ -607,7 +636,12 @@ pub fn render_variance_bridge(
                     });
                 }
 
-                if 0.0 >= bounds.d_min && 0.0 <= bounds.d_max {
+                let has_visible_zero_line = 0.0 >= bounds.d_min
+                    && 0.0 <= bounds.d_max
+                    && (spec.chrome.zero_baseline == ChartVisibility::Visible
+                        || (spec.chrome.axis_spine == ChartVisibility::Visible
+                            && bounds.d_min == 0.0));
+                if has_visible_zero_line {
                     let y_zero = f64::from(ctx.value_scale.map(0.0)?.get());
                     let spine_half = 0.5 * AXIS_LINE_WIDTH_PT + ZERO_SPINE_CLEARANCE_PT;
                     let plot_aabb = Aabb::from_rect(ctx.plot_box);

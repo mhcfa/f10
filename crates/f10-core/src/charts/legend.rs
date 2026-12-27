@@ -2,6 +2,9 @@
 
 use std::num::NonZeroUsize;
 
+use crate::charts::multi_scenario_lines::series::{
+    emphasis_legend_marker_radius_pt, emphasis_legend_stroke_width_pt,
+};
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
 use crate::charts::scene::{
     ChartError, ChartExternalLegendLoc, ChartLegendStats, ChartMarkerShape, ChartPrimitive,
@@ -11,7 +14,7 @@ use crate::charts::scene::{
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{Rgba, SeriesEmphasis, StrokeStyle};
 use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle};
 
 pub(crate) const LEGEND_WEIGHT: u16 = 400;
@@ -22,8 +25,6 @@ const SWATCH_BAND_WIDTH_PT: f64 = 12.0;
 const SWATCH_BAND_HEIGHT_PT: f64 = 6.0;
 const SWATCH_BAND_BORDER_WIDTH_PT: f64 = 0.7;
 const SWATCH_LINE_WIDTH_PT: f64 = 16.0;
-const SWATCH_LINE_STROKE_PT: f64 = 1.5;
-const SWATCH_LINE_MARKER_RADIUS_PT: f64 = 2.5;
 const SWATCH_LINE_HALO_STROKE_PT: f64 = 0.75;
 const SWATCH_MARKER_RADIUS_PT: f64 = 3.0;
 const SWATCH_MARKER_STROKE_PT: f64 = 0.75;
@@ -39,6 +40,7 @@ pub enum LegendSwatch {
     Line {
         style: StrokeStyle,
         marker: Option<ChartMarkerShape>,
+        emphasis: SeriesEmphasis,
     },
     Marker {
         shape: ChartMarkerShape,
@@ -71,11 +73,12 @@ impl ViewportDensity {
     }
 }
 
-/// Density-scaled outer padding, tick/axis-label gaps, and legend grid metrics.
+/// Density-scaled outer padding, tick/axis-label gaps, tick mark length, and legend grid metrics.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FrameSpacing {
     pub(crate) pad_outer: f64,
     pub(crate) tick_gap: f64,
+    pub(crate) tick_mark_len: f64,
     pub(crate) axis_label_gap: f64,
     pub(crate) legend_gap: f64,
     pub(crate) legend_col_gap: f64,
@@ -91,6 +94,7 @@ impl FrameSpacing {
             ViewportDensity::Compact => Self {
                 pad_outer: 4.0,
                 tick_gap: 4.0,
+                tick_mark_len: 2.5,
                 axis_label_gap: 4.0,
                 legend_gap: 6.0,
                 legend_col_gap: 9.0,
@@ -102,6 +106,7 @@ impl FrameSpacing {
             ViewportDensity::Regular => Self {
                 pad_outer: 6.0,
                 tick_gap: 6.0,
+                tick_mark_len: 3.5,
                 axis_label_gap: 6.0,
                 legend_gap: 8.0,
                 legend_col_gap: 12.0,
@@ -663,13 +668,19 @@ fn emit_legend_swatch(
                 center_y + half_h,
             ])
         }
-        LegendSwatch::Line { style, marker } => {
+        LegendSwatch::Line {
+            style,
+            marker,
+            emphasis,
+        } => {
+            let stroke_w = emphasis_legend_stroke_width_pt(emphasis);
+            let marker_r = emphasis_legend_marker_radius_pt(emphasis);
             primitives.push(ChartPrimitive::Line {
                 start: point_from_f64("swatch.start", x, center_y)?,
                 end: point_from_f64("swatch.end", x + SWATCH_LINE_WIDTH_PT, center_y)?,
                 stroke: ChartStroke {
                     color: entry.color,
-                    width: pt_non_neg_from_f64("swatch.stroke_width", SWATCH_LINE_STROKE_PT)?,
+                    width: pt_non_neg_from_f64("swatch.stroke_width", stroke_w)?,
                     style,
                 },
             });
@@ -682,15 +693,14 @@ fn emit_legend_swatch(
                 primitives.push(marker_primitive(
                     shape,
                     point_from_f64("swatch.marker", x + 0.5 * SWATCH_LINE_WIDTH_PT, center_y)?,
-                    pt_non_neg_from_f64("swatch.marker_radius", SWATCH_LINE_MARKER_RADIUS_PT)?,
+                    pt_non_neg_from_f64("swatch.marker_radius", marker_r)?,
                     entry.color,
                     Some(halo),
                 )?);
-                (marker_optical_half_extent(shape, SWATCH_LINE_MARKER_RADIUS_PT)
-                    + 0.5 * SWATCH_LINE_HALO_STROKE_PT)
-                    .max(0.5 * SWATCH_LINE_STROKE_PT)
+                (marker_optical_half_extent(shape, marker_r) + 0.5 * SWATCH_LINE_HALO_STROKE_PT)
+                    .max(0.5 * stroke_w)
             } else {
-                0.5 * SWATCH_LINE_STROKE_PT
+                0.5 * stroke_w
             };
             Ok([
                 x,

@@ -746,6 +746,8 @@ fn c07_scenario_2_and_3_pass1_line_overlay_validation_and_multi_scenario_end_lab
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
             show_values: false,
         })];
         let err = validate_document(&parsed).unwrap_err();
@@ -937,6 +939,8 @@ fn c07_scenario_2_and_3_pass1_line_overlay_validation_and_multi_scenario_end_lab
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
             show_values: false,
         })];
         let err = validate_document(&parsed).unwrap_err();
@@ -1559,4 +1563,77 @@ fn category_line_scenario_2_pass1_validation_across_presets_and_xy_rejection() {
     });
     let scatter_err = ingest_value(&scatter_doc).unwrap_err();
     assert_eq!(scatter_err.code(), ErrorCode::InvalidJson);
+}
+
+#[test]
+fn editorial_tier_1a_pass1_line_overlay_emphasis_marker_placement_and_secondary_tick_units() {
+    use crate::compiler::ingest::chart::{ValidatedChartMark, ValidatedChartSpec};
+    use crate::spec::{MarkerPlacement, SeriesEmphasis};
+
+    let base = chart_doc_base();
+
+    let mut ok_doc = base.clone();
+    ok_doc["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2", "Q3"],
+        "values": [10.0, 20.0, 30.0],
+        "tickUnits": "topOnly",
+        "marks": [{
+            "type": "lineOverlay",
+            "values": [0.1, 0.2, 0.3],
+            "axis": { "type": "secondary", "valueFmt": "{:.0%}" },
+            "emphasis": "primary",
+            "marker": "circle",
+            "markerPlacement": "endpoints"
+        }]
+    });
+    let validated = ingest_value(&ok_doc).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart");
+    };
+    let ValidatedChartSpec::TimelineBars(ref tb) = chart.spec else {
+        panic!("expected TimelineBars");
+    };
+    let ValidatedChartMark::LineOverlay(ref lo) = tb.marks[0] else {
+        panic!("expected LineOverlay");
+    };
+    assert_eq!(lo.emphasis, SeriesEmphasis::Primary);
+    assert_eq!(lo.marker_placement, Some(MarkerPlacement::Endpoints));
+
+    // Reject marker: "none" + explicit markerPlacement at `...marks[0].markerPlacement`.
+    for placement in ["all", "last", "endpoints"] {
+        let mut bad = ok_doc.clone();
+        bad["pages"][0]["root"]["spec"]["marks"][0]["marker"] = json!("none");
+        bad["pages"][0]["root"]["spec"]["marks"][0]["markerPlacement"] = json!(placement);
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.marks[0].markerPlacement")
+        );
+    }
+
+    // Secondary lineOverlay inherits tickUnits: "topOnly" and still catches eager percent overflow.
+    let mut sec_ovf = base;
+    sec_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [10.0, 20.0],
+        "tickUnits": "topOnly",
+        "marks": [{
+            "type": "lineOverlay",
+            "values": [0.1, 0.2],
+            "axis": {
+                "type": "secondary",
+                "valueFmt": "{:.0%}",
+                "yLim": { "min": -1.0e307, "max": 1.0 }
+            }
+        }]
+    });
+    let err = ingest_value(&sec_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.marks[0].axis.yLim")
+    );
 }

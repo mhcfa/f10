@@ -1135,3 +1135,54 @@ fn stacked_horizontal_bars_scenario_2_and_3_pass1_validation_ast_paths_and_value
         Some("pages[0].root.spec.series[0].values[0]")
     );
 }
+
+#[test]
+fn editorial_tier_1a_pass1_horizontal_chrome_validation() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{ChartVisibility, TickUnitMode, XAxisPosition};
+
+    let base = chart_doc_base();
+
+    let templates = [
+        json!({ "type": "horizontalBars", "categories": ["A", "B"], "values": [10.0, 20.0] }),
+        json!({ "type": "groupedHorizontalBars", "categories": ["A", "B"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({ "type": "stackedHorizontalBars", "categories": ["A", "B"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({ "type": "footballField", "ranges": [{ "label": "DCF", "low": 10.0, "high": 20.0 }] }),
+    ];
+
+    for template in templates {
+        // Valid: top X-axis + tick marks + tickUnits: topOnly.
+        let mut ok_doc = base.clone();
+        let mut ok_spec = template.clone();
+        ok_spec["xAxisPosition"] = json!("top");
+        ok_spec["tickMarks"] = json!("visible");
+        ok_spec["tickUnits"] = json!("topOnly");
+        ok_spec["gridlines"] = json!("hidden");
+        ok_doc["pages"][0]["root"]["spec"] = ok_spec;
+        let validated = ingest_value(&ok_doc).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected Chart");
+        };
+        let chrome = match &chart.spec {
+            ValidatedChartSpec::HorizontalBars(s) => s.chrome,
+            ValidatedChartSpec::GroupedHorizontalBars(s) => s.chrome,
+            ValidatedChartSpec::StackedHorizontalBars(s) => s.chrome,
+            ValidatedChartSpec::FootballField(s) => s.chrome,
+            other => panic!("unexpected preset {other:?}"),
+        };
+        assert_eq!(chrome.x_axis_position, XAxisPosition::Top);
+        assert_eq!(chrome.tick_marks, ChartVisibility::Visible);
+        assert_eq!(chrome.tick_units, TickUnitMode::TopOnly);
+        assert_eq!(chrome.gridlines, ChartVisibility::Hidden);
+
+        // Invalid: valueAxis: hidden + tickMarks: visible rejected at `...spec.tickMarks`.
+        let mut bad_doc = base.clone();
+        let mut bad_spec = template;
+        bad_spec["valueAxis"] = json!("hidden");
+        bad_spec["tickMarks"] = json!("visible");
+        bad_doc["pages"][0]["root"]["spec"] = bad_spec;
+        let err = ingest_value(&bad_doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.tickMarks"));
+    }
+}

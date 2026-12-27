@@ -74,6 +74,8 @@ fn timeline_spec(
         legend_loc: None,
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     }
 }
 
@@ -104,6 +106,7 @@ fn horizontal_spec(
         legend_loc: None,
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 
@@ -652,6 +655,7 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(2, 0, 185.0, 140.0, "-24%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let compact_vp = ChartViewport::new(pt(290.0), pt(175.0)).unwrap();
     let resolved_compact = theme.resolve_viewport(compact_vp).unwrap();
@@ -748,6 +752,7 @@ fn c06_scenario_5_football_field_point_range_midpoint_diamond_tip_clearance() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 1, 120.0, 160.0, "+33%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     for (vp, tip_gap) in [
@@ -1311,6 +1316,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let gap_out = crate::charts::cartesian::render_cartesian_frame_with(
         &gap_frame,
@@ -1423,6 +1429,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let seg_vp = ChartViewport::new(pt(520.0), pt(280.0)).unwrap();
     let render_seg_case = |include_arrow: bool| {
@@ -1560,6 +1567,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let probe_solved =
         crate::charts::cartesian::solve_plot_box(&ah_frame, ah_vp_probe, &theme, &shaper).unwrap();
@@ -1734,6 +1742,7 @@ fn c06_scenario_10_chart_too_small_missing_glyph_parity_invalid_lim_and_collisio
             bottom_pad: pt(2.0),
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let mut mg = Vec::new();
         apply_growth_arrow_frame_pads(
@@ -1870,6 +1879,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 2, 100.0, 160.0, "+60%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("stackedTimelineBars", "+60%", &|| {
         render_stacked_timeline_bars(&stb_yes, vp, &theme, &shaper)
@@ -1898,6 +1908,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 2, 90.0, 140.0, "+56%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("groupedBars", "+56%", &|| {
         render_grouped_bars(&gb_yes, vp, &theme, &shaper)
@@ -1910,21 +1921,25 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
                 label: "FY24".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 100.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "Vol".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 25.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "FX".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -10.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "FY25".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 115.0,
+                color: None,
             },
         ],
         total_color: None,
@@ -1941,6 +1956,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 3, 100.0, 115.0, "+15%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("varianceBridge", "+15%", &|| {
         render_variance_bridge(&vb_yes, vp, &theme, &shaper)
@@ -1960,6 +1976,8 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -1972,6 +1990,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 3, 100.0, 150.0, "+50%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("multiScenarioLines", "+50%", &|| {
         render_multi_scenario_lines(&msl_yes, vp, &theme, &shaper)
@@ -2011,6 +2030,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![arrow(0, 2, 85.0, 145.0, "+71%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("groupedHorizontalBars", "+71%", &|| {
         render_grouped_horizontal_bars(&ghb_yes, vp, &theme, &shaper)
@@ -2048,6 +2068,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 1, 130.0, 160.0, "+23%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("footballField", "+23%", &|| {
         render_football_field(&ff_yes, vp, &theme, &shaper)
@@ -2076,6 +2097,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         bottom_pad: pt(2.5),
         right_pad: pt(3.75),
         left_pad: pt(4.0),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let before = frame.clone();
     let mut mg = Vec::new();
@@ -2152,8 +2174,12 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: true,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
 
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -2318,6 +2344,7 @@ fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_a
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![arrow(0, 3, 84.5, 118.0, "+$33.50 (+39.6%)", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out = render_football_field(&spec, vp, &theme, &shaper).unwrap();
@@ -2426,6 +2453,7 @@ fn overlay_polish_scenario_3_opposite_side_fallback_when_preferred_overflows_vie
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let marks = vec![arrow(0, 2, 98.0, 99.0, "+1%", None)];
     let out = crate::charts::render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
@@ -2567,6 +2595,7 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mutual_marks = vec![
         arrow(1, 3, 0.0, 200.0, "+200", None),
@@ -2658,6 +2687,7 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let giant = Rect::new(pt(0.0), pt(0.0), pt(460.0), pt(260.0)).unwrap();
     let marks = vec![arrow(0, 1, 50.0, 50.0, "0%", None)];
@@ -2798,6 +2828,7 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let mut mg = Vec::new();
         apply_growth_arrow_frame_pads(
@@ -2955,6 +2986,8 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
                     line_style: Some(StrokeStyle::Solid),
                     marker: SeriesMarker::Circle,
                     show_values: show_ov,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 }),
             ],
         )
@@ -3038,6 +3071,8 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Full".to_owned(),
@@ -3045,6 +3080,8 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -3058,6 +3095,7 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 3, 40.0, 72.0, "+80%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let msl_no_labels = MultiScenarioLinesInput {
         end_labels: EndLabelMode::None,
@@ -3117,6 +3155,7 @@ fn overlay_polish_scenario_8_invalid_lim_probe_err_and_too_small_missing_glyph_p
         bottom_pad: pt(4.0),
         right_pad: pt(3.0),
         left_pad: pt(2.0),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut mg = Vec::new();
     let probe_err = apply_growth_arrow_frame_pads(
@@ -3261,6 +3300,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             legend_loc: Some(ChartLegendLoc::Top),
             legend_ncol: None,
             marks: vec![mark],
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let out = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
         assert!(out.diagnostics.is_empty(), "{lbl}: {:?}", out.diagnostics);
@@ -3338,6 +3378,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             series_arrow(1, 1, Some(0), Some(1), 140.0, 85.0, "A1"),
             series_arrow(1, 1, Some(1), Some(2), 85.0, 55.0, "A2"),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let dual_out = render_grouped_bars(&dual_intra, vp, &theme, &shaper).unwrap();
     assert!(
@@ -3385,6 +3426,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             legend_loc: Some(ChartLegendLoc::Top),
             legend_ncol: None,
             marks: vec![mark],
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let out = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
         assert!(out.diagnostics.is_empty(), "{lbl}: {:?}", out.diagnostics);
@@ -3537,6 +3579,8 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
                     line_style: Some(StrokeStyle::Solid),
                     marker: SeriesMarker::Circle,
                     show_values: overlay_show_values,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 }),
             ],
         )
@@ -3619,6 +3663,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_eq!(
         render_stacked_timeline_bars(&stb_base, vp, &theme, &shaper)
@@ -3663,6 +3708,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_eq!(
         render_grouped_bars(&gb_base, vp, &theme, &shaper)
@@ -3691,11 +3737,13 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
                 label: "Start".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 60.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "Up".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 20.0,
+                color: None,
             },
         ],
         total_color: None,
@@ -3712,6 +3760,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_eq!(
         render_variance_bridge(&vb_base, vp, &theme, &shaper)
@@ -3879,6 +3928,8 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             arrow(0, 3, 30.0, 140.0, "+110", None),
         ],
@@ -3941,6 +3992,8 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "High".to_owned(),
@@ -3948,6 +4001,8 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -3961,6 +4016,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![arrow(0, 3, 30.0, 140.0, "+110", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let msl_out = render_multi_scenario_lines(&msl_spec, vp, &theme, &shaper).unwrap();
     assert!(msl_out.diagnostics.is_empty(), "{:?}", msl_out.diagnostics);
@@ -4008,6 +4064,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![arrow(0, 1, 90.0, 110.0, "+20", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_out = render_football_field(&ff_spec, vp, &theme, &shaper).unwrap();
     assert!(ff_out.diagnostics.is_empty(), "{:?}", ff_out.diagnostics);
@@ -4141,6 +4198,7 @@ fn regression_explicit_ylim_growth_arrow_full_pad_and_bottom_cap_jump() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut mg = Vec::new();
     apply_growth_arrow_frame_pads(
@@ -4293,6 +4351,7 @@ fn regression_explicit_ylim_growth_arrow_full_pad_and_bottom_cap_jump() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     // Find a viewport width where `(0..raw_w)` and `(plot_x..plot_right)` yield distinct f32 center spans.
     let (diff_vp, zero_span, actual_span) = (360..=440)
@@ -4446,6 +4505,7 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                 legend_loc: Some(ChartLegendLoc::None),
                 legend_ncol: None,
                 marks: high_marks.clone(),
+                chrome: crate::charts::CartesianChrome::default(),
             };
             let out_sb = render_stacked_timeline_bars(&sb, vp, &theme, &shaper).unwrap();
             assert!(
@@ -4476,6 +4536,7 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                 legend_loc: Some(ChartLegendLoc::None),
                 legend_ncol: None,
                 marks: high_marks.clone(),
+                chrome: crate::charts::CartesianChrome::default(),
             };
             let out_gb = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
             assert!(
@@ -4490,21 +4551,25 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                         label: "FY23".to_owned(),
                         kind: BridgeStepKind::Total,
                         value: 60.0,
+                        color: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY24".to_owned(),
                         kind: BridgeStepKind::Delta,
                         value: 20.0,
+                        color: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY25".to_owned(),
                         kind: BridgeStepKind::Delta,
                         value: 15.0,
+                        color: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY26E".to_owned(),
                         kind: BridgeStepKind::Total,
                         value: trough,
+                        color: None,
                     },
                 ],
                 total_color: None,
@@ -4521,6 +4586,7 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                 legend_loc: Some(ChartLegendLoc::None),
                 legend_ncol: None,
                 marks: high_marks.clone(),
+                chrome: crate::charts::CartesianChrome::default(),
             };
             let out_vb = render_variance_bridge(&vb, vp, &theme, &shaper).unwrap();
             assert!(
@@ -4706,6 +4772,7 @@ fn growth_arrow_frame_pad_probe_propagates_frame_validation_errors() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let marks = vec![arrow(0, 1, 40.0, 80.0, "+100%", None)];
     let mut missing_glyphs = Vec::new();

@@ -6,6 +6,7 @@ import type { DocumentSpec, NodeSpec } from "../src/spec.js";
 import {
   normalizeAxisLimitsSpec,
   normalizeBandSpan,
+  normalizeBarHighlight,
   normalizeBarSeries,
   normalizeBubblePoint,
   normalizeBubbleSeries,
@@ -4070,5 +4071,171 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
         "spec.series[0]",
       ).message,
     ).toMatch(/cyclic reference/);
+  });
+
+  it("normalizes editorial Tier 1a chrome, emphasis, markerPlacement, highlights, and bridge step color with cycle/sparse/unknown-key guards", () => {
+    // normalizeBarHighlight canonical key order, -0 -> 0, sparse holes, f32 overflow, and cycle guard.
+    const hl = normalizeBarHighlight(
+      { label: "Shock", color: "accent", indices: [-0, 2] },
+      "highlights[0]",
+    );
+    expect(Object.keys(hl)).toEqual(["indices", "color", "label"]);
+    expect(Object.is(hl.indices[0], 0)).toBe(true);
+
+    const sparseIdx: number[] = [];
+    sparseIdx[1] = 2;
+    expectInvalidValueAt(
+      () => normalizeBarHighlight({ indices: sparseIdx, color: "accent" }, "highlights[0]"),
+      "highlights[0].indices[0]",
+    );
+    expectInvalidValueAt(
+      () => normalizeBarHighlight({ indices: [1e39], color: "accent" }, "highlights[0]"),
+      "highlights[0].indices[0]",
+    );
+    const cyclicTb: {
+      type: "timelineBars";
+      categories: string[];
+      values: number[];
+      highlights: unknown[];
+    } = {
+      type: "timelineBars",
+      categories: ["A"],
+      values: [1],
+      highlights: [],
+    };
+    cyclicTb.highlights.push(cyclicTb);
+    expect(
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [cyclicTb, "spec"]),
+        "spec.highlights[0]",
+      ).message,
+    ).toMatch(/cyclic reference/);
+
+    // Empty highlights array omitted in normalizeChartSpec.
+    const tbOmit = normalizeChartSpec(
+      {
+        type: "timelineBars",
+        categories: ["A"],
+        values: [10],
+        highlights: [],
+        valueAxis: "hidden",
+        tickUnits: "topOnly",
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(tbOmit, "highlights")).toBe(false);
+    expect(Object.keys(tbOmit)).toEqual(["type", "categories", "values", "valueAxis", "tickUnits"]);
+
+    // normalizeVarianceBridgeStep canonical order with color.
+    const step = normalizeVarianceBridgeStep(
+      { color: "accent", value: -0, kind: "delta", label: "FX" },
+      "steps[0]",
+    );
+    expect(Object.keys(step)).toEqual(["label", "kind", "value", "color"]);
+    expect(Object.is(step.value, 0)).toBe(true);
+
+    // Full DocumentSpec validation & serialization round-trip with Tier 1a fields across vertical, horizontal, and XY.
+    const doc = baseDoc({
+      type: "stack",
+      children: [
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["FY22", "FY23"],
+              values: [1e100, -0],
+              highlights: [{ indices: [-0], color: "accent", label: "Lead" }],
+              valueAxis: "hidden",
+              gridlines: "hidden",
+              axisSpine: "hidden",
+              zeroBaseline: "visible",
+              tickMarks: "visible",
+              tickUnits: "topOnly",
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [1e100, 2e100],
+                  axis: { type: "primary" },
+                  emphasis: "primary",
+                  markerPlacement: "last",
+                },
+              ],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A"],
+              values: [10],
+              xAxisPosition: "top",
+              tickMarks: "visible",
+              tickUnits: "topOnly",
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              series: [
+                {
+                  name: "Lead",
+                  points: [{ x: -0, y: 1e100 }],
+                  emphasis: "primary",
+                  markerPlacement: "endpoints",
+                },
+              ],
+              xAxis: "visible",
+              yAxis: "hidden",
+              gridlines: "horizontal",
+              xSpine: "visible",
+              ySpine: "hidden",
+              zeroBaseline: "none",
+              tickMarks: "x",
+              xAxisPosition: "top",
+              tickUnits: "topOnly",
+            },
+          },
+        },
+      ],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Canonical normalizeChartSpec rejects xAxisPosition on vertical presets and chrome keys on non-Cartesian presets.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["A"], values: [1], xAxisPosition: "top" },
+          "spec",
+        ]),
+      "spec.xAxisPosition",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "pie", slices: [{ label: "A", value: 1 }], gridlines: "hidden" },
+          "spec",
+        ]),
+      "spec.gridlines",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "timelineBars",
+            categories: ["A"],
+            values: [1],
+            highlights: [{ indices: [0], color: "accent", unknown: true }],
+          },
+          "spec",
+        ]),
+      "spec.highlights[0].unknown",
+    );
   });
 });

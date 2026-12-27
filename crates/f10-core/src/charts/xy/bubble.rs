@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 
 use crate::charts::cartesian::{
     BubbleSizeLegendSample, BubbleSizeLegendSpec, ChartLegendLoc, LegendEntry, LegendSwatch,
-    ValueDomainMode, XyCartesianFrameSpec, render_xy_cartesian_frame_with_premeasured,
+    ValueDomainMode, XyCartesianFrameSpec, XyChrome, render_xy_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, SeriesObstacles,
@@ -84,6 +84,7 @@ pub struct BubbleInput {
     pub fill_opacity: Option<f32>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<XyChartMark>,
 }
 
@@ -430,6 +431,7 @@ pub fn render_bubble(
         legend_loc,
         legend_ncol: spec.legend_ncol,
         size_legend,
+        chrome: spec.chrome,
         top_pad: Pt::ZERO,
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,

@@ -1,11 +1,11 @@
 //! Direct unit and rendering tests for the `xyLines` numeric-X chart preset (Scenarios 1–3).
 
 use super::{
-    RecordingMeasurer, bundled_latin_fonts, iter_unclipped_leaves, measure_chart_text_aabb, pt,
-    rgb, sample_theme,
+    RecordingMeasurer, bundled_latin_fonts, clipped_children_for_plot, iter_unclipped_leaves,
+    measure_chart_text_aabb, pt, rgb, sample_theme,
 };
 use crate::charts::{
-    ChartClipState, ChartLegendLoc, ChartMarkerShape, ChartPrimitive, ChartRenderSpec,
+    ChartClipState, ChartError, ChartLegendLoc, ChartMarkerShape, ChartPrimitive, ChartRenderSpec,
     ChartResolvedDomains, ChartText, ChartViewport, EndLabelMode, PathCommand, SeriesMarker,
     XyAxis, XyBandMark, XyBandSpan, XyCalloutMark, XyChartMark, XyLinePointInput,
     XyLineSeriesInput, XyLinesInput, XyPointMarkerMark, XyReferenceLineMark, clip_segment_2d,
@@ -76,6 +76,8 @@ fn scenario_1_irregular_numeric_x_proportional_zero_headroom_and_bottom_right_ti
                 color: Some(c0),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "Baseline".to_owned(),
@@ -88,6 +90,8 @@ fn scenario_1_irregular_numeric_x_proportional_zero_headroom_and_bottom_right_ti
                 color: Some(c1),
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         x_axis_label: Some("Months Since Origination".to_owned()),
@@ -102,6 +106,7 @@ fn scenario_1_irregular_numeric_x_proportional_zero_headroom_and_bottom_right_ti
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
 
     for (label, vp) in [
@@ -222,6 +227,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "HighA".to_owned(),
@@ -233,6 +240,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::TriangleUp,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "HighB".to_owned(),
@@ -244,6 +253,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         x_axis_label: Some("Month".to_owned()),
@@ -292,6 +303,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
                 color: None,
             }),
         ],
+        chrome: crate::charts::XyChrome::default(),
     };
 
     let out_a = render_xy_lines(&spec_a, vp, &theme, &shaper).unwrap();
@@ -347,6 +359,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         x_axis_label: None,
         y_axis_label: None,
@@ -360,6 +374,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let mut wide_gap_none = wide_gap.clone();
     wide_gap_none.end_labels = EndLabelMode::None;
@@ -392,6 +407,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         x_axis_label: None,
         y_axis_label: None,
@@ -405,6 +422,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let mut phase_none = phase.clone();
     phase_none.end_labels = EndLabelMode::None;
@@ -429,6 +447,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         x_axis_label: None,
         y_axis_label: None,
@@ -442,6 +462,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     assert!(
         render_xy_lines(&make_prox(12.5), vp, &theme, &shaper)
@@ -473,6 +494,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "NegB".to_owned(),
@@ -483,6 +506,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "Pos".to_owned(),
@@ -493,6 +518,8 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Diamond,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         x_axis_label: None,
@@ -507,6 +534,7 @@ fn scenario_2_early_ending_clustered_pav_marks_wide_gap_and_looping_phase_trajec
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_neg = render_xy_lines(&neg_early, vp, &theme, &shaper).unwrap();
     assert!(
@@ -611,6 +639,8 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
                 color: Some(diag_color),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             // Zero-length + corner-touching segments only -> emits zero Path primitives and no empty Tagged.
             XyLineSeriesInput {
@@ -622,6 +652,8 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
                 color: Some(rgb(16, 185, 129)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             // In-X-range series whose last_y is outside yLim -> end label clamps to plot_top,
             // zero marker drawn at terminal.
@@ -634,6 +666,8 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
                 color: Some(rgb(245, 158, 11)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         x_axis_label: None,
@@ -648,6 +682,7 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
 
     let out = render_xy_lines(&spec, vp, &theme, &spy).unwrap();
@@ -743,6 +778,8 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         x_axis_label: None,
         y_axis_label: None,
@@ -756,6 +793,7 @@ fn scenario_3_overflow_free_2d_clipping_degenerate_segments_and_out_of_range_omi
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_pos = render_xy_lines(&positive_only, vp, &theme, &shaper).unwrap();
     assert_eq!(
@@ -785,6 +823,8 @@ fn right_edge_pav_clamps_against_overlapping_wide_y_axis_label_without_corruptin
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "BotSeries".to_owned(),
@@ -795,6 +835,8 @@ fn right_edge_pav_clamps_against_overlapping_wide_y_axis_label_without_corruptin
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         x_axis_label: None,
@@ -811,6 +853,7 @@ fn right_edge_pav_clamps_against_overlapping_wide_y_axis_label_without_corruptin
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
 
     let out = render_xy_lines(&spec, vp, &theme, &shaper).unwrap();
@@ -926,6 +969,8 @@ fn right_edge_pav_lifts_clear_of_compact_large_hanging_x_tick_above_plot_bottom(
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             XyLineSeriesInput {
                 name: "Bot".to_owned(),
@@ -936,6 +981,8 @@ fn right_edge_pav_lifts_clear_of_compact_large_hanging_x_tick_above_plot_bottom(
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         x_axis_label: None,
@@ -950,6 +997,7 @@ fn right_edge_pav_lifts_clear_of_compact_large_hanging_x_tick_above_plot_bottom(
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
 
     let out = render_xy_lines(&spec, vp, &theme, &shaper).unwrap();
@@ -979,4 +1027,190 @@ fn right_edge_pav_lifts_clear_of_compact_large_hanging_x_tick_above_plot_bottom(
         bot_rect.bottom().unwrap(),
         tick_20_rect.y()
     );
+}
+
+#[test]
+fn editorial_tier_1a_xy_lines_top_x_axis_bottom_pad_emphasis_and_marker_placement() {
+    use crate::charts::{
+        ChartVisibility, MarkerPlacement, SeriesEmphasis, XAxisPosition, XyChrome, XyTickMarksMode,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+
+    // 1. Scenario 5: xAxisPosition: Top (and xAxis: Hidden) with right-edge endLabels including
+    //    a series ending at y = d_min reserves bottom_pad so lowest end label stays unclamped.
+    for chrome in [
+        XyChrome {
+            x_axis_position: XAxisPosition::Top,
+            tick_marks: XyTickMarksMode::X,
+            ..XyChrome::default()
+        },
+        XyChrome {
+            x_axis: ChartVisibility::Hidden,
+            ..XyChrome::default()
+        },
+    ] {
+        let spec = XyLinesInput {
+            series: vec![
+                XyLineSeriesInput {
+                    name: "TopEnd".to_owned(),
+                    points: vec![
+                        XyLinePointInput { x: 0.0, y: 50.0 },
+                        XyLinePointInput { x: 10.0, y: 100.0 },
+                    ],
+                    color: Some(rgb(30, 58, 138)),
+                    line_style: None,
+                    marker: SeriesMarker::Circle,
+                    emphasis: SeriesEmphasis::Primary,
+                    marker_placement: Some(MarkerPlacement::Last),
+                },
+                XyLineSeriesInput {
+                    name: "BotEnd".to_owned(),
+                    points: vec![
+                        XyLinePointInput { x: 0.0, y: 40.0 },
+                        XyLinePointInput { x: 10.0, y: 0.0 },
+                    ],
+                    color: Some(rgb(15, 118, 110)),
+                    line_style: None,
+                    marker: SeriesMarker::Square,
+                    emphasis: SeriesEmphasis::Secondary,
+                    marker_placement: Some(MarkerPlacement::Endpoints),
+                },
+            ],
+            x_axis_label: Some("Months".to_owned()),
+            y_axis_label: Some("Rate".to_owned()),
+            x_value_fmt: None,
+            y_value_fmt: None,
+            x_lim: Some((0.0, 10.0)),
+            y_lim: Some((0.0, 100.0)),
+            x_domain_mode: None,
+            y_domain_mode: None,
+            end_labels: EndLabelMode::NameAndValue,
+            legend_loc: Some(ChartLegendLoc::Bottom),
+            legend_ncol: None,
+            marks: Vec::new(),
+            chrome,
+        };
+        let out = render_xy_lines(&spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "chrome={chrome:?}: {:?}",
+            out.diagnostics
+        );
+        let bot_lbl = find_unclipped_text(&out.scene, "BotEnd 0");
+        let plot_bot = out.scene.plot_box.bottom().unwrap().get();
+        assert!(
+            (bot_lbl.position.y.get() - plot_bot).abs() <= 1.0,
+            "BotEnd 0 must stay unclamped at plot_bottom ({plot_bot}), got {}",
+            bot_lbl.position.y.get()
+        );
+    }
+
+    // 2. Scenario 7: Tier paint order (Muted -> Secondary -> Primary, strokes then markers per tier),
+    //    exact stroke widths/marker radii/weights/muted alpha/contrast fallback, and markerPlacement.
+    let c_pri = rgb(30, 58, 138);
+    let c_mut = rgb(140, 140, 140); // dimmed at 0.50 alpha fails 3:1 over #FFFFFF -> muted_label_color
+    let c_sec = rgb(13, 115, 119);
+    let emph_spec = XyLinesInput {
+        series: vec![
+            XyLineSeriesInput {
+                name: "Primary".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 20.0 },
+                    XyLinePointInput { x: 5.0, y: 55.0 },
+                    XyLinePointInput { x: 10.0, y: 90.0 },
+                ],
+                color: Some(c_pri),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: Some(MarkerPlacement::Last),
+            },
+            XyLineSeriesInput {
+                name: "Muted".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 10.0 },
+                    XyLinePointInput { x: 5.0, y: 40.0 },
+                    XyLinePointInput { x: 10.0, y: 45.0 },
+                ],
+                color: Some(c_mut),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Muted,
+                marker_placement: Some(MarkerPlacement::Endpoints),
+            },
+            XyLineSeriesInput {
+                name: "Secondary".to_owned(),
+                points: vec![XyLinePointInput { x: 5.0, y: 65.0 }], // 1-point series with Endpoints -> 1 marker
+                color: Some(c_sec),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Secondary,
+                marker_placement: Some(MarkerPlacement::Endpoints),
+            },
+        ],
+        x_axis_label: None,
+        y_axis_label: None,
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((0.0, 10.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: XyChrome::default(),
+    };
+    let out_e = render_xy_lines(&emph_spec, vp, &theme, &shaper).unwrap();
+    assert!(out_e.diagnostics.is_empty(), "{:?}", out_e.diagnostics);
+
+    // Check paint order inside ClipRect: Muted stroke/markers before Secondary marker before Primary stroke/marker.
+    let clipped = clipped_children_for_plot(&out_e.scene.primitives, out_e.scene.plot_box);
+    let mut kinds: Vec<(&'static str, f32)> = Vec::new();
+    for prim in &clipped {
+        match prim {
+            ChartPrimitive::Path {
+                stroke: Some(s), ..
+            } => kinds.push(("stroke", s.width.get())),
+            ChartPrimitive::Circle { radius, .. } => kinds.push(("marker", radius.get())),
+            _ => {}
+        }
+    }
+    // Muted: 1 stroke (1.1), 2 endpoint markers (2.25)
+    // Secondary: 0 strokes (1-point), 1 marker (3.0)
+    // Primary: 1 stroke (2.5), 1 last marker (3.5)
+    assert_eq!(
+        kinds,
+        vec![
+            ("stroke", 1.1),
+            ("marker", 2.25),
+            ("marker", 2.25),
+            ("marker", 3.0),
+            ("stroke", 2.5),
+            ("marker", 3.5),
+        ]
+    );
+    // Muted end label uses weight 400 and falls back to theme.muted_label_color; Primary uses weight 600.
+    let pri_lbl = find_unclipped_text(&out_e.scene, "Primary");
+    let mut_lbl = find_unclipped_text(&out_e.scene, "Muted");
+    assert_eq!(pri_lbl.weight, 600);
+    assert_eq!(mut_lbl.weight, 400);
+    assert_eq!(mut_lbl.color, theme.muted_label_color);
+
+    // 3. Pass 3 rejects marker: None + explicit markerPlacement.
+    let mut bad_mp = emph_spec;
+    bad_mp.series[0].marker = SeriesMarker::None;
+    bad_mp.series[0].marker_placement = Some(MarkerPlacement::Last);
+    assert!(matches!(
+        render_xy_lines(&bad_mp, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "series",
+            ..
+        })
+    ));
 }

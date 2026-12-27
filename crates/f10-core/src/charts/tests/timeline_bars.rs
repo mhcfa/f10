@@ -1,6 +1,6 @@
 use super::{
     base_timeline_bars_input, base_vertical_spec, bundled_latin_fonts, extract_clipped_bar_rects,
-    iter_unclipped_leaves, pt, rgb, sample_theme,
+    iter_unclipped_leaves, measure_chart_text_aabb, pt, rgb, sample_theme,
 };
 use crate::charts::{
     BandScale, ChartClipState, ChartError, ChartLegendLoc, ChartPrimitive, ChartRenderSpec,
@@ -127,6 +127,8 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_b = render_timeline_bars(&input_b, vp, &theme, &shaper).unwrap();
     assert!(out_b.diagnostics.is_empty());
@@ -191,6 +193,8 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_no_vals = render_timeline_bars(&input_c_no_vals, vp, &theme, &shaper).unwrap();
     input_c_no_vals.show_values = true;
@@ -296,6 +300,8 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_e = render_timeline_bars(&input_e, vp, &theme, &shaper).unwrap();
     assert!(out_e.diagnostics.is_empty());
@@ -365,6 +371,8 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let narrow_vp = ChartViewport::new(pt(180.0), pt(160.0)).unwrap();
     let out_collide_a = render_timeline_bars(&crowded_input, narrow_vp, &theme, &shaper).unwrap();
@@ -400,6 +408,8 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         legend_loc: Some(ChartLegendLoc::UpperRight),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp_leg = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
     let out_leg = render_timeline_bars(&legend_collide_input, vp_leg, &theme, &shaper).unwrap();
@@ -426,6 +436,8 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp_wide = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
     let out_cjk = render_timeline_bars(&cjk_input, vp_wide, &theme, &shaper).unwrap();
@@ -511,6 +523,8 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_neg = render_timeline_bars(&neg_clipped, vp, &theme, &shaper).unwrap();
     assert!(
@@ -585,6 +599,8 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_extreme = render_timeline_bars(&extreme_ylim, vp, &theme, &shaper).unwrap();
     assert!(out_extreme.diagnostics.is_empty());
@@ -670,6 +686,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_plain = render_timeline_bars(&top_clamped_plain, vp_reg, &base_theme, &shaper).unwrap();
     assert!(
@@ -749,6 +767,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_auto_top =
         render_timeline_bars(&auto_top_overlap, vp_short, &huge_val_theme, &shaper).unwrap();
@@ -788,6 +808,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_right = render_timeline_bars(&right_overflow, vp_narrow, &base_theme, &shaper).unwrap();
     assert_eq!(
@@ -827,6 +849,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp_short_plain = ChartViewport::new(pt(240.0), pt(100.0)).unwrap();
     let out_escape =
@@ -900,6 +924,8 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
         legend_loc: Some(ChartLegendLoc::Bottom),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp_bottom = ChartViewport::new(pt(240.0), pt(140.0)).unwrap();
     let out_bottom =
@@ -938,6 +964,8 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_zt = render_timeline_bars(&zero_and_tiny, vp, &theme, &shaper).unwrap();
     assert!(out_zt.diagnostics.is_empty());
@@ -978,6 +1006,8 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_or = render_timeline_bars(&off_range, vp, &theme, &shaper).unwrap();
     assert!(out_or.diagnostics.is_empty());
@@ -1040,6 +1070,8 @@ fn timeline_bars_explicit_ylim_missing_glyph_parity_under_chart_too_small() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let mut auto_spec = spec.clone();
     auto_spec.y_lim = None;
@@ -1115,6 +1147,8 @@ fn polish_scenario_2_timeline_bars_zero_boundary_and_explicit_ylim_clearance() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_neg = render_timeline_bars(
         &all_neg,
@@ -1290,6 +1324,8 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_legible = render_timeline_bars(&input, vp, &theme, &shaper).unwrap();
     let actual_lbl = out_legible
@@ -1379,4 +1415,351 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
         .expect("expected faint FY24E category tick");
     assert_eq!(faint_lbl.color, legible_theme.label_color);
     assert_eq!(faint_tick.color, legible_theme.label_color);
+}
+
+#[test]
+fn editorial_tier_1a_scenario_4_vertical_below_bar_labels_clear_bottom_tick_marks() {
+    use crate::charts::{CartesianChrome, ChartVisibility};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    // JetBrains Mono has significant (ascent - cap_height) above cap height, testing tall-ascender clearance.
+    theme.font_families = vec!["JetBrains Mono".to_owned()];
+
+    let chrome_tm = CartesianChrome {
+        tick_marks: ChartVisibility::Visible,
+        ..CartesianChrome::default()
+    };
+
+    // (a) Negative bar anchored at d_min under explicit yLim, regular and compact viewports.
+    // (b) Negative bar just above d_min (-98 in [-100, 0]) whose raw Below label crosses plot_bottom.
+    // (c) Ultra-compact auto-domain negative bar (lo < 0.0) where raw Below label spills past plot_bottom.
+    for (case_name, values, y_lim, vp, expected_tm_len) in [
+        (
+            "d_min_regular",
+            vec![-100.0, -40.0, 0.0],
+            Some((-100.0, 0.0)),
+            ChartViewport::new(pt(380.0), pt(220.0)).unwrap(),
+            3.5_f64,
+        ),
+        (
+            "d_min_compact",
+            vec![-100.0, -40.0, 0.0],
+            Some((-100.0, 0.0)),
+            ChartViewport::new(pt(240.0), pt(160.0)).unwrap(),
+            2.5_f64,
+        ),
+        (
+            "explicit_crossing_regular",
+            vec![-98.0, -50.0, -10.0],
+            Some((-100.0, 0.0)),
+            ChartViewport::new(pt(380.0), pt(220.0)).unwrap(),
+            3.5_f64,
+        ),
+        (
+            "ultra_compact_auto_lo_neg",
+            vec![-100.0, -50.0, 10.0],
+            None,
+            ChartViewport::new(pt(240.0), pt(120.0)).unwrap(),
+            2.5_f64,
+        ),
+    ] {
+        let spec = TimelineBarsInput {
+            categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
+            values,
+            forecast_start: None,
+            actual_color: None,
+            forecast_color: None,
+            actual_label: None,
+            forecast_label: None,
+            highlights: Vec::new(),
+            axis_label: None,
+            value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+            y_lim,
+            show_values: true,
+            category_tick_step: None,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            chrome: chrome_tm,
+            marks: Vec::new(),
+        };
+        let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "{case_name}: expected zero collisions, got {:?}",
+            out.diagnostics
+        );
+        let plot_bot = f64::from(out.scene.plot_box.bottom().unwrap().get());
+        let label_gap = if expected_tm_len < 3.0 { 2.5 } else { 3.5 };
+        // Every Below bar label whose bottom extends past plot_bottom must have aabb.top >= plot_bottom + tm_len + label_gap.
+        for prim in out.scene.iter_leaves() {
+            if let ChartPrimitive::Text(t) = prim
+                && t.weight == 500
+                && t.baseline == ChartTextBaseline::Hanging
+            {
+                let aabb = measure_chart_text_aabb(&shaper, &theme.font_families, t);
+                let top = f64::from(aabb.y().get());
+                let bot = f64::from(aabb.bottom().unwrap().get());
+                if bot > plot_bot + 1e-3 {
+                    assert!(
+                        top >= plot_bot + expected_tm_len + label_gap - 0.05,
+                        "{case_name}: Below bar label `{}` top ({top}) must clear tick-mark tip + gap ({})",
+                        t.content,
+                        plot_bot + expected_tm_len + label_gap
+                    );
+                }
+            }
+        }
+        // Category tick labels must stay strictly below every Below bar label.
+        let max_below_bot = out
+            .scene
+            .iter_leaves()
+            .filter_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.weight == 500 && t.baseline == ChartTextBaseline::Hanging =>
+                {
+                    Some(
+                        measure_chart_text_aabb(&shaper, &theme.font_families, t)
+                            .bottom()
+                            .unwrap()
+                            .get(),
+                    )
+                }
+                _ => None,
+            })
+            .fold(0.0_f32, f32::max);
+        let cat_a = out
+            .scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == "A" => Some(t),
+                _ => None,
+            })
+            .expect("expected category A");
+        let cat_a_top = measure_chart_text_aabb(&shaper, &theme.font_families, cat_a)
+            .y()
+            .get();
+        assert!(
+            cat_a_top >= max_below_bot - 1e-2,
+            "{case_name}: category tick top ({cat_a_top}) must clear Below bar label bottom ({max_below_bot})"
+        );
+    }
+}
+
+#[test]
+fn editorial_tier_1a_scenario_8_timeline_bars_highlights_weight_tinting_legends_and_validation() {
+    use crate::charts::{BarHighlightInput, CartesianChrome};
+    use std::cell::RefCell;
+
+    struct WeightSpy<'a> {
+        inner: &'a dyn FontMeasurer,
+        calls: RefCell<Vec<(String, u16)>>,
+    }
+    impl FontMeasurer for WeightSpy<'_> {
+        fn measure_text(&self, text: &str, style: &TextMeasureStyle<'_>) -> MeasuredText {
+            self.calls
+                .borrow_mut()
+                .push((text.to_owned(), style.weight));
+            self.inner.measure_text(text, style)
+        }
+        fn cap_height_pt(&self, style: &TextMeasureStyle<'_>) -> Pt {
+            self.inner.cap_height_pt(style)
+        }
+    }
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+
+    let crimson = rgb(160, 28, 28); // legible on white
+    let pale = rgb(0xEE, 0xEE, 0xEE); // low-contrast on white -> falls back to theme.label_color
+
+    // 1. Highlighting bar 1 (actual) with crimson and bar 2 (inside forecast) with pale:
+    //    - bar fills match highlight colors while non-highlighted actual (0) & forecast (3) stay unmuted
+    //    - highlighted value labels premeasure AND render at weight 600, tinted contrast-safely
+    //    - forecast category ticks and forecast zone shading stay governed solely by forecastStart
+    //    - labeled highlight groups append in declaration order without dedup before marks.
+    let spec = TimelineBarsInput {
+        categories: ["FY22", "FY23", "FY24E", "FY25E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![100.0, 140.0, 120.0, 180.0],
+        forecast_start: Some(2),
+        actual_color: None,
+        forecast_color: Some(rgb(13, 115, 119)),
+        actual_label: None,
+        forecast_label: None,
+        highlights: vec![
+            BarHighlightInput {
+                indices: vec![1],
+                color: crimson,
+                label: Some("Shock".to_owned()),
+            },
+            BarHighlightInput {
+                indices: vec![2],
+                color: pale,
+                label: Some("Shock".to_owned()), // duplicate label preserved without dedup
+            },
+        ],
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        show_values: true,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: Vec::new(),
+    };
+    let spy = WeightSpy {
+        inner: &shaper,
+        calls: RefCell::new(Vec::new()),
+    };
+    let out = render_timeline_bars(&spec, vp, &theme, &spy).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    // Premeasurement measured "140" and "120" at weight 600, "100" and "180" at weight 500.
+    let calls = spy.calls.borrow();
+    assert!(calls.contains(&("140".to_owned(), 600)));
+    assert!(calls.contains(&("120".to_owned(), 600)));
+    assert!(calls.contains(&("100".to_owned(), 500)));
+    assert!(calls.contains(&("180".to_owned(), 500)));
+    drop(calls);
+
+    let bars = extract_clipped_bar_rects(&out.scene.primitives, out.scene.plot_box);
+    assert_eq!(bars.len(), 4);
+    assert_eq!(bars[0].1, Some(theme.actual_color));
+    assert_eq!(bars[1].1, Some(crimson));
+    assert_eq!(bars[2].1, Some(pale));
+    assert_eq!(bars[3].1, Some(rgb(13, 115, 119)));
+
+    let find_val = |txt: &str, w: u16| {
+        out.scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == txt && t.weight == w => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing `{txt}` (w={w})"))
+    };
+    assert_eq!(find_val("140", 600).color, crimson);
+    assert_eq!(find_val("120", 600).color, theme.label_color); // pale falls back to label_color
+    assert_eq!(find_val("100", 500).color, theme.label_color);
+    assert_eq!(find_val("180", 500).color, rgb(13, 115, 119));
+
+    // FY24E category tick stays forecast-styled (weight 500) despite bar 2 being highlighted.
+    let fy24_tick = out
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "FY24E" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(fy24_tick.weight, 500);
+    assert_eq!(fy24_tick.color, rgb(13, 115, 119));
+
+    // Legend entries: Actual, Forecast, Shock, Shock (no dedup).
+    let legend_texts: Vec<&str> = out
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.position.y.get() < out.scene.plot_box.y().get() => {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(legend_texts, vec!["Actual", "Forecast", "Shock", "Shock"]);
+
+    // 2. Legend suppression when ALL actual bars are highlighted without explicit actual_label;
+    //    kept when actual_label IS explicitly set.
+    let all_act_hl = TimelineBarsInput {
+        highlights: vec![BarHighlightInput {
+            indices: vec![0, 1],
+            color: crimson,
+            label: Some("AllActual".to_owned()),
+        }],
+        ..spec.clone()
+    };
+    let out_sup = render_timeline_bars(&all_act_hl, vp, &theme, &shaper).unwrap();
+    let leg_sup: Vec<&str> = out_sup
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.position.y.get() < out_sup.scene.plot_box.y().get() => {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(leg_sup, vec!["Forecast", "AllActual"]);
+
+    let all_act_explicit = TimelineBarsInput {
+        actual_label: Some("Base Actual".to_owned()),
+        ..all_act_hl
+    };
+    let out_kept = render_timeline_bars(&all_act_explicit, vp, &theme, &shaper).unwrap();
+    let leg_kept: Vec<&str> = out_kept
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.position.y.get() < out_kept.scene.plot_box.y().get() => {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(leg_kept, vec!["Base Actual", "Forecast", "AllActual"]);
+
+    // 3. Pass 3 validation errors on highlights.
+    for bad_hl in [
+        vec![BarHighlightInput {
+            indices: vec![],
+            color: crimson,
+            label: None,
+        }],
+        vec![BarHighlightInput {
+            indices: vec![4],
+            color: crimson,
+            label: None,
+        }],
+        vec![BarHighlightInput {
+            indices: vec![1, 1],
+            color: crimson,
+            label: None,
+        }],
+        vec![
+            BarHighlightInput {
+                indices: vec![0],
+                color: crimson,
+                label: None,
+            },
+            BarHighlightInput {
+                indices: vec![0],
+                color: pale,
+                label: None,
+            },
+        ],
+        vec![BarHighlightInput {
+            indices: vec![0],
+            color: crimson,
+            label: Some("   ".to_owned()),
+        }],
+    ] {
+        let bad = TimelineBarsInput {
+            highlights: bad_hl,
+            ..spec.clone()
+        };
+        assert!(matches!(
+            render_timeline_bars(&bad, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput {
+                field: "highlights",
+                ..
+            })
+        ));
+    }
 }

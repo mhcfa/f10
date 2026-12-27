@@ -84,6 +84,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
                 edge_style: Some(StrokeStyle::Dotted),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&tb, regular_vp, &theme, &shaper).unwrap();
     assert_eq!(out.scene.clip_state, ChartClipState::Unclipped);
@@ -244,6 +246,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
             opacity: Some(0.15),
             edge_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_ov = render_timeline_bars(&tb_overlap, regular_vp, &theme, &shaper).unwrap();
     assert!(
@@ -306,6 +310,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
             opacity: Some(0.2),
             edge_style: Some(StrokeStyle::Solid),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_out = render_football_field(&ff, regular_vp, &theme, &shaper).unwrap();
     let ff_clipped = clipped_children_for_plot(&ff_out.scene.primitives, ff_out.scene.plot_box);
@@ -508,6 +513,8 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let v_out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     assert_eq!(v_out.scene.clip_state, ChartClipState::Unclipped);
@@ -574,6 +581,7 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
         legend_loc: None,
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let h_out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     assert_eq!(h_out.scene.clip_state, ChartClipState::Unclipped);
@@ -642,6 +650,8 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
             opacity: Some(0.2),
             edge_style: Some(StrokeStyle::Solid),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_ext = render_timeline_bars(&tb_extreme, vp, &theme, &shaper).unwrap();
     assert_eq!(out_ext.scene.clip_state, ChartClipState::Clipped);
@@ -782,6 +792,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
                 color: Some(rgb(220, 38, 38)),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_lo_out = render_horizontal_bars(&hb_lo_clip, vp, &theme, &shaper).unwrap();
     assert_eq!(hb_lo_out.scene.clip_state, ChartClipState::Clipped);
@@ -961,6 +972,8 @@ fn polish_scenario_8_invisible_band_suppresses_inline_label() {
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::Band(band)],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         render_timeline_bars(&input, vp, &theme, &shaper).unwrap()
     };
@@ -1129,6 +1142,8 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let base_out = render_timeline_bars(&base_tb, vp, &theme, &shaper).unwrap();
     let clip_idx = base_out
@@ -1426,6 +1441,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_base_out = render_horizontal_bars(&hb_base, vp, &theme, &shaper).unwrap();
     let hci = hb_base_out

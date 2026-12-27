@@ -23,6 +23,7 @@ fn total_step(label: &str, value: f64) -> VarianceBridgeStepInput {
         label: label.to_owned(),
         kind: BridgeStepKind::Total,
         value,
+        color: None,
     }
 }
 
@@ -31,6 +32,7 @@ fn delta_step(label: &str, value: f64) -> VarianceBridgeStepInput {
         label: label.to_owned(),
         kind: BridgeStepKind::Delta,
         value,
+        color: None,
     }
 }
 
@@ -51,6 +53,7 @@ fn base_bridge_input(steps: Vec<VarianceBridgeStepInput>) -> VarianceBridgeInput
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 
@@ -1456,6 +1459,8 @@ fn scenario_8_variance_bridge_symmetric_zero_spine_clearance() {
         line_style: Some(StrokeStyle::Solid),
         marker: SeriesMarker::Circle,
         show_values: false,
+        emphasis: crate::spec::SeriesEmphasis::Secondary,
+        marker_placement: None,
     })];
     let out_ov = render_variance_bridge(&with_overlay, vp, &theme, &shaper).unwrap();
     assert!(out_ov.diagnostics.is_empty(), "{:?}", out_ov.diagnostics);
@@ -1578,4 +1583,368 @@ fn scenario_8_variance_bridge_symmetric_zero_spine_clearance() {
         ChartTextBaseline::Alphabetic,
         "once wide enough to clear adjacent bars, S2 must flip Above 40"
     );
+}
+
+#[test]
+fn editorial_tier_1a_scenario_8_variance_bridge_step_color_legend_exclusion_and_zero_spine_guard() {
+    use crate::charts::{CartesianChrome, ChartVisibility};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+
+    let violet = rgb(109, 40, 217); // legible on white
+    let teal = rgb(13, 115, 119);
+    let pale = rgb(0xEE, 0xEE, 0xEE); // low contrast -> fallback to label_color
+
+    // 1. Overridden Total stays weight 600 & label_color; overridden Delta (nonzero + zero-delta)
+    //    fills with custom color & tints contrast-safely; overridden steps excluded from default legend.
+    let mut input = base_bridge_input(vec![
+        VarianceBridgeStepInput {
+            label: "Start".to_owned(),
+            kind: BridgeStepKind::Total,
+            value: 100.0,
+            color: Some(violet),
+        },
+        VarianceBridgeStepInput {
+            label: "OnlyPos".to_owned(),
+            kind: BridgeStepKind::Delta,
+            value: 25.0,
+            color: Some(teal),
+        },
+        VarianceBridgeStepInput {
+            label: "ZeroOver".to_owned(),
+            kind: BridgeStepKind::Delta,
+            value: 0.0,
+            color: Some(violet),
+        },
+        VarianceBridgeStepInput {
+            label: "PaleDrop".to_owned(),
+            kind: BridgeStepKind::Delta,
+            value: -10.0,
+            color: Some(pale),
+        },
+        VarianceBridgeStepInput {
+            label: "End".to_owned(),
+            kind: BridgeStepKind::Total,
+            value: 115.0,
+            color: None,
+        },
+    ]);
+    input.value_fmt = Some(ValueFormatSpec::parse("{:.0f}").unwrap());
+    input.legend_loc = Some(ChartLegendLoc::Top);
+
+    let out = render_variance_bridge(&input, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let bars = extract_bar_rects(&out.scene.primitives, out.scene.plot_box);
+    // 4 nonzero bars: Start(violet), OnlyPos(teal), PaleDrop(pale), End(theme.actual_color)
+    assert_eq!(bars.len(), 4);
+    assert_eq!(bars[0].1, Some(violet));
+    assert_eq!(bars[1].1, Some(teal));
+    assert_eq!(bars[2].1, Some(pale));
+    assert_eq!(bars[3].1, Some(theme.actual_color));
+
+    let find_val = |txt: &str, w: u16| {
+        out.scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == txt && t.weight == w => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing `{txt}` (w={w})"))
+    };
+    assert_eq!(find_val("100", 600).color, theme.label_color);
+    assert_eq!(find_val("+25", 500).color, teal);
+    assert_eq!(find_val("0", 500).color, violet);
+    assert_eq!(find_val("-10", 500).color, theme.label_color);
+
+    // Since OnlyPos and PaleDrop both have explicit color overrides, ONLY unoverridden "Total" (End)
+    // appears in default legend (Positive and Negative are suppressed!).
+    let legend_texts: Vec<&str> = out
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.position.y.get() < out.scene.plot_box.y().get() => {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(legend_texts, vec!["Total"]);
+
+    // 2. Zero-spine flip guard respects chrome: near-zero negative delta flips Above when
+    //    either axisSpine or zeroBaseline is Visible, and stays Below when BOTH are Hidden.
+    let mut flip_probe = base_bridge_input(vec![
+        total_step("Start", 100.0),
+        delta_step("BigDrop", -60.0),
+        delta_step("NearZero", -36.0), // 40 -> 4 near y(0)
+        total_step("End", 4.0),
+    ]);
+    flip_probe.y_lim = Some((0.0, 120.0));
+    flip_probe.chrome = CartesianChrome {
+        axis_spine: ChartVisibility::Hidden,
+        zero_baseline: ChartVisibility::Hidden,
+        ..CartesianChrome::default()
+    };
+    let out_hidden = render_variance_bridge(&flip_probe, vp, &theme, &shaper).unwrap();
+    let lbl_hidden = out_hidden
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "-36" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        lbl_hidden.baseline,
+        ChartTextBaseline::Hanging,
+        "with both axisSpine & zeroBaseline Hidden, -36 must stay Below (no zero-spine flip)"
+    );
+
+    flip_probe.chrome.zero_baseline = ChartVisibility::Visible;
+    let out_zero_vis = render_variance_bridge(&flip_probe, vp, &theme, &shaper).unwrap();
+    let lbl_vis = out_zero_vis
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "-36" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        lbl_vis.baseline,
+        ChartTextBaseline::Alphabetic,
+        "with zeroBaseline Visible (even if axisSpine Hidden), -36 must flip Above"
+    );
+}
+
+#[test]
+fn editorial_tier_1a_auto_domain_lo_zero_below_delta_with_visible_tick_marks_avoids_collision() {
+    use crate::charts::theme::ChartCompactThresholds;
+    use crate::charts::{CartesianChrome, ChartVisibility};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.compact_thresholds = ChartCompactThresholds {
+        narrow_width: pt(260.0),
+        short_height: pt(150.0),
+    };
+
+    fn find_text<'a>(out: &'a crate::charts::ChartOutput, content: &str) -> &'a ChartText {
+        out.scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == content => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected text `{content}`"))
+    }
+
+    // 1. Regular viewport (`400x165pt`): `lo == 0.0`, negative Delta ends at `14 > 0.12 * 100`,
+    //    so `below_max_anchor` is `None`, yet unshifted `Below` label crosses `plot_bottom`.
+    let regular_vp = ChartViewport::new(pt(400.0), pt(165.0)).unwrap();
+    let mut regular_spec =
+        base_bridge_input(vec![total_step("Start", 100.0), delta_step("Drop", -86.0)]);
+    regular_spec.axis_label = Some("$ millions".to_owned());
+    regular_spec.legend_loc = Some(ChartLegendLoc::Top);
+    regular_spec.show_values = true;
+    regular_spec.chrome = CartesianChrome {
+        tick_marks: ChartVisibility::Visible,
+        axis_spine: ChartVisibility::Hidden,
+        zero_baseline: ChartVisibility::Hidden,
+        ..CartesianChrome::default()
+    };
+    let out_reg = render_variance_bridge(&regular_spec, regular_vp, &theme, &shaper).unwrap();
+    assert_eq!(out_reg.scene.compact_mode, ChartCompactMode::Regular);
+    assert!(
+        out_reg.diagnostics.is_empty(),
+        "regular 400x165pt lo==0.0 varianceBridge with tickMarks=visible must not collide: {:?}",
+        out_reg.diagnostics
+    );
+    let reg_plot_bot = f64::from(out_reg.scene.plot_box.bottom().unwrap().get());
+    let reg_val = find_text(&out_reg, "-86");
+    let reg_cat = find_text(&out_reg, "Drop");
+    assert_eq!(reg_val.baseline, ChartTextBaseline::Hanging);
+    let reg_val_aabb = super::measure_chart_text_aabb(&shaper, &theme.font_families, reg_val);
+    let reg_cat_aabb = super::measure_chart_text_aabb(&shaper, &theme.font_families, reg_cat);
+    // Shifted bar label clears regular tick-mark tip (3.5pt) + regular bar_label_gap (3.5pt).
+    assert!(
+        f64::from(reg_val_aabb.y().get()) >= reg_plot_bot + 3.5 + 3.5 - 0.05,
+        "regular `-86` top ({}) must clear plot_bottom + tick_mark_len + label_gap ({})",
+        reg_val_aabb.y().get(),
+        reg_plot_bot + 7.0
+    );
+    // Category tick label clears shifted bar label bottom by regular tick_gap (6.0pt).
+    assert!(
+        f64::from(reg_cat_aabb.y().get())
+            >= f64::from(reg_val_aabb.bottom().unwrap().get()) + 6.0 - 0.05,
+        "regular `Drop` category tick top ({}) must clear shifted `-86` bottom ({}) by >= 6.0pt",
+        reg_cat_aabb.y().get(),
+        reg_val_aabb.bottom().unwrap().get()
+    );
+
+    // 2. Non-crossing control (`Start=100`, `Drop=-40` -> ends at 60 well above `plot_bottom`):
+    //    `AutoBelowTickGuard` must NOT inflate `bottom_pad` when no `Below` label crosses `plot_bottom`.
+    let mut non_crossing_vis =
+        base_bridge_input(vec![total_step("Start", 100.0), delta_step("Drop", -40.0)]);
+    non_crossing_vis.axis_label = Some("$ millions".to_owned());
+    non_crossing_vis.legend_loc = Some(ChartLegendLoc::Top);
+    non_crossing_vis.show_values = true;
+    non_crossing_vis.chrome = CartesianChrome {
+        tick_marks: ChartVisibility::Visible,
+        axis_spine: ChartVisibility::Hidden,
+        zero_baseline: ChartVisibility::Hidden,
+        ..CartesianChrome::default()
+    };
+    let mut non_crossing_hid = non_crossing_vis.clone();
+    non_crossing_hid.chrome.tick_marks = ChartVisibility::Hidden;
+    let out_nc_vis =
+        render_variance_bridge(&non_crossing_vis, regular_vp, &theme, &shaper).unwrap();
+    let out_nc_hid =
+        render_variance_bridge(&non_crossing_hid, regular_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_nc_vis.diagnostics.is_empty(),
+        "{:?}",
+        out_nc_vis.diagnostics
+    );
+    assert!(
+        out_nc_hid.diagnostics.is_empty(),
+        "{:?}",
+        out_nc_hid.diagnostics
+    );
+    assert!(
+        approx_eq(
+            out_nc_hid.scene.plot_box.height().get() - out_nc_vis.scene.plot_box.height().get(),
+            3.5,
+            0.05
+        ),
+        "non-crossing lo==0.0 Below label must only shrink plot height by tick_mark_len (3.5pt), not inflate bottom_pad (hid={}, vis={})",
+        out_nc_hid.scene.plot_box.height().get(),
+        out_nc_vis.scene.plot_box.height().get()
+    );
+
+    // 3. Visible spine / zero-baseline cases with `lo == 0.0` and `tickMarks: "visible"`:
+    //    (a) When `Above` flip succeeds cleanly, zero diagnostics occur.
+    let mut spine_vis_spec = regular_spec.clone();
+    spine_vis_spec.chrome.axis_spine = ChartVisibility::Visible;
+    spine_vis_spec.chrome.zero_baseline = ChartVisibility::Visible;
+    let out_spine_vis =
+        render_variance_bridge(&spine_vis_spec, regular_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_spine_vis.diagnostics.is_empty(),
+        "visible spine/zeroBaseline regular case must have zero diagnostics: {:?}",
+        out_spine_vis.diagnostics
+    );
+
+    //    (b) When `Above` flip is blocked by sibling labels even with `axisSpine: Visible` and
+    //        `zeroBaseline: Visible`, the shifted `Below` label still clears tick marks and
+    //        category ticks with zero diagnostics.
+    let mut blocked_flip = base_bridge_input(vec![
+        total_step("S0", 20.0),
+        total_step("S1", 100.0),
+        delta_step("S2", -86.0), // [14, 100] -> end 14 > 12 (below_max_anchor None), Above 100 blocked by S1/S3
+        total_step("S3", 100.0),
+        total_step("S4", 20.0),
+    ]);
+    blocked_flip.value_fmt = Some(ValueFormatSpec::parse("${:,.4f}M").unwrap());
+    blocked_flip.axis_label = Some("$ millions".to_owned());
+    blocked_flip.legend_loc = Some(ChartLegendLoc::Top);
+    blocked_flip.show_values = true;
+    blocked_flip.chrome = CartesianChrome {
+        tick_marks: ChartVisibility::Visible,
+        axis_spine: ChartVisibility::Visible,
+        zero_baseline: ChartVisibility::Visible,
+        ..CartesianChrome::default()
+    };
+    let blocked_vp = ChartViewport::new(pt(300.0), pt(165.0)).unwrap();
+    let out_blocked = render_variance_bridge(&blocked_flip, blocked_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_blocked.diagnostics.is_empty(),
+        "visible spine/zeroBaseline with blocked flip must still clear category ticks: {:?}",
+        out_blocked.diagnostics
+    );
+    let blk_val = find_text(&out_blocked, "-$86.0000M");
+    let blk_cat = find_text(&out_blocked, "S2");
+    assert_eq!(blk_val.baseline, ChartTextBaseline::Hanging);
+    let blk_val_aabb = super::measure_chart_text_aabb(&shaper, &theme.font_families, blk_val);
+    let blk_cat_aabb = super::measure_chart_text_aabb(&shaper, &theme.font_families, blk_cat);
+    assert!(
+        f64::from(blk_cat_aabb.y().get())
+            >= f64::from(blk_val_aabb.bottom().unwrap().get()) + 6.0 - 0.05,
+        "blocked-flip `S2` category tick top ({}) must clear shifted `-$86.0000M` bottom ({}) by >= 6.0pt",
+        blk_cat_aabb.y().get(),
+        blk_val_aabb.bottom().unwrap().get()
+    );
+}
+
+#[test]
+fn editorial_tier_1a_auto_domain_lo_zero_below_delta_compact_with_visible_tick_marks_avoids_collision()
+ {
+    use crate::charts::theme::ChartCompactThresholds;
+    use crate::charts::{CartesianChrome, ChartVisibility};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.compact_thresholds = ChartCompactThresholds {
+        narrow_width: pt(260.0),
+        short_height: pt(150.0),
+    };
+
+    fn find_text<'a>(out: &'a crate::charts::ChartOutput, content: &str) -> &'a ChartText {
+        out.scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == content => Some(t),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected text `{content}`"))
+    }
+
+    // Compact viewports (`260x120pt`, `240x110pt`, `240x100pt`): `lo == 0.0`, negative Delta
+    // ends at `15 > 0.12 * 100`, so `below_max_anchor` is `None`, yet unshifted `Below` label
+    // crosses `plot_bottom`.
+    for (w, h) in [(260.0_f32, 120.0_f32), (240.0, 110.0), (240.0, 100.0)] {
+        let compact_vp = ChartViewport::new(pt(w), pt(h)).unwrap();
+        let mut compact_spec =
+            base_bridge_input(vec![total_step("Start", 100.0), delta_step("Drop", -85.0)]);
+        compact_spec.show_values = true;
+        compact_spec.chrome = CartesianChrome {
+            tick_marks: ChartVisibility::Visible,
+            axis_spine: ChartVisibility::Hidden,
+            zero_baseline: ChartVisibility::Hidden,
+            ..CartesianChrome::default()
+        };
+        let out_cmp = render_variance_bridge(&compact_spec, compact_vp, &theme, &shaper).unwrap();
+        assert_ne!(out_cmp.scene.compact_mode, ChartCompactMode::Regular);
+        assert!(
+            out_cmp.diagnostics.is_empty(),
+            "compact {w}x{h}pt lo==0.0 varianceBridge with tickMarks=visible must not collide: {:?}",
+            out_cmp.diagnostics
+        );
+        let cmp_plot_bot = f64::from(out_cmp.scene.plot_box.bottom().unwrap().get());
+        let cmp_val = find_text(&out_cmp, "-85");
+        let cmp_cat = find_text(&out_cmp, "Drop");
+        assert_eq!(cmp_val.baseline, ChartTextBaseline::Hanging);
+        let cmp_val_aabb = super::measure_chart_text_aabb(&shaper, &theme.font_families, cmp_val);
+        let cmp_cat_aabb = super::measure_chart_text_aabb(&shaper, &theme.font_families, cmp_cat);
+        // Shifted bar label clears compact tick-mark tip (2.5pt) + compact bar_label_gap (2.5pt).
+        assert!(
+            f64::from(cmp_val_aabb.y().get()) >= cmp_plot_bot + 2.5 + 2.5 - 0.05,
+            "compact {w}x{h}pt `-85` top ({}) must clear plot_bottom + tick_mark_len + label_gap ({})",
+            cmp_val_aabb.y().get(),
+            cmp_plot_bot + 5.0
+        );
+        // Category tick label clears shifted bar label bottom by compact tick_gap (4.0pt).
+        assert!(
+            f64::from(cmp_cat_aabb.y().get())
+                >= f64::from(cmp_val_aabb.bottom().unwrap().get()) + 4.0 - 0.05,
+            "compact {w}x{h}pt `Drop` category tick top ({}) must clear shifted `-85` bottom ({}) by >= 4.0pt",
+            cmp_cat_aabb.y().get(),
+            cmp_val_aabb.bottom().unwrap().get()
+        );
+    }
 }

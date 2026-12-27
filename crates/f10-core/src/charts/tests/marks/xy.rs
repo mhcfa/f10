@@ -117,6 +117,7 @@ fn c08_scenario_8_xy_overlay_marks_z_order_gap_breaking_legend_and_per_axis_clip
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
+        chrome: crate::charts::XyChrome::default(),
     };
 
     let out = render_scatter(&spec, vp, &theme, &shaper).unwrap();
@@ -375,6 +376,7 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
             text: "Legend hit".to_owned(),
             color: Some(co_color),
         })],
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_scatter = render_scatter(&scatter_blocked, vp, &theme, &shaper).unwrap();
     let scatter_diag = out_scatter
@@ -481,6 +483,7 @@ fn scenario_6bc_xy_callout_leader_anchor_diagnostics_and_large_bubble_perimeter_
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_bubble_base = render_bubble(&bubble_base, vp, &theme, &shaper).unwrap();
     let base_circle = clipped_children_for_plot(

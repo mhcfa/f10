@@ -79,6 +79,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dotted,
                     marker: None,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
                 },
             },
             LegendEntry {
@@ -139,6 +140,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dashed,
                     marker: None,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
                 },
             },
             LegendEntry {
@@ -180,6 +182,8 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
         legend_loc: None,
         legend_ncol: None,
         marks: three_marks.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let tb_out = render_timeline_bars(&tb_base, vp, &theme, &shaper).unwrap();
     let tb_texts = text_contents(&tb_out.scene.primitives);
@@ -242,11 +246,13 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
                 label: "Start".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 100.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "Gain".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 25.0,
+                color: None,
             },
         ],
         total_color: None,
@@ -263,6 +269,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vb_no_marks = render_variance_bridge(&vb_base, vp, &theme, &shaper).unwrap();
     assert!(!text_contents(&vb_no_marks.scene.primitives).contains(&"Total".to_owned()));
@@ -313,6 +320,8 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Base".to_owned(),
@@ -320,6 +329,8 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -340,6 +351,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             label_placement: Some(MarkLabelPlacement::Legend),
             color: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let msl_auto = render_multi_scenario_lines(&msl_base, vp, &theme, &shaper).unwrap();
     let msl_texts = text_contents(&msl_auto.scene.primitives);
@@ -409,6 +421,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             legend_loc: None,
             legend_ncol: None,
             marks: single_mark.clone(),
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -429,6 +442,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             legend_loc: Some(ChartLegendLoc::UpperRight),
             legend_ncol: None,
             marks: single_mark.clone(),
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -458,6 +472,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             legend_loc: None,
             legend_ncol: None,
             marks: single_mark.clone(),
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -477,6 +492,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             legend_loc: None,
             legend_ncol: None,
             marks: single_mark.clone(),
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -508,6 +524,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
             legend_loc: None,
             legend_ncol: None,
             marks: single_mark,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -541,6 +558,8 @@ fn polish_scenario_8_default_mark_colors_and_band_swatch_edge_cases() {
             color: Some(rgb(90, 90, 90)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -586,6 +605,7 @@ fn polish_scenario_8_default_mark_colors_and_band_swatch_edge_cases() {
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(
         &input,

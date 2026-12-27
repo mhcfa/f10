@@ -142,6 +142,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dashed,
                     marker: Some(ChartMarkerShape::Diamond),
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
                 },
             },
         ],
@@ -151,6 +152,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 
@@ -209,6 +211,8 @@ fn base_timeline_bars_input() -> TimelineBarsInput {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     }
 }
 
@@ -328,6 +332,8 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -340,6 +346,7 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let lines_out = render_multi_scenario_lines(&lines, vp, &theme, &shaper).unwrap();
     assert!(lines_out.diagnostics.is_empty());
@@ -377,6 +384,8 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let bars_pp_out = render_timeline_bars(&bars_pp, vp, &theme, &shaper).unwrap();
     assert!(bars_pp_out.diagnostics.is_empty());
@@ -416,6 +425,8 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let bars_tick_out = render_timeline_bars(&bars_tick, compact_vp, &theme, &shaper).unwrap();
     assert!(bars_tick_out.diagnostics.is_empty());
@@ -459,6 +470,7 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_out = render_football_field(&ff, vp, &theme, &shaper).unwrap();
     assert!(ff_out.diagnostics.is_empty());

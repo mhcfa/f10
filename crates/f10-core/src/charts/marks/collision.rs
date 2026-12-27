@@ -296,6 +296,7 @@ mod tests {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let empty = OverlayMarksOutcome::default();
         render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
@@ -523,6 +524,7 @@ mod tests {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         render_cartesian_frame_with(&corner_spec, vp, &theme, &shaper, |ctx| {
             let card = ctx
@@ -661,6 +663,7 @@ mod tests {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
 
         render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
@@ -785,6 +788,7 @@ mod tests {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let empty = OverlayMarksOutcome::default();
 

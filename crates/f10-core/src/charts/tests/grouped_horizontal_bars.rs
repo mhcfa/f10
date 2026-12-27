@@ -34,6 +34,7 @@ fn base_grouped_horizontal(
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 

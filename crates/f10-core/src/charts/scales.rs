@@ -3,6 +3,7 @@
 use crate::charts::scene::{ChartAxisBounds, ChartError, pt_from_f64, pt_non_neg_from_f64};
 use crate::format::{MAX_FORMAT_DECIMALS, ValueFormatSpec, format_fixed_grouped};
 use crate::geometry::Pt;
+use crate::spec::TickUnitMode;
 
 /// Largest power-of-ten exponent representable finitely in IEEE-754 `f64`.
 const MAX_DECIMAL_EXP: i32 = 308;
@@ -166,16 +167,39 @@ pub fn compute_explicit_linear_ticks(
 }
 
 /// Formats every tick in `domain` with either an explicit `ValueFormatSpec` or uniform
-/// `domain.auto_decimals` grouped decimals.
+/// `domain.auto_decimals` grouped decimals, repeating unit affixes on every tick.
+#[cfg(test)]
 pub fn format_ticks(
     domain: &NiceLinearDomain,
     value_fmt: Option<&ValueFormatSpec>,
 ) -> Result<Vec<String>, ChartError> {
+    format_ticks_with_mode(domain, value_fmt, TickUnitMode::All)
+}
+
+/// Formats every tick in `domain` according to `tick_units`: `All` repeats full affixes on every
+/// tick, whereas `TopOnly` applies full affixes strictly to `domain.ticks.last()` and bare values
+/// to all earlier ticks (identical to `All` when `value_fmt` is `None`).
+pub fn format_ticks_with_mode(
+    domain: &NiceLinearDomain,
+    value_fmt: Option<&ValueFormatSpec>,
+    tick_units: TickUnitMode,
+) -> Result<Vec<String>, ChartError> {
     let mut formatted = Vec::with_capacity(domain.ticks.len());
     match value_fmt {
         Some(spec) => {
-            for &tick in &domain.ticks {
-                formatted.push(spec.format(tick)?);
+            let last_idx = domain.ticks.len().saturating_sub(1);
+            for (idx, &tick) in domain.ticks.iter().enumerate() {
+                let text = match tick_units {
+                    TickUnitMode::All => spec.format(tick)?,
+                    TickUnitMode::TopOnly => {
+                        if idx == last_idx {
+                            spec.format(tick)?
+                        } else {
+                            spec.format_bare(tick)?
+                        }
+                    }
+                };
+                formatted.push(text);
             }
         }
         None => {
@@ -1284,5 +1308,63 @@ mod tests {
             format_ticks(&quarter, Some(&int_fmt)).unwrap(),
             vec!["0", "3", "5", "8", "10"]
         );
+    }
+
+    #[test]
+    fn format_ticks_with_mode_top_only_formats_terminal_tick_only() {
+        use crate::charts::scales::format_ticks_with_mode;
+        use crate::spec::TickUnitMode;
+
+        let quarter = compute_nice_linear_domain(0.0, 10.0, 5).unwrap();
+        let usd = ValueFormatSpec::parse("${:,.1f}M").unwrap();
+        assert_eq!(
+            format_ticks_with_mode(&quarter, Some(&usd), TickUnitMode::All).unwrap(),
+            vec!["$0.0M", "$2.5M", "$5.0M", "$7.5M", "$10.0M"]
+        );
+        assert_eq!(
+            format_ticks_with_mode(&quarter, Some(&usd), TickUnitMode::TopOnly).unwrap(),
+            vec!["0.0", "2.5", "5.0", "7.5", "$10.0M"]
+        );
+
+        let pct = ValueFormatSpec::parse("{:.0%}").unwrap();
+        let pct_domain = compute_nice_linear_domain(-0.2, 0.4, 5).unwrap();
+        let top_only_pct =
+            format_ticks_with_mode(&pct_domain, Some(&pct), TickUnitMode::TopOnly).unwrap();
+        assert_eq!(top_only_pct.last().map(String::as_str), Some("40%"));
+        for label in &top_only_pct[..top_only_pct.len() - 1] {
+            assert!(!label.ends_with('%'), "unexpected `%` on bare tick {label}");
+        }
+
+        // Single-tick domain receives full affixes under TopOnly.
+        let single = NiceLinearDomain {
+            min: 5.0,
+            max: 5.0,
+            step: 1.0,
+            auto_decimals: 0,
+            ticks: vec![5.0],
+        };
+        assert_eq!(
+            format_ticks_with_mode(&single, Some(&usd), TickUnitMode::TopOnly).unwrap(),
+            vec!["$5.0M"]
+        );
+
+        // When value_fmt is None, TopOnly matches All identically.
+        assert_eq!(
+            format_ticks_with_mode(&quarter, None, TickUnitMode::TopOnly).unwrap(),
+            format_ticks_with_mode(&quarter, None, TickUnitMode::All).unwrap()
+        );
+
+        // PercentageOverflow on non-terminal tick still errors under TopOnly.
+        let overflow_domain = NiceLinearDomain {
+            min: 0.0,
+            max: 1e308,
+            step: 5e307,
+            auto_decimals: 0,
+            ticks: vec![1e307, 1e308],
+        };
+        assert!(matches!(
+            format_ticks_with_mode(&overflow_domain, Some(&pct), TickUnitMode::TopOnly),
+            Err(ChartError::Format(_))
+        ));
     }
 }

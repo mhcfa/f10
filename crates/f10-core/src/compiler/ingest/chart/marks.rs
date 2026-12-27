@@ -2,8 +2,8 @@
 
 use super::common::{
     check_auto_domain_and_ticks, check_formatted_value, validate_explicit_lim, validate_finite_f64,
-    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_value_fmt, validate_slot_index,
+    validate_marker_placement, validate_non_blank_text, validate_optional_color_spec,
+    validate_optional_non_blank_text, validate_optional_value_fmt, validate_slot_index,
 };
 use super::{
     ValidatedBandMark, ValidatedBandSpan, ValidatedCalloutMark, ValidatedCategoryLineMark,
@@ -14,7 +14,9 @@ use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
-use crate::spec::{BandSpanSpec, ChartMarkSpec, LineOverlayAxisSpec, MarkLabelPlacement};
+use crate::spec::{
+    BandSpanSpec, ChartMarkSpec, LineOverlayAxisSpec, MarkLabelPlacement, TickUnitMode,
+};
 
 pub(super) fn validate_mark_label_and_placement(
     raw_label: Option<&str>,
@@ -62,6 +64,7 @@ pub(super) struct ChartMarksContext<'a> {
     pub(super) orientation: ChartOrientation,
     pub(super) clustered_series_count: Option<usize>,
     pub(super) primary_value_fmt: Option<&'a ValueFormatSpec>,
+    pub(super) tick_units: TickUnitMode,
     pub(super) spec_path: &'a str,
     pub(super) active_theme: ActiveTheme<'a>,
 }
@@ -76,6 +79,7 @@ pub(super) fn validate_chart_marks(
         orientation,
         clustered_series_count,
         primary_value_fmt,
+        tick_units,
         spec_path,
         active_theme,
     } = ctx;
@@ -453,6 +457,7 @@ pub(super) fn validate_chart_marks(
                                 &non_null_values,
                                 effective_domain_mode,
                                 validated_value_fmt.as_ref(),
+                                tick_units,
                                 &axis_path,
                             )?),
                             None => {
@@ -461,6 +466,7 @@ pub(super) fn validate_chart_marks(
                                     &[],
                                     effective_domain_mode,
                                     validated_value_fmt.as_ref(),
+                                    tick_units,
                                 )
                                 .map_err(|reason| {
                                     F10Error::InvalidChart {
@@ -480,6 +486,7 @@ pub(super) fn validate_chart_marks(
                     }
                 };
 
+                validate_marker_placement(lo.marker, lo.marker_placement, &mark_path)?;
                 let label = validate_optional_non_blank_text(
                     lo.label.as_deref(),
                     "lineOverlay label",
@@ -498,6 +505,8 @@ pub(super) fn validate_chart_marks(
                     color,
                     line_style: lo.line_style,
                     marker: lo.marker,
+                    emphasis: lo.emphasis,
+                    marker_placement: lo.marker_placement,
                     show_values: lo.show_values,
                 }));
             }

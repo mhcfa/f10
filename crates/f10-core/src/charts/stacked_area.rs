@@ -7,9 +7,9 @@ use std::num::NonZeroUsize;
 
 use crate::charts::bars::{BarSeriesInput, PreparedBarSeries, prepare_bar_series};
 use crate::charts::cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
-    validate_forecast_start,
+    CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
+    LegendEntry, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
+    render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
     AreaTrapezoid, AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
@@ -35,7 +35,7 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{FormatError, ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
-use crate::spec::{EndLabelMode, Rgba, StackMode, StrokeStyle};
+use crate::spec::{EndLabelMode, Rgba, SeriesEmphasis, StackMode, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 /// Default fill alpha multiplier for `stackedArea` bands when `fill_opacity` is omitted.
@@ -89,6 +89,7 @@ pub struct StackedAreaInput {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -524,6 +525,7 @@ pub fn render_stacked_area(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: prepared_end_labels.top_pad,
         bottom_pad: Pt::ZERO,
         right_pad: prepared_end_labels.right_pad,
@@ -687,6 +689,7 @@ pub fn render_stacked_area(
                         series_idx: s_idx,
                         text: &label.text,
                         color: s.color,
+                        emphasis: SeriesEmphasis::Secondary,
                         metrics: label.metrics,
                         top_offset: label.top_offset,
                         bottom_offset: label.bottom_offset,

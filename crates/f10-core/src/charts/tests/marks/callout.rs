@@ -132,6 +132,8 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 color: Some(rgb(16, 185, 129)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Bear Scenario".to_owned(),
@@ -139,6 +141,8 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 color: Some(rgb(239, 68, 68)),
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(3),
@@ -167,6 +171,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_ok = render_multi_scenario_lines(&msl_callouts, vp, &theme, &shaper).unwrap();
@@ -264,6 +269,8 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
             color: Some(rgb(37, 99, 235)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -281,6 +288,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
             text: "Clear".to_owned(),
             color: Some(accent_red),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ray = render_multi_scenario_lines(&ray_test_input, vp, &theme, &shaper).unwrap();
     assert!(out_ray.diagnostics.is_empty());
@@ -349,6 +357,8 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_crowded = render_timeline_bars(&crowded_callouts, tight_vp, &theme, &shaper).unwrap();
     let collision_diags: Vec<_> = out_crowded
@@ -405,6 +415,8 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -431,6 +443,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_cjk = render_multi_scenario_lines(&cjk_msl, vp, &theme, &shaper).unwrap();
     let mg: Vec<_> = out_cjk
@@ -514,6 +527,8 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
             text: "Copilot GA (+28% YoY)".to_owned(),
             color: Some(callout_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
     assert!(
@@ -645,6 +660,8 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Below".to_owned(),
@@ -652,6 +669,8 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -679,6 +698,7 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
                 color: Some(callout_color),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
     let (start, end) = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
@@ -784,6 +804,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
@@ -850,6 +871,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
             text: "Very Long Unavoidable Callout Card Text".to_owned(),
             color: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_cramped = render_horizontal_bars(&hb_cramped, cramped_vp, &theme, &shaper).unwrap();
     assert!(
@@ -883,6 +905,8 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: Some("Index".to_owned()),
@@ -917,6 +941,7 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
                 color: Some(accent),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(
         &input,
@@ -990,6 +1015,8 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -1002,6 +1029,7 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let co = ChartMark::Callout(CalloutMark {
@@ -1114,6 +1142,8 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -1149,6 +1179,7 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
                 color: Some(accent),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(
         &input,
@@ -1336,6 +1367,8 @@ fn scenario_1_flanked_vertical_bar_callout_crown_relocation_regular_and_compact(
             text: "$14.9B due 2026-2028".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let all_labels = ["$7,950M", "$5,274M", "$6,100M", "$4,800M", "$6,200M"];
 
@@ -1448,6 +1481,8 @@ fn scenario_2_short_and_zero_vertical_bars_fall_back_to_dotless_lifted_stem() {
                 text: "Refinanced trough".to_owned(),
                 color: Some(accent),
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
         assert!(
@@ -1535,6 +1570,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             text: "Mix shift".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_stack_pos = render_stacked_timeline_bars(&stacked_pos, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1624,6 +1660,8 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             text: "Charge".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_neg_tall = render_timeline_bars(&neg_tall, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1709,6 +1747,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             text: "Mid trough".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_grouped = render_grouped_bars(&grouped, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1732,21 +1771,25 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
                 label: "FY24".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 100.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "Volume".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 35.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "Mix".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -20.0,
+                color: None,
             },
             VarianceBridgeStepInput {
                 label: "FY25".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 115.0,
+                color: None,
             },
         ],
         total_color: None,
@@ -1768,6 +1811,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             text: "Pricing lift".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_bridge = render_variance_bridge(&bridge, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1829,6 +1873,7 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
             text: "Leader".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_clear = render_horizontal_bars(&hb_clear, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1957,6 +2002,7 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
             text: "Gap".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ghb = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
     assert!(out_ghb.diagnostics.is_empty(), "{:?}", out_ghb.diagnostics);
@@ -2050,6 +2096,7 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
                     text: callout_text.to_owned(),
                     color: Some(accent),
                 })],
+                chrome: crate::charts::CartesianChrome::default(),
             }
         };
 
@@ -2354,6 +2401,8 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
                 text: label.to_owned(),
                 color: Some(accent),
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
         assert!(
@@ -2421,6 +2470,8 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
                     .to_owned(),
                 color: Some(accent),
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let out_wide = render_timeline_bars(&wide_spec, wide_vp, &theme, &shaper).unwrap();
         assert!(
@@ -2499,6 +2550,8 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_base = render_timeline_bars(&base_spec, vp, &theme, &shaper).unwrap();
     let old_lbl_aabb = measure_text_aabb(
@@ -2541,6 +2594,8 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::None,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: crown_ref_val,
@@ -2656,6 +2711,8 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 1,
@@ -2722,6 +2779,8 @@ fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() 
                 color: Some(amber),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
 
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -2851,6 +2910,7 @@ fn hardening_football_field_dual_out_two_callouts_enforce_bar_label_gap() {
                 color: Some(amber),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out = render_football_field(&spec, vp, &theme, &shaper).unwrap();
@@ -2939,6 +2999,7 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
                 color: Some(amber),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
     assert!(
@@ -3046,6 +3107,8 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
             line_style: Some(StrokeStyle::Solid),
             marker: SeriesMarker::Circle,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         });
 
         let overlay_only = TimelineBarsInput {
@@ -3067,6 +3130,8 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![overlay_mark.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let out_overlay = render_timeline_bars(&overlay_only, vp, &theme, &shaper).unwrap();
         assert!(
@@ -3174,6 +3239,8 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
             text: "Mid".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_mid = render_timeline_bars(&mid_bar_spec, vp, &theme, &shaper).unwrap();
     let dot = find_callout_dot(&out_mid.scene.primitives, accent)
@@ -3301,6 +3368,7 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
             text: "Dip".to_owned(),
             color: Some(accent),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_unbacked = render_grouped_bars(&base, vp, &theme, &shaper).unwrap();
     assert!(
@@ -3345,6 +3413,8 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
             line_style: Some(StrokeStyle::Solid),
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }),
     );
     let out_seg = render_grouped_bars(&with_seg, vp, &theme, &shaper).unwrap();

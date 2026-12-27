@@ -25,16 +25,19 @@ use self::vertical::{
     validate_stacked_timeline_bars, validate_timeline_bars, validate_variance_bridge,
 };
 use self::xy::{validate_bubble, validate_scatter, validate_xy_lines};
-use crate::charts::{ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode};
+use crate::charts::{
+    CartesianChrome, ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode,
+    XyChrome,
+};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
     BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartLegendLoc,
     ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, LineGapMode,
-    MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StrokeStyle, TreemapLabelMode,
-    TreemapLegendLoc, TreemapSort, XyAxis,
+    MarkLabelPlacement, MarkerPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode,
+    SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
+    StrokeStyle, TreemapLabelMode, TreemapLegendLoc, TreemapSort, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -163,6 +166,8 @@ pub(crate) struct ValidatedLineOverlayMark {
     pub color: Option<ColorSpec>,
     pub line_style: Option<StrokeStyle>,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
     pub show_values: bool,
 }
 
@@ -196,6 +201,16 @@ pub(crate) struct ValidatedLineSeries {
     pub color: Option<ColorSpec>,
     pub line_style: Option<StrokeStyle>,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
+}
+
+/// Validated Pass 1 highlight group inside `ValidatedTimelineBars`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedBarHighlight {
+    pub indices: Vec<usize>,
+    pub color: ColorSpec,
+    pub label: Option<String>,
 }
 
 /// Validated Pass 1 `timelineBars` preset specification.
@@ -208,6 +223,7 @@ pub(crate) struct ValidatedTimelineBars {
     pub forecast_color: Option<ColorSpec>,
     pub actual_label: Option<String>,
     pub forecast_label: Option<String>,
+    pub highlights: Vec<ValidatedBarHighlight>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
@@ -215,6 +231,7 @@ pub(crate) struct ValidatedTimelineBars {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -232,6 +249,7 @@ pub(crate) struct ValidatedStackedTimelineBars {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -247,6 +265,7 @@ pub(crate) struct ValidatedGroupedBars {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -265,6 +284,7 @@ pub(crate) struct ValidatedMultiScenarioLines {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -283,6 +303,7 @@ pub(crate) struct ValidatedStackedArea {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -292,6 +313,7 @@ pub(crate) struct ValidatedVarianceBridgeStep {
     pub label: String,
     pub kind: BridgeStepKind,
     pub value: f64,
+    pub color: Option<ColorSpec>,
 }
 
 /// Validated Pass 1 `varianceBridge` preset specification.
@@ -311,6 +333,7 @@ pub(crate) struct ValidatedVarianceBridge {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -335,6 +358,7 @@ pub(crate) struct ValidatedHorizontalBars {
     pub show_values: bool,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -349,6 +373,7 @@ pub(crate) struct ValidatedGroupedHorizontalBars {
     pub show_values: bool,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -364,6 +389,7 @@ pub(crate) struct ValidatedStackedHorizontalBars {
     pub segment_labels: SegmentLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -418,6 +444,7 @@ pub(crate) struct ValidatedFootballField {
     pub show_values: bool,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -510,6 +537,7 @@ pub(crate) struct ValidatedScatter {
     pub y_domain_mode: Option<ValueDomainMode>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<ValidatedXyChartMark>,
 }
 
@@ -549,6 +577,7 @@ pub(crate) struct ValidatedBubble {
     pub fill_opacity: Option<f32>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<ValidatedXyChartMark>,
 }
 
@@ -567,6 +596,8 @@ pub(crate) struct ValidatedXyLineSeries {
     pub color: Option<ColorSpec>,
     pub line_style: Option<StrokeStyle>,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
 }
 
 /// Validated Pass 1 `xyLines` preset specification.
@@ -584,6 +615,7 @@ pub(crate) struct ValidatedXyLines {
     pub end_labels: EndLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<ValidatedXyChartMark>,
 }
 

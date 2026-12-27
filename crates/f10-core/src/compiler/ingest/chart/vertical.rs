@@ -3,9 +3,10 @@
 
 use super::common::{
     AutoDomainInputs, StackedBarPrefixInput, check_formatted_value, parse_value_format_spec,
-    validate_auto_domain_with_mark_attribution, validate_bar_series_list, validate_categories_list,
-    validate_category_index, validate_category_tick_step, validate_explicit_lim,
-    validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
+    validate_auto_domain_with_mark_attribution, validate_bar_series_list,
+    validate_cartesian_chrome, validate_categories_list, validate_category_index,
+    validate_category_tick_step, validate_explicit_lim, validate_finite_f64,
+    validate_grouped_bar_prefix, validate_legend_ncol, validate_marker_placement,
     validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
     validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
     validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
@@ -15,21 +16,21 @@ use super::marks::{
     validate_chart_marks,
 };
 use super::{
-    ValidatedGroupedBars, ValidatedLineSeries, ValidatedMultiScenarioLines, ValidatedStackedArea,
-    ValidatedStackedTimelineBars, ValidatedTimelineBars, ValidatedVarianceBridge,
-    ValidatedVarianceBridgeStep,
+    ValidatedBarHighlight, ValidatedGroupedBars, ValidatedLineSeries, ValidatedMultiScenarioLines,
+    ValidatedStackedArea, ValidatedStackedTimelineBars, ValidatedTimelineBars,
+    ValidatedVarianceBridge, ValidatedVarianceBridgeStep,
 };
 use crate::charts::bars::ValueLabelHeadroom;
 use crate::charts::stacked_area::{
     StackedAreaAccumError, accumulate_stacked_area, resolve_stacked_area_value_fmt,
 };
 use crate::charts::variance_bridge::accumulate_bridge_steps;
-use crate::charts::{ChartOrientation, ValueDomainMode};
-use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
+use crate::charts::{CartesianChrome, ChartOrientation, ValueDomainMode};
+use crate::compiler::ingest::validate::{ActiveTheme, validate_color_spec, validate_unit_interval};
 use crate::error::F10Error;
 use crate::spec::{
     BridgeStepKind, EndLabelMode, GroupedBarsSpec, MultiScenarioLinesSpec, StackedAreaSpec,
-    StackedTimelineBarsSpec, TimelineBarsSpec, VarianceBridgeSpec,
+    StackedTimelineBarsSpec, TimelineBarsSpec, VarianceBridgeSpec, XAxisPosition,
 };
 
 pub(super) fn validate_timeline_bars(
@@ -90,6 +91,82 @@ pub(super) fn validate_timeline_bars(
         spec_path,
     )?;
 
+    let highlights_path = format!("{spec_path}.highlights");
+    let mut highlights = Vec::with_capacity(spec.highlights.len());
+    let mut seen_highlight_indices = vec![false; spec.categories.len()];
+    for (g_idx, group) in spec.highlights.iter().enumerate() {
+        let group_path = format!("{highlights_path}[{g_idx}]");
+        let indices_path = format!("{group_path}.indices");
+        if group.indices.is_empty() {
+            return Err(F10Error::InvalidChart {
+                ast_path: indices_path,
+                reason: format!("timelineBars `highlights[{g_idx}].indices` must not be empty"),
+            });
+        }
+        let mut indices = Vec::with_capacity(group.indices.len());
+        for (i_idx, &raw_idx) in group.indices.iter().enumerate() {
+            let idx_path = format!("{indices_path}[{i_idx}]");
+            let idx = usize::try_from(raw_idx)
+                .ok()
+                .filter(|&i| i < spec.categories.len())
+                .ok_or_else(|| F10Error::InvalidChart {
+                    ast_path: idx_path.clone(),
+                    reason: format!(
+                        "timelineBars `highlights[{g_idx}].indices[{i_idx}]` ({raw_idx}) must be less than `categories` length ({})",
+                        spec.categories.len()
+                    ),
+                })?;
+            let Some(seen) = seen_highlight_indices.get_mut(idx) else {
+                return Err(F10Error::InvalidChart {
+                    ast_path: idx_path,
+                    reason: format!(
+                        "timelineBars `highlights[{g_idx}].indices[{i_idx}]` ({raw_idx}) out of bounds"
+                    ),
+                });
+            };
+            if *seen {
+                return Err(F10Error::InvalidChart {
+                    ast_path: idx_path,
+                    reason: format!(
+                        "timelineBars `highlights[{g_idx}].indices[{i_idx}]` duplicates highlighted category index {idx}"
+                    ),
+                });
+            }
+            *seen = true;
+            indices.push(idx);
+        }
+        let color = validate_color_spec(
+            &group.color,
+            active_theme.id,
+            &active_theme.theme.colors,
+            &format!("{group_path}.color"),
+        )?;
+        let label = validate_optional_non_blank_text(
+            group.label.as_deref(),
+            "highlight label",
+            &format!("{group_path}.label"),
+        )?;
+        highlights.push(ValidatedBarHighlight {
+            indices,
+            color,
+            label,
+        });
+    }
+
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Vertical,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: XAxisPosition::Bottom,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -98,6 +175,7 @@ pub(super) fn validate_timeline_bars(
             orientation: ChartOrientation::Vertical,
             clustered_series_count: None,
             primary_value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -116,6 +194,7 @@ pub(super) fn validate_timeline_bars(
             domain_values: &values,
             mark_values: &mark_values,
             value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             data_path: &values_path,
             spec_path,
         },
@@ -134,6 +213,7 @@ pub(super) fn validate_timeline_bars(
         forecast_color,
         actual_label,
         forecast_label,
+        highlights,
         axis_label,
         value_fmt,
         y_lim,
@@ -141,6 +221,7 @@ pub(super) fn validate_timeline_bars(
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -170,6 +251,20 @@ pub(super) fn validate_stacked_timeline_bars(
         spec_path,
     )?;
 
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Vertical,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: XAxisPosition::Bottom,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -178,6 +273,7 @@ pub(super) fn validate_stacked_timeline_bars(
             orientation: ChartOrientation::Vertical,
             clustered_series_count: None,
             primary_value_fmt: prefix.value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -196,6 +292,7 @@ pub(super) fn validate_stacked_timeline_bars(
             domain_values: &prefix.domain_values,
             mark_values: &mark_values,
             value_fmt: prefix.value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             data_path: &prefix.series_path,
             spec_path,
         },
@@ -218,6 +315,7 @@ pub(super) fn validate_stacked_timeline_bars(
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -236,6 +334,19 @@ pub(super) fn validate_grouped_bars(
         spec_path,
         active_theme,
     )?;
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Vertical,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: XAxisPosition::Bottom,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -244,6 +355,7 @@ pub(super) fn validate_grouped_bars(
             orientation: ChartOrientation::Vertical,
             clustered_series_count: Some(prefix.series.len()),
             primary_value_fmt: prefix.value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -261,6 +373,7 @@ pub(super) fn validate_grouped_bars(
             domain_values: &prefix.domain_values,
             mark_values: &mark_values,
             value_fmt: prefix.value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             data_path: &prefix.series_path,
             spec_path,
         },
@@ -280,6 +393,7 @@ pub(super) fn validate_grouped_bars(
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -339,6 +453,7 @@ pub(super) fn validate_multi_scenario_lines(
             });
         }
 
+        validate_marker_placement(s.marker, s.marker_placement, &s_path)?;
         let color =
             validate_optional_color_spec(s.color.as_deref(), active_theme, &s_path, "color")?;
 
@@ -348,6 +463,8 @@ pub(super) fn validate_multi_scenario_lines(
             color,
             line_style: s.line_style,
             marker: s.marker,
+            emphasis: s.emphasis,
+            marker_placement: s.marker_placement,
         });
     }
 
@@ -377,6 +494,20 @@ pub(super) fn validate_multi_scenario_lines(
             Ok(())
         })?;
 
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Vertical,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: XAxisPosition::Bottom,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -385,6 +516,7 @@ pub(super) fn validate_multi_scenario_lines(
             orientation: ChartOrientation::Vertical,
             clustered_series_count: None,
             primary_value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -405,6 +537,7 @@ pub(super) fn validate_multi_scenario_lines(
             &all_series_values,
             effective_domain_mode,
             value_fmt.as_ref(),
+            chrome.tick_units,
             spec_path,
         )?),
         None => {
@@ -413,6 +546,7 @@ pub(super) fn validate_multi_scenario_lines(
                     domain_values: &all_series_values,
                     mark_values: &mark_values,
                     value_fmt: value_fmt.as_ref(),
+                    tick_units: chrome.tick_units,
                     data_path: &series_path,
                     spec_path,
                 },
@@ -439,6 +573,7 @@ pub(super) fn validate_multi_scenario_lines(
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -558,6 +693,20 @@ pub(super) fn validate_stacked_area(
         }
     }
 
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Vertical,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: XAxisPosition::Bottom,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -566,6 +715,7 @@ pub(super) fn validate_stacked_area(
             orientation: ChartOrientation::Vertical,
             clustered_series_count: None,
             primary_value_fmt: effective_value_fmt.as_deref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -585,6 +735,7 @@ pub(super) fn validate_stacked_area(
             domain_values: totals,
             mark_values: &mark_values,
             value_fmt: effective_value_fmt.as_deref(),
+            tick_units: chrome.tick_units,
             data_path: &series_path,
             spec_path,
         },
@@ -608,6 +759,7 @@ pub(super) fn validate_stacked_area(
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }
@@ -630,10 +782,13 @@ pub(super) fn validate_variance_bridge(
         let step_path = format!("{steps_path}[{idx}]");
         validate_non_blank_text(&step.label, "step label", &format!("{step_path}.label"))?;
         let value = validate_finite_f64(step.value, &format!("{step_path}.value"))?;
+        let color =
+            validate_optional_color_spec(step.color.as_deref(), active_theme, &step_path, "color")?;
         validated_steps.push(ValidatedVarianceBridgeStep {
             label: step.label.clone(),
             kind: step.kind,
             value,
+            color,
         });
     }
 
@@ -699,6 +854,20 @@ pub(super) fn validate_variance_bridge(
             Ok(())
         })?;
 
+    let chrome = validate_cartesian_chrome(
+        ChartOrientation::Vertical,
+        CartesianChrome {
+            value_axis: spec.value_axis,
+            gridlines: spec.gridlines,
+            axis_spine: spec.axis_spine,
+            zero_baseline: spec.zero_baseline,
+            tick_marks: spec.tick_marks,
+            x_axis_position: XAxisPosition::Bottom,
+            tick_units: spec.tick_units,
+        },
+        spec_path,
+    )?;
+
     let marks = validate_chart_marks(
         &spec.marks,
         ChartMarksContext {
@@ -707,6 +876,7 @@ pub(super) fn validate_variance_bridge(
             orientation: ChartOrientation::Vertical,
             clustered_series_count: None,
             primary_value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             spec_path,
             active_theme,
         },
@@ -725,6 +895,7 @@ pub(super) fn validate_variance_bridge(
             domain_values: &domain_values,
             mark_values: &mark_values,
             value_fmt: value_fmt.as_ref(),
+            tick_units: chrome.tick_units,
             data_path: &steps_path,
             spec_path,
         },
@@ -750,6 +921,7 @@ pub(super) fn validate_variance_bridge(
         category_tick_step,
         legend_loc: spec.legend_loc,
         legend_ncol,
+        chrome,
         marks,
     })
 }

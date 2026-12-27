@@ -10,8 +10,8 @@ use crate::charts::bars::{
     premeasure_horizontal_bar_labels, prepare_bar_series, resolve_bar_label,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode, ZeroBaselinePolicy,
-    render_cartesian_frame_with_premeasured,
+    CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
+    ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
     AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -45,6 +45,7 @@ pub struct GroupedHorizontalBarsInput {
     pub show_values: bool,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -145,6 +146,7 @@ pub fn render_grouped_horizontal_bars(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: Pt::ZERO,
         bottom_pad: Pt::ZERO,
         right_pad,

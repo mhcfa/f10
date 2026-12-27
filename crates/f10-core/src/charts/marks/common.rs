@@ -24,7 +24,7 @@ use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 pub(super) const MARK_LABEL_EDGE_INSET_PT: f64 = 4.0;
 const MARK_LABEL_GAP_REGULAR_PT: f64 = 3.0;
 const MARK_LABEL_GAP_COMPACT_PT: f64 = 2.5;
-const MARK_LABEL_WEIGHT: u16 = 500;
+pub(super) const MARK_LABEL_WEIGHT: u16 = 500;
 
 /// Contiguous block boundaries inside `hard_obstacles` (`[0..legend_end)` = legend,
 /// `[legend_end..axis_end)` = axis/frame labels, `[axis_end..)` = primary/mark/callout labels).
@@ -285,14 +285,16 @@ impl<'a> MarkRenderEnv<'a> {
 pub(super) enum InlineLabelColor {
     /// Emit `color` directly without surface contrast gating.
     Fixed(Rgba),
-    /// Contrast-gate `color` against `callout_fill` when backed by a pill, else `marker_halo_color`.
-    SurfaceContrastGated(Rgba),
+    /// Contrast-gate `base_color` against `callout_fill` when backed by a pill, else
+    /// `marker_halo_color`, falling back to `fallback`.
+    SurfaceContrastGated { base_color: Rgba, fallback: Rgba },
 }
 
 pub(super) struct InlineLabelRequest<'a> {
     pub(super) mark_index: usize,
     pub(super) text: &'a str,
     pub(super) color: InlineLabelColor,
+    pub(super) weight: u16,
     pub(super) tnum: bool,
     pub(super) backdrop_field: &'static str,
     pub(super) series_obstacles: &'a SeriesObstacles,
@@ -315,7 +317,7 @@ where
     let label_style = TextMeasureStyle {
         families: env.family_refs,
         size: typo.value_size,
-        weight: MARK_LABEL_WEIGHT,
+        weight: req.weight,
         italic: false,
         letter_spacing: Pt::ZERO,
         tnum: req.tnum,
@@ -391,13 +393,16 @@ where
         };
         let resolved_color = match req.color {
             InlineLabelColor::Fixed(color) => color,
-            InlineLabelColor::SurfaceContrastGated(base_color) => {
+            InlineLabelColor::SurfaceContrastGated {
+                base_color,
+                fallback,
+            } => {
                 let bg = if needs_backdrop {
                     canvas.theme.callout_fill
                 } else {
                     canvas.theme.marker_halo_color
                 };
-                resolve_legible_label_color(base_color, bg, canvas.theme.label_color)
+                resolve_legible_label_color(base_color, bg, fallback)
             }
         };
         outcome.mark_label_boxes.push(LabeledRect {
@@ -413,7 +418,7 @@ where
                 anchor: chosen_anchor,
                 baseline: chosen_baseline,
                 size: typo.value_size,
-                weight: MARK_LABEL_WEIGHT,
+                weight: req.weight,
                 italic: false,
                 tnum: req.tnum,
                 color: resolved_color,

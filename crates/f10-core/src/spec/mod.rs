@@ -13,24 +13,26 @@ use serde::{Deserialize, Serialize};
 pub(crate) use chart::{
     AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind, BubbleSizeLegendLoc,
     BubbleSpec, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
-    ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, DonutSpec, EndLabelMode,
-    FootballFieldColorMode, FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec,
-    GroupedTreemapSpec, HorizontalBarsSpec, LineGapMode, LineOverlayAxisSpec, MarkLabelPlacement,
-    MultiScenarioLinesSpec, PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode,
-    SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode,
-    SliceLabelPlacement, StackMode, StackedAreaSpec, StackedHorizontalBarsSpec,
-    StackedTimelineBarsSpec, TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc,
-    TreemapSort, TreemapSpec, ValueDomainMode, VarianceBridgeSpec, XyAxis, XyBandSpanSpec,
-    XyChartMarkSpec, XyLinesSpec, resolve_marker_cycle,
+    ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartVisibility, DonutSpec,
+    EndLabelMode, FootballFieldColorMode, FootballFieldSpec, GroupedBarsSpec,
+    GroupedHorizontalBarsSpec, GroupedTreemapSpec, HorizontalBarsSpec, LineGapMode,
+    LineOverlayAxisSpec, MarkLabelPlacement, MarkerPlacement, MultiScenarioLinesSpec, PieLegendLoc,
+    PieSliceSpec, PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec, ScatterSpec,
+    SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
+    StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TickUnitMode,
+    TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort,
+    TreemapSpec, ValueDomainMode, VarianceBridgeSpec, XAxisPosition, XyAxis, XyBandSpanSpec,
+    XyChartMarkSpec, XyGridlinesMode, XyLinesSpec, XyTickMarksMode, XyZeroBaselineMode,
+    resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
-    BandMarkSpec, BubblePointSpec, BubbleSeriesSpec, CalloutMarkSpec, CategoryLineMarkSpec,
-    ChartCompactThresholdsSpec, ChartMinPlotSizeSpec, ChartTypographySpec, FootballFieldRangeSpec,
-    GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
-    PointMarkerMarkSpec, ReferenceLineMarkSpec, SankeyLinkSpec, SankeyNodeSpec, SankeyStageSpec,
-    ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec, XyBandMarkSpec,
-    XyCalloutMarkSpec, XyLinePointSpec, XyLineSeriesSpec, XyPointMarkerMarkSpec,
+    BandMarkSpec, BarHighlightSpec, BubblePointSpec, BubbleSeriesSpec, CalloutMarkSpec,
+    CategoryLineMarkSpec, ChartCompactThresholdsSpec, ChartMinPlotSizeSpec, ChartTypographySpec,
+    FootballFieldRangeSpec, GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec,
+    MARKER_SHAPE_CYCLE, PointMarkerMarkSpec, ReferenceLineMarkSpec, SankeyLinkSpec, SankeyNodeSpec,
+    SankeyStageSpec, ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec,
+    XyBandMarkSpec, XyCalloutMarkSpec, XyLinePointSpec, XyLineSeriesSpec, XyPointMarkerMarkSpec,
     XyReferenceLineMarkSpec,
 };
 pub(crate) use color::{
@@ -128,12 +130,12 @@ mod tests {
 
     use crate::spec::{
         Align, AnchorId, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec, BarColorMode,
-        BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind, BusBranchSpec, BusConnectorSpec,
-        CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
-        ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
-        ChartTypographyScaleSpec, ChartTypographySpec, ColorId, ConnectorLabelSpec, ConnectorSpec,
-        DiagramSpec, Direction, DocumentMetadata, DocumentSpec, EdgeConnectorSpec, EdgeRouteSpec,
-        EdgesSpec, ElbowBendSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
+        BarHighlightSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind, BusBranchSpec,
+        BusConnectorSpec, CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc,
+        ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec,
+        ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, ColorId, ConnectorLabelSpec,
+        ConnectorSpec, DiagramSpec, Direction, DocumentMetadata, DocumentSpec, EdgeConnectorSpec,
+        EdgeRouteSpec, EdgesSpec, ElbowBendSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
         FootballFieldColorMode, FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec,
         GradientStopSpec, GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec,
         GroupedBarsSpec, GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec,
@@ -2198,7 +2200,7 @@ mod tests {
         for bad in [
             json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0 }], "extra": true }),
             json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0 }], "forecastStart": 0 }),
-            json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0, "color": "ink" }] }),
+            json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0, "extraStepField": "ink" }] }),
             json!({ "steps": [{ "label": "A", "kind": "subtotal", "value": 1.0 }] }),
             json!({ "steps": [{ "label": "A", "kind": "total" }] }),
             json!({}),
@@ -3002,6 +3004,8 @@ mod tests {
                 color: Some("accent".to_owned()),
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::Diamond,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
                 show_values: true,
             })
         );
@@ -3023,6 +3027,8 @@ mod tests {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
                 show_values: false,
             })
         );
@@ -3224,6 +3230,15 @@ mod tests {
                 y_domain_mode: Some(ValueDomainMode::ZeroAnchored),
                 legend_loc: Some(ChartLegendLoc::Bottom),
                 legend_ncol: Some(2),
+                x_axis: crate::spec::ChartVisibility::Visible,
+                y_axis: crate::spec::ChartVisibility::Visible,
+                gridlines: crate::spec::XyGridlinesMode::Both,
+                x_spine: crate::spec::ChartVisibility::Visible,
+                y_spine: crate::spec::ChartVisibility::Visible,
+                zero_baseline: crate::spec::XyZeroBaselineMode::Both,
+                tick_marks: crate::spec::XyTickMarksMode::None,
+                x_axis_position: crate::spec::XAxisPosition::Bottom,
+                tick_units: crate::spec::TickUnitMode::All,
                 marks: vec![
                     XyChartMarkSpec::ReferenceLine(XyReferenceLineMarkSpec {
                         axis: XyAxis::X,
@@ -3360,6 +3375,15 @@ mod tests {
                 fill_opacity: Some(0.65),
                 legend_loc: Some(ChartLegendLoc::UpperRight),
                 legend_ncol: Some(1),
+                x_axis: crate::spec::ChartVisibility::Visible,
+                y_axis: crate::spec::ChartVisibility::Visible,
+                gridlines: crate::spec::XyGridlinesMode::Both,
+                x_spine: crate::spec::ChartVisibility::Visible,
+                y_spine: crate::spec::ChartVisibility::Visible,
+                zero_baseline: crate::spec::XyZeroBaselineMode::Both,
+                tick_marks: crate::spec::XyTickMarksMode::None,
+                x_axis_position: crate::spec::XAxisPosition::Bottom,
+                tick_units: crate::spec::TickUnitMode::All,
                 marks: vec![
                     XyChartMarkSpec::ReferenceLine(XyReferenceLineMarkSpec {
                         axis: XyAxis::Y,
@@ -3824,6 +3848,12 @@ mod tests {
                 category_tick_step: None,
                 legend_loc: None,
                 legend_ncol: None,
+                value_axis: crate::spec::ChartVisibility::Visible,
+                gridlines: crate::spec::ChartVisibility::Visible,
+                axis_spine: crate::spec::ChartVisibility::Visible,
+                zero_baseline: crate::spec::ChartVisibility::Visible,
+                tick_marks: crate::spec::ChartVisibility::Hidden,
+                tick_units: crate::spec::TickUnitMode::All,
                 marks: Vec::new(),
             })
         );
@@ -5011,6 +5041,8 @@ mod tests {
                     color: Some("accent".to_owned()),
                     line_style: Some(StrokeStyle::Dashed),
                     marker: SeriesMarker::Diamond,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 }],
                 x_axis_label: Some("Lag Months".to_owned()),
                 y_axis_label: Some("Retention".to_owned()),
@@ -5026,6 +5058,15 @@ mod tests {
                 end_labels: EndLabelMode::Name,
                 legend_loc: Some(ChartLegendLoc::Top),
                 legend_ncol: Some(2),
+                x_axis: crate::spec::ChartVisibility::Visible,
+                y_axis: crate::spec::ChartVisibility::Visible,
+                gridlines: crate::spec::XyGridlinesMode::Both,
+                x_spine: crate::spec::ChartVisibility::Visible,
+                y_spine: crate::spec::ChartVisibility::Visible,
+                zero_baseline: crate::spec::XyZeroBaselineMode::Both,
+                tick_marks: crate::spec::XyTickMarksMode::None,
+                x_axis_position: crate::spec::XAxisPosition::Bottom,
+                tick_units: crate::spec::TickUnitMode::All,
                 marks: vec![super::XyChartMarkSpec::ReferenceLine(
                     XyReferenceLineMarkSpec {
                         axis: XyAxis::X,
@@ -5075,5 +5116,146 @@ mod tests {
                 "expected rejection for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn editorial_tier_1a_fields_round_trip_omit_defaults_and_reject_unknown_keys() {
+        // 1. Vertical timelineBars with chrome + highlights + lineOverlay emphasis/markerPlacement.
+        let tb_full = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2", "Q3"],
+            "values": [10.0, 20.0, 30.0],
+            "highlights": [
+                { "indices": [1], "color": "accent", "label": "Shock" },
+                { "indices": [2], "color": "#2563eb" }
+            ],
+            "showValues": true,
+            "valueAxis": "hidden",
+            "gridlines": "hidden",
+            "axisSpine": "hidden",
+            "zeroBaseline": "hidden",
+            "tickMarks": "visible",
+            "tickUnits": "topOnly",
+            "marks": [
+                {
+                    "type": "lineOverlay",
+                    "values": [12.0, 22.0, 28.0],
+                    "axis": { "type": "primary" },
+                    "emphasis": "primary",
+                    "markerPlacement": "endpoints"
+                }
+            ]
+        });
+        let parsed_tb: ChartSpec = serde_json::from_value(tb_full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_tb).unwrap(), tb_full);
+
+        // Minimal timelineBars omits all default Tier 1a fields.
+        let tb_min: ChartSpec = serde_json::from_value(json!({
+            "type": "timelineBars",
+            "categories": ["Q1"],
+            "values": [10.0]
+        }))
+        .unwrap();
+        let tb_min_str = serde_json::to_string(&tb_min).unwrap();
+        assert!(!tb_min_str.contains("valueAxis"));
+        assert!(!tb_min_str.contains("gridlines"));
+        assert!(!tb_min_str.contains("axisSpine"));
+        assert!(!tb_min_str.contains("zeroBaseline"));
+        assert!(!tb_min_str.contains("tickMarks"));
+        assert!(!tb_min_str.contains("tickUnits"));
+        assert!(!tb_min_str.contains("highlights"));
+
+        // 2. Horizontal bars with xAxisPosition: "top" and all chrome fields.
+        let hb_full = json!({
+            "type": "horizontalBars",
+            "categories": ["A", "B"],
+            "values": [10.0, 20.0],
+            "showValues": true,
+            "valueAxis": "hidden",
+            "gridlines": "hidden",
+            "axisSpine": "hidden",
+            "zeroBaseline": "hidden",
+            "tickMarks": "visible",
+            "xAxisPosition": "top",
+            "tickUnits": "topOnly"
+        });
+        let parsed_hb: ChartSpec = serde_json::from_value(hb_full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_hb).unwrap(), hb_full);
+
+        // 3. XY lines with all XY chrome fields + series emphasis & markerPlacement.
+        let xy_full = json!({
+            "type": "xyLines",
+            "series": [{
+                "name": "Lead",
+                "points": [{ "x": 0.0, "y": 1.0 }, { "x": 1.0, "y": 2.0 }],
+                "emphasis": "primary",
+                "markerPlacement": "last"
+            }, {
+                "name": "Peer",
+                "points": [{ "x": 0.0, "y": 0.5 }, { "x": 1.0, "y": 1.0 }],
+                "emphasis": "muted",
+                "markerPlacement": "all"
+            }],
+            "xAxis": "hidden",
+            "yAxis": "hidden",
+            "gridlines": "horizontal",
+            "xSpine": "hidden",
+            "ySpine": "hidden",
+            "zeroBaseline": "vertical",
+            "tickMarks": "both",
+            "xAxisPosition": "top",
+            "tickUnits": "topOnly"
+        });
+        let parsed_xy: ChartSpec = serde_json::from_value(xy_full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_xy).unwrap(), xy_full);
+
+        // 4. VarianceBridgeStepSpec.color round-trips and omits when None.
+        let vb_full = json!({
+            "type": "varianceBridge",
+            "steps": [
+                { "label": "Start", "kind": "total", "value": 100.0 },
+                { "label": "FX", "kind": "delta", "value": -12.0, "color": "accent" }
+            ],
+            "showValues": true
+        });
+        let parsed_vb: ChartSpec = serde_json::from_value(vb_full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_vb).unwrap(), vb_full);
+
+        // 5. Reject xAxisPosition on vertical presets, Cartesian/XY keys on non-Cartesian presets,
+        //    and unknown fields on BarHighlightSpec.
+        for bad in [
+            json!({ "type": "timelineBars", "categories": ["Q1"], "values": [10.0], "xAxisPosition": "top" }),
+            json!({ "type": "stackedTimelineBars", "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "xAxisPosition": "top" }),
+            json!({ "type": "groupedBars", "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "xAxisPosition": "top" }),
+            json!({ "type": "varianceBridge", "steps": [{ "label": "S", "kind": "total", "value": 1.0 }], "xAxisPosition": "top" }),
+            json!({ "type": "multiScenarioLines", "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "xAxisPosition": "top" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "xAxisPosition": "top" }),
+            json!({ "type": "timelineBars", "categories": ["Q1"], "values": [10.0], "highlights": [{ "indices": [0], "color": "accent", "extra": true }] }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "gridlines": "hidden" }),
+            json!({ "type": "donut", "slices": [{ "label": "A", "value": 1.0 }], "valueAxis": "hidden" }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "tickUnits": "topOnly" }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "axisSpine": "hidden" }),
+            json!({ "type": "sankey", "stages": [{ "nodes": [{ "id": "a", "label": "A" }] }, { "nodes": [{ "id": "b", "label": "B" }] }], "links": [{ "source": "a", "target": "b", "value": 1.0 }], "gridlines": "hidden" }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected deserialization error for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<BarHighlightSpec>(json!({
+                "indices": [0, 2],
+                "color": "accent"
+            }))
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<BarHighlightSpec>(json!({
+                "indices": [0],
+                "color": "accent",
+                "extra": 1
+            }))
+            .is_err()
+        );
     }
 }

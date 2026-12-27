@@ -6,8 +6,9 @@ use crate::charts::marks::bar_label::{
     PrimaryLabelPlacementState, PrimaryLabelTable, RelocationEnv, try_relocate_bar_label_crown,
 };
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
-    PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT,
+    MARK_LABEL_WEIGHT, MarkRenderEnv, PlotCanvas, inline_label, mark_label_gap_pt,
+    place_scored_inline_label,
 };
 use crate::charts::marks::geom::{
     Aabb, AxisSpanOrientation, Segment2D, SeriesObstacles, break_axis_aligned_intervals,
@@ -286,6 +287,7 @@ pub(super) fn render_resolved_reference_lines(
                     mark_index: rl.mark_index,
                     text: label_text,
                     color: InlineLabelColor::Fixed(rl.color),
+                    weight: MARK_LABEL_WEIGHT,
                     tnum: false,
                     backdrop_field: "ref_label.backdrop",
                     series_obstacles: active_obstacles.as_ref().unwrap_or(env.series_obstacles),

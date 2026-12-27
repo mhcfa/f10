@@ -49,6 +49,53 @@ export type FootballFieldColorMode = "uniform" | "diverging";
 
 export type SegmentLabelMode = "none" | "fit";
 
+export type ChartVisibility = "visible" | "hidden";
+
+export type XyGridlinesMode = "both" | "horizontal" | "vertical" | "none";
+
+export type XyZeroBaselineMode = "both" | "horizontal" | "vertical" | "none";
+
+export type XyTickMarksMode = "both" | "x" | "y" | "none";
+
+export type XAxisPosition = "bottom" | "top";
+
+export type TickUnitMode = "all" | "topOnly";
+
+export type SeriesEmphasis = "primary" | "secondary" | "muted";
+
+export type MarkerPlacement = "all" | "last" | "endpoints";
+
+export interface BarHighlightSpec {
+  readonly indices: readonly number[];
+  readonly color: string;
+  readonly label?: string;
+}
+
+export interface CartesianChromeOptions {
+  readonly valueAxis?: ChartVisibility;
+  readonly gridlines?: ChartVisibility;
+  readonly axisSpine?: ChartVisibility;
+  readonly zeroBaseline?: ChartVisibility;
+  readonly tickMarks?: ChartVisibility;
+  readonly tickUnits?: TickUnitMode;
+}
+
+export interface HorizontalCartesianChromeOptions extends CartesianChromeOptions {
+  readonly xAxisPosition?: XAxisPosition;
+}
+
+export interface XyChromeOptions {
+  readonly xAxis?: ChartVisibility;
+  readonly yAxis?: ChartVisibility;
+  readonly gridlines?: XyGridlinesMode;
+  readonly xSpine?: ChartVisibility;
+  readonly ySpine?: ChartVisibility;
+  readonly zeroBaseline?: XyZeroBaselineMode;
+  readonly tickMarks?: XyTickMarksMode;
+  readonly xAxisPosition?: XAxisPosition;
+  readonly tickUnits?: TickUnitMode;
+}
+
 export interface GradientPointSpec {
   readonly x: number;
   readonly y: number;
@@ -420,6 +467,8 @@ export interface LineOverlayMarkSpec {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
   readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
   readonly showValues?: boolean;
 }
 
@@ -438,6 +487,7 @@ export interface VarianceBridgeStepSpec {
   readonly label: string;
   readonly kind: BridgeStepKind;
   readonly value: number;
+  readonly color?: string;
 }
 
 export interface BarSeriesSpec {
@@ -456,9 +506,11 @@ export interface LineSeriesSpec {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
   readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
 }
 
-export interface TimelineBarsSpec {
+export interface TimelineBarsSpec extends CartesianChromeOptions {
   readonly type: "timelineBars";
   readonly categories: readonly string[];
   readonly values: readonly number[];
@@ -467,6 +519,7 @@ export interface TimelineBarsSpec {
   readonly forecastColor?: string;
   readonly actualLabel?: string;
   readonly forecastLabel?: string;
+  readonly highlights?: readonly BarHighlightSpec[];
   readonly axisLabel?: string;
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
@@ -477,7 +530,7 @@ export interface TimelineBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface StackedTimelineBarsSpec {
+export interface StackedTimelineBarsSpec extends CartesianChromeOptions {
   readonly type: "stackedTimelineBars";
   readonly categories: readonly string[];
   readonly series: readonly BarSeriesSpec[];
@@ -493,7 +546,7 @@ export interface StackedTimelineBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface GroupedBarsSpec {
+export interface GroupedBarsSpec extends CartesianChromeOptions {
   readonly type: "groupedBars";
   readonly categories: readonly string[];
   readonly series: readonly BarSeriesSpec[];
@@ -507,7 +560,7 @@ export interface GroupedBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface MultiScenarioLinesSpec {
+export interface MultiScenarioLinesSpec extends CartesianChromeOptions {
   readonly type: "multiScenarioLines";
   readonly categories: readonly string[];
   readonly series: readonly LineSeriesSpec[];
@@ -524,7 +577,7 @@ export interface MultiScenarioLinesSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface StackedAreaSpec {
+export interface StackedAreaSpec extends CartesianChromeOptions {
   readonly type: "stackedArea";
   readonly categories: readonly string[];
   readonly series: readonly AreaSeriesSpec[];
@@ -541,7 +594,7 @@ export interface StackedAreaSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface VarianceBridgeSpec {
+export interface VarianceBridgeSpec extends CartesianChromeOptions {
   readonly type: "varianceBridge";
   readonly steps: readonly VarianceBridgeStepSpec[];
   readonly totalColor?: string;
@@ -560,7 +613,7 @@ export interface VarianceBridgeSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface HorizontalBarsSpec {
+export interface HorizontalBarsSpec extends HorizontalCartesianChromeOptions {
   readonly type: "horizontalBars";
   readonly categories: readonly string[];
   readonly values: readonly number[];
@@ -583,7 +636,7 @@ export interface HorizontalBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface GroupedHorizontalBarsSpec {
+export interface GroupedHorizontalBarsSpec extends HorizontalCartesianChromeOptions {
   readonly type: "groupedHorizontalBars";
   readonly categories: readonly string[];
   readonly series: readonly BarSeriesSpec[];
@@ -596,7 +649,7 @@ export interface GroupedHorizontalBarsSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface StackedHorizontalBarsSpec {
+export interface StackedHorizontalBarsSpec extends HorizontalCartesianChromeOptions {
   readonly type: "stackedHorizontalBars";
   readonly categories: readonly string[];
   readonly series: readonly BarSeriesSpec[];
@@ -620,7 +673,7 @@ export interface FootballFieldRangeSpec {
   readonly highColor?: string;
 }
 
-export interface FootballFieldSpec {
+export interface FootballFieldSpec extends HorizontalCartesianChromeOptions {
   readonly type: "footballField";
   readonly ranges: readonly FootballFieldRangeSpec[];
   readonly colorMode?: FootballFieldColorMode;
@@ -717,7 +770,7 @@ export interface ScatterSeriesSpec {
   readonly shape?: ChartMarkerShape;
 }
 
-export interface ScatterSpec {
+export interface ScatterSpec extends XyChromeOptions {
   readonly type: "scatter";
   readonly series: readonly ScatterSeriesSpec[];
   readonly xAxisLabel?: string;
@@ -746,7 +799,7 @@ export interface BubbleSeriesSpec {
   readonly color?: string;
 }
 
-export interface BubbleSpec {
+export interface BubbleSpec extends XyChromeOptions {
   readonly type: "bubble";
   readonly series: readonly BubbleSeriesSpec[];
   readonly xAxisLabel?: string;
@@ -778,9 +831,11 @@ export interface XyLineSeriesSpec {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
   readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
 }
 
-export interface XyLinesSpec {
+export interface XyLinesSpec extends XyChromeOptions {
   readonly type: "xyLines";
   readonly series: readonly XyLineSeriesSpec[];
   readonly xAxisLabel?: string;

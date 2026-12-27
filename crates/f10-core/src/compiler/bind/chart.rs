@@ -5,8 +5,8 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 
 use crate::charts::{
-    BandMark, BandSpan, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
-    CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec, ChartTheme,
+    BandMark, BandSpan, BarHighlightInput, BarSeriesInput, BubbleInput, BubblePointInput,
+    BubbleSeriesInput, CalloutMark, CategoryLineMark, ChartMark, ChartRenderSpec, ChartTheme,
     DivergingFootballFieldRangeInput, DonutInput, FootballFieldInput, FootballFieldMode,
     FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GroupedTreemapInput,
     GrowthArrowMark, HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
@@ -197,6 +197,21 @@ pub(super) fn bind_chart(
                 &theme.colors,
                 spec_path.field("forecastColor"),
             )?;
+            let highlights_path = spec_path.field("highlights");
+            let mut highlights = Vec::with_capacity(tb.highlights.len());
+            for (g_idx, group) in tb.highlights.into_iter().enumerate() {
+                let color = resolve_color(
+                    &group.color,
+                    theme_id,
+                    &theme.colors,
+                    highlights_path.index(g_idx).field("color"),
+                )?;
+                highlights.push(BarHighlightInput {
+                    indices: group.indices,
+                    color,
+                    label: group.label,
+                });
+            }
             let marks =
                 bind_chart_marks(tb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::TimelineBars(TimelineBarsInput {
@@ -207,6 +222,7 @@ pub(super) fn bind_chart(
                 forecast_color,
                 actual_label: tb.actual_label,
                 forecast_label: tb.forecast_label,
+                highlights,
                 axis_label: tb.axis_label,
                 value_fmt: tb.value_fmt,
                 y_lim: tb.y_lim,
@@ -214,6 +230,7 @@ pub(super) fn bind_chart(
                 category_tick_step: tb.category_tick_step,
                 legend_loc: tb.legend_loc,
                 legend_ncol: tb.legend_ncol,
+                chrome: tb.chrome,
                 marks,
             })
         }
@@ -238,6 +255,7 @@ pub(super) fn bind_chart(
                 category_tick_step: stb.category_tick_step,
                 legend_loc: stb.legend_loc,
                 legend_ncol: stb.legend_ncol,
+                chrome: stb.chrome,
                 marks,
             })
         }
@@ -260,6 +278,7 @@ pub(super) fn bind_chart(
                 category_tick_step: gb.category_tick_step,
                 legend_loc: gb.legend_loc,
                 legend_ncol: gb.legend_ncol,
+                chrome: gb.chrome,
                 marks,
             })
         }
@@ -280,6 +299,8 @@ pub(super) fn bind_chart(
                     color,
                     line_style: s.line_style,
                     marker: s.marker,
+                    emphasis: s.emphasis,
+                    marker_placement: s.marker_placement,
                 });
             }
             let marks =
@@ -297,6 +318,7 @@ pub(super) fn bind_chart(
                 category_tick_step: msl.category_tick_step,
                 legend_loc: msl.legend_loc,
                 legend_ncol: msl.legend_ncol,
+                chrome: msl.chrome,
                 marks,
             })
         }
@@ -322,6 +344,7 @@ pub(super) fn bind_chart(
                 category_tick_step: sa.category_tick_step,
                 legend_loc: sa.legend_loc,
                 legend_ncol: sa.legend_ncol,
+                chrome: sa.chrome,
                 marks,
             })
         }
@@ -344,15 +367,22 @@ pub(super) fn bind_chart(
                 &theme.colors,
                 spec_path.field("negativeColor"),
             )?;
-            let steps = vb
-                .steps
-                .into_iter()
-                .map(|step| VarianceBridgeStepInput {
+            let steps_path = spec_path.field("steps");
+            let mut steps = Vec::with_capacity(vb.steps.len());
+            for (idx, step) in vb.steps.into_iter().enumerate() {
+                let color = resolve_optional_color(
+                    step.color.as_ref(),
+                    theme_id,
+                    &theme.colors,
+                    steps_path.index(idx).field("color"),
+                )?;
+                steps.push(VarianceBridgeStepInput {
                     label: step.label,
                     kind: step.kind,
                     value: step.value,
-                })
-                .collect();
+                    color,
+                });
+            }
             let marks =
                 bind_chart_marks(vb.marks, theme_id, &theme.colors, spec_path.field("marks"))?;
             ChartRenderSpec::VarianceBridge(VarianceBridgeInput {
@@ -370,6 +400,7 @@ pub(super) fn bind_chart(
                 category_tick_step: vb.category_tick_step,
                 legend_loc: vb.legend_loc,
                 legend_ncol: vb.legend_ncol,
+                chrome: vb.chrome,
                 marks,
             })
         }
@@ -419,6 +450,7 @@ pub(super) fn bind_chart(
                 show_values: hb.show_values,
                 legend_loc: hb.legend_loc,
                 legend_ncol: hb.legend_ncol,
+                chrome: hb.chrome,
                 marks,
             })
         }
@@ -440,6 +472,7 @@ pub(super) fn bind_chart(
                 show_values: ghb.show_values,
                 legend_loc: ghb.legend_loc,
                 legend_ncol: ghb.legend_ncol,
+                chrome: ghb.chrome,
                 marks,
             })
         }
@@ -462,6 +495,7 @@ pub(super) fn bind_chart(
                 segment_labels: shb.segment_labels,
                 legend_loc: shb.legend_loc,
                 legend_ncol: shb.legend_ncol,
+                chrome: shb.chrome,
                 marks,
             })
         }
@@ -572,6 +606,7 @@ pub(super) fn bind_chart(
                 show_values: ff.show_values,
                 legend_loc: ff.legend_loc,
                 legend_ncol: ff.legend_ncol,
+                chrome: ff.chrome,
                 marks,
             })
         }
@@ -615,6 +650,7 @@ pub(super) fn bind_chart(
                 y_domain_mode: sc.y_domain_mode,
                 legend_loc: sc.legend_loc,
                 legend_ncol: sc.legend_ncol,
+                chrome: sc.chrome,
                 marks,
             })
         }
@@ -663,6 +699,7 @@ pub(super) fn bind_chart(
                 fill_opacity: bb.fill_opacity,
                 legend_loc: bb.legend_loc,
                 legend_ncol: bb.legend_ncol,
+                chrome: bb.chrome,
                 marks,
             })
         }
@@ -687,6 +724,8 @@ pub(super) fn bind_chart(
                     color,
                     line_style: s.line_style,
                     marker: s.marker,
+                    emphasis: s.emphasis,
+                    marker_placement: s.marker_placement,
                 });
             }
             let marks =
@@ -704,6 +743,7 @@ pub(super) fn bind_chart(
                 end_labels: xl.end_labels,
                 legend_loc: xl.legend_loc,
                 legend_ncol: xl.legend_ncol,
+                chrome: xl.chrome,
                 marks,
             })
         }
@@ -1062,6 +1102,8 @@ fn bind_chart_marks(
                     color,
                     line_style: lo.line_style,
                     marker: lo.marker,
+                    emphasis: lo.emphasis,
+                    marker_placement: lo.marker_placement,
                     show_values: lo.show_values,
                 }));
             }

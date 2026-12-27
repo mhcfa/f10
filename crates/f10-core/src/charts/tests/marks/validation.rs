@@ -313,6 +313,8 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             legend_loc: None,
             legend_ncol: None,
             marks: vec![bad_mark.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let err = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap_err();
         assert!(
@@ -327,6 +329,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             label: "S0".to_owned(),
             kind: BridgeStepKind::Total,
             value: 10.0,
+            color: None,
         }],
         total_color: None,
         positive_color: None,
@@ -349,6 +352,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             label_placement: None,
             color: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_variance_bridge(&vb, vp, &theme, &shaper),
@@ -387,6 +391,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             opacity: None,
             edge_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_football_field(&ff, vp, &theme, &shaper),
@@ -510,6 +515,8 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             legend_loc: None,
             legend_ncol: None,
             marks: vec![ChartMark::GrowthArrow(bad)],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         assert!(matches!(
             render_timeline_bars(&tb, vp, &theme, &shaper),
@@ -629,6 +636,8 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             legend_loc: None,
             legend_ncol: None,
             marks: vec![ChartMark::CategoryLine(bad.clone())],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         assert!(
             matches!(
@@ -645,6 +654,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             label: "S0".to_owned(),
             kind: BridgeStepKind::Total,
             value: 10.0,
+            color: None,
         }],
         total_color: None,
         positive_color: None,
@@ -667,6 +677,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_variance_bridge(&vb, vp, &theme, &shaper),
@@ -702,6 +713,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_football_field(&ff, vp, &theme, &shaper),

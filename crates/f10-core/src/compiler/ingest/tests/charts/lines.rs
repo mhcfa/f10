@@ -481,3 +481,50 @@ fn multi_scenario_lines_gap_mode_pass1_validation_and_line_overlay_isolation() {
         ErrorCode::InvalidJson
     );
 }
+
+#[test]
+fn editorial_tier_1a_pass1_multi_scenario_lines_emphasis_and_marker_placement() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{MarkerPlacement, SeriesEmphasis};
+
+    let base = chart_doc_base();
+
+    let mut ok_doc = base.clone();
+    ok_doc["pages"][0]["root"]["spec"] = json!({
+        "type": "multiScenarioLines",
+        "categories": ["Q1", "Q2", "Q3"],
+        "series": [
+            { "name": "Lead", "values": [10.0, 20.0, 30.0], "emphasis": "primary", "markerPlacement": "last" },
+            { "name": "Peer", "values": [8.0, 15.0, 22.0], "emphasis": "muted", "marker": "none" },
+            { "name": "Base", "values": [9.0, 18.0, 25.0], "marker": "circle", "markerPlacement": "endpoints" }
+        ]
+    });
+    let validated = ingest_value(&ok_doc).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart");
+    };
+    let ValidatedChartSpec::MultiScenarioLines(ref msl) = chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(msl.series[0].emphasis, SeriesEmphasis::Primary);
+    assert_eq!(msl.series[0].marker_placement, Some(MarkerPlacement::Last));
+    assert_eq!(msl.series[1].emphasis, SeriesEmphasis::Muted);
+    assert_eq!(msl.series[1].marker_placement, None);
+    assert_eq!(msl.series[2].emphasis, SeriesEmphasis::Secondary);
+    assert_eq!(
+        msl.series[2].marker_placement,
+        Some(MarkerPlacement::Endpoints)
+    );
+
+    // Reject marker: "none" + explicit markerPlacement across all 3 placement values.
+    for placement in ["all", "last", "endpoints"] {
+        let mut bad = ok_doc.clone();
+        bad["pages"][0]["root"]["spec"]["series"][1]["markerPlacement"] = json!(placement);
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.series[1].markerPlacement")
+        );
+    }
+}

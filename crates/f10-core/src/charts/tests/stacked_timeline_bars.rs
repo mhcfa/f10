@@ -52,6 +52,7 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
 
@@ -241,6 +242,7 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp = ChartViewport::new(pt(480.0), pt(260.0)).unwrap();
     let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -381,6 +383,7 @@ fn stacked_timeline_bars_scenario_3_forecast_zone_preserves_series_colors_and_le
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
     let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -468,6 +471,7 @@ fn stacked_timeline_bars_scenario_4_auto_domain_headroom_and_show_totals_false()
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_with = render_stacked_timeline_bars(&make(true), vp, &theme, &shaper).unwrap();
@@ -536,6 +540,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_exact = render_stacked_timeline_bars(&exact, vp, &theme, &shaper).unwrap();
     assert_eq!(out_exact.scene.clip_state, ChartClipState::Unclipped);
@@ -582,6 +587,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_narrow = render_stacked_timeline_bars(&narrow, vp, &theme, &shaper).unwrap();
     assert_eq!(out_narrow.scene.clip_state, ChartClipState::Clipped);
@@ -659,6 +665,7 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_extreme = render_stacked_timeline_bars(&extreme, vp, &theme, &shaper).unwrap();
     assert_eq!(out_extreme.scene.clip_state, ChartClipState::Clipped);
@@ -805,6 +812,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
                 color: Some(callout_color),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_marks = render_stacked_timeline_bars(&with_marks, vp, &theme, &shaper).unwrap();
     assert!(
@@ -918,6 +926,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ref_obs =
         render_stacked_timeline_bars(&ref_obstacle_spec, vp, &theme, &shaper).unwrap();
@@ -968,6 +977,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let narrow_vp = ChartViewport::new(pt(200.0), pt(160.0)).unwrap();
     let out_crowded =
@@ -1013,6 +1023,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
                 })
             })
             .collect(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_crowded_marks =
         render_stacked_timeline_bars(&crowded_marks, narrow_vp, &theme, &shaper).unwrap();
@@ -1067,6 +1078,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_stacked_timeline_bars(&headroom_overflow, vp, &theme, &shaper),
@@ -1100,6 +1112,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_stacked_timeline_bars(&span_overflow, vp, &theme, &shaper),
@@ -1149,6 +1162,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_abs = render_stacked_timeline_bars(&absorbed, vp, &theme, &shaper).unwrap();
     let abs_children = clipped_children_for_plot(&out_abs.scene.primitives, out_abs.scene.plot_box);
@@ -1193,6 +1207,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_qo = render_stacked_timeline_bars(&quant_outer, vp, &theme, &shaper).unwrap();
     let qo_children = clipped_children_for_plot(&out_qo.scene.primitives, out_qo.scene.plot_box);
@@ -1237,6 +1252,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_qz = render_stacked_timeline_bars(&quant_zero, vp, &theme, &shaper).unwrap();
     let qz_children = clipped_children_for_plot(&out_qz.scene.primitives, out_qz.scene.plot_box);
@@ -1286,6 +1302,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_qm = render_stacked_timeline_bars(&quant_mid, vp, &theme, &shaper).unwrap();
     let qm_children = clipped_children_for_plot(&out_qm.scene.primitives, out_qm.scene.plot_box);
@@ -1330,6 +1347,7 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_qc = render_stacked_timeline_bars(&quant_clip, vp, &theme, &shaper).unwrap();
     assert_eq!(out_qc.scene.clip_state, ChartClipState::Clipped);
@@ -1380,6 +1398,7 @@ fn polish_scenario_2_stacked_timeline_bars_zero_boundary_and_normal_parity() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_neg = render_stacked_timeline_bars(
         &all_neg,
@@ -1466,6 +1485,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_plain = render_stacked_timeline_bars(&base_fit, vp_wide, &theme, &shaper).unwrap();
     assert!(
@@ -1587,6 +1607,8 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
                 line_style: None,
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             // Overlay 1 (polyline-only, marker: None): crosses Q2 Core center (25.0) -> emits Q2 "50"
             // WITH `calloutFill` backdrop + contrast re-gating!
@@ -1598,8 +1620,11 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
                 line_style: None,
                 marker: SeriesMarker::None,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ov = render_stacked_timeline_bars(&with_overlay, vp_wide, &theme, &shaper).unwrap();
     assert!(
@@ -1723,7 +1748,10 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
             line_style: None,
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     // Tune viewport width so bar_width yields `1.5pt <= margin_x < 2.5pt` for "50%".
     let text_50_w = {
@@ -1813,6 +1841,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp_tight = ChartViewport::new(pt(360.0), pt(195.0)).unwrap();
     let out_tight_plain =
@@ -1911,7 +1940,10 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
             line_style: None,
             marker: SeriesMarker::Circle,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_mht =
         render_stacked_timeline_bars(&marker_hit_total_spec, vp_wide, &theme, &shaper).unwrap();
@@ -2042,6 +2074,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
             text: "Peak".to_owned(),
             color: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_no_overlay = render_stacked_timeline_bars(&base_callout, vp, &theme, &shaper).unwrap();
@@ -2095,6 +2128,8 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
             line_style: None,
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }),
     );
     let out_with_overlay =
@@ -2142,6 +2177,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_pm_probe = render_stacked_timeline_bars(&pm_base, vp_wide, &theme, &shaper).unwrap();
     let band_pm = BandScale::new(
@@ -2218,6 +2254,8 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
             line_style: None,
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }));
     let out_pm_ov =
         render_stacked_timeline_bars(&pm_with_overlay, vp_wide, &theme, &shaper).unwrap();
@@ -2265,6 +2303,7 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     // 1. SegmentLabelMode::None -> segment_labels is None.
@@ -2542,6 +2581,7 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_timeline_bars(
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_auto = render_stacked_timeline_bars(&base_spec, vp, &theme, &shaper).unwrap();

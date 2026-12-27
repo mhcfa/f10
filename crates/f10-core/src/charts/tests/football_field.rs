@@ -53,6 +53,7 @@ fn base_football_field(ranges: Vec<FootballFieldRangeInput>) -> FootballFieldInp
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 
@@ -224,6 +225,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
             bottom_pad: Pt::ZERO,
             right_pad: Pt::non_negative("rp", (3.5 + max_right_w) as f32).unwrap(),
             left_pad: Pt::non_negative("lp", (3.5 + max_left_w) as f32).unwrap(),
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -311,6 +313,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -889,6 +892,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::non_negative("rp", (3.5 + right_w) as f32).unwrap(),
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -2002,6 +2006,7 @@ fn base_diverging_football_field(
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 

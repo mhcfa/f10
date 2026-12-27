@@ -7,8 +7,8 @@ use crate::charts::marks::bar_label::{
     PrimaryLabelTable, RelocationEnv, try_relocate_bar_label_off_markers,
 };
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MarkRenderEnv, PlotCanvas, inline_label,
-    mark_label_gap_pt, place_scored_inline_label, resolve_mark_anchor,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_WEIGHT, MarkRenderEnv,
+    PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label, resolve_mark_anchor,
     resolve_raw_label_candidates,
 };
 use crate::charts::marks::geom::{Aabb, Segment2D, SeriesObstacles};
@@ -213,6 +213,7 @@ pub(super) fn render_resolved_point_markers(
                 mark_index: pending.mark_index,
                 text: pending.text,
                 color: InlineLabelColor::Fixed(pending.color),
+                weight: MARK_LABEL_WEIGHT,
                 tnum: false,
                 backdrop_field: "point_marker_label.backdrop",
                 series_obstacles: obstacles,
@@ -386,6 +387,7 @@ mod tests {
                 bottom_pad: Pt::ZERO,
                 right_pad: Pt::ZERO,
                 left_pad: Pt::ZERO,
+                chrome: crate::charts::CartesianChrome::default(),
             };
             let hi_pm = PointMarkerMark {
                 category_index: 1,

@@ -56,6 +56,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp = ChartViewport::new(pt(520.0), pt(280.0)).unwrap();
 
@@ -219,6 +220,7 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_k1 = render_grouped_bars(&k1_spec, vp, &theme, &shaper).unwrap();
     assert!(out_k1.diagnostics.is_empty(), "{:?}", out_k1.diagnostics);
@@ -290,6 +292,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_mixed = render_grouped_bars(&mixed, vp, &theme, &shaper).unwrap();
     assert!(
@@ -365,6 +368,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_zero = render_grouped_bars(&all_zero, vp, &theme, &shaper).unwrap();
     assert!(
@@ -406,6 +410,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ts = render_grouped_bars(&tiny_vs_short, vp, &theme, &shaper).unwrap();
     let ts_children = clipped_children_for_plot(&out_ts.scene.primitives, out_ts.scene.plot_box);
@@ -444,6 +449,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let narrow_vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
     let out_dense = render_grouped_bars(&dense, narrow_vp, &theme, &shaper).unwrap();
@@ -497,6 +503,7 @@ fn grouped_bars_scenario_6_auto_domain_headroom_and_show_values_toggle() {
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     // Regular viewport: 12% headroom pushes [-100, 100] -> [-124, 124], expanding ticks beyond ±100.
@@ -665,6 +672,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ps = render_grouped_bars(&pos_shift, vp, &theme, &shaper).unwrap();
     assert_eq!(out_ps.scene.clip_state, ChartClipState::Clipped);
@@ -751,6 +759,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -784,6 +793,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut neg_shift_hidden = neg_shift.clone();
     neg_shift_hidden.show_values = false;
@@ -813,6 +823,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_oob_tiny = render_grouped_bars(&oob_tiny, vp, &theme, &shaper).unwrap();
     assert_eq!(out_oob_tiny.scene.clip_state, ChartClipState::Clipped);
@@ -874,6 +885,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut mg_auto = mg_spec.clone();
     mg_auto.y_lim = None;
@@ -922,6 +934,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let invalid_cases: Vec<(&str, GroupedBarsInput)> = vec![
         (
@@ -1070,6 +1083,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
                 color: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_md = render_grouped_bars(&mark_domain, vp, &theme, &shaper).unwrap();
     let max_tick = out_md
@@ -1127,6 +1141,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let count_ref_segments = |out: &crate::charts::ChartOutput| -> usize {
         clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box)
@@ -1185,6 +1200,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
                 color: Some(rgb(217, 119, 6)),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_obs = render_grouped_bars(&obstacle_spec, vp, &theme, &shaper).unwrap();
     assert!(out_obs.diagnostics.is_empty(), "{:?}", out_obs.diagnostics);
@@ -1236,6 +1252,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let narrow_vp = ChartViewport::new(pt(240.0), pt(180.0)).unwrap();
     let out_crowd_on = render_grouped_bars(&crowded_cluster, narrow_vp, &theme, &shaper).unwrap();
@@ -1328,6 +1345,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_inter = render_grouped_bars(&inter_cluster, narrow_vp, &theme, &shaper).unwrap();
     let inter_diag = out_inter
@@ -1370,6 +1388,7 @@ fn polish_scenario_2_grouped_bars_zero_boundary_and_normal_parity() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_neg = render_grouped_bars(
         &all_neg,
@@ -1448,6 +1467,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_grouped_bars(&overlapping, vp, &theme, &shaper).unwrap();
     let diag = out
@@ -1577,6 +1597,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_zero_tall = render_grouped_bars(&zero_vs_tall, vp, &theme, &shaper).unwrap();
     let zt_diag = out_zero_tall

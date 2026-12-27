@@ -120,6 +120,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let wrapped = ChartRenderSpec::StackedArea(split_input.clone());
@@ -364,6 +365,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_cont = render_stacked_area(&continuous_input, vp_regular, &theme, &shaper).unwrap();
     let cont_clipped =
@@ -398,6 +400,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_all_zero = render_stacked_area(&all_zero_input, vp_regular, &theme, &shaper).unwrap();
     assert!(out_all_zero.diagnostics.is_empty());
@@ -448,6 +451,7 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_norm = render_stacked_area(&normalized_input, vp_regular, &theme, &shaper).unwrap();
     assert!(out_norm.diagnostics.is_empty());
@@ -527,6 +531,8 @@ fn c11_scenario_4_monotonic_band_geometry_z_order_fill_opacity_and_active_interv
         line_style: None,
         marker: SeriesMarker::Auto,
         show_values: false,
+        emphasis: crate::spec::SeriesEmphasis::Secondary,
+        marker_placement: None,
     }));
     assert!(matches!(
         render_stacked_area(&bad_sec, vp_regular, &theme, &shaper),
@@ -574,6 +580,7 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_re = render_stacked_area(&reentry_input, vp, &theme, &shaper).unwrap();
     assert!(
@@ -677,6 +684,7 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_trunc = render_stacked_area(&trunc_input, vp, &theme, &shaper).unwrap();
     assert!(out_trunc.diagnostics.is_empty());
@@ -733,6 +741,7 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ext = render_stacked_area(&extreme_input, vp, &theme, &shaper).unwrap();
     assert!(
@@ -783,6 +792,7 @@ fn c11_scenario_5_overflow_safe_ylim_slab_clipping_and_clip_state() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_exact = render_stacked_area(&exact_input, vp, &theme, &shaper).unwrap();
     assert_eq!(out_exact.scene.clip_state, ChartClipState::Unclipped);
@@ -831,6 +841,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let recorder = RecordingMeasurer::new(&shaper);
     let out_tie = render_stacked_area(&tie_input, vp, &theme, &recorder).unwrap();
@@ -951,6 +962,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let rec_name = RecordingMeasurer::new(&shaper);
     let out_clamped = render_stacked_area(&clamped_tie, vp, &theme, &rec_name).unwrap();
@@ -980,6 +992,8 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
             line_style: Some(StrokeStyle::Dashed),
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }));
     let out_mark_leg = render_stacked_area(&marks_only_legend, vp, &theme, &shaper).unwrap();
     assert!(out_mark_leg.diagnostics.is_empty());
@@ -1054,6 +1068,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp_short = ChartViewport::new(pt(360.0), pt(92.0)).unwrap();
     let out_short = render_stacked_area(&crowded_input, vp_short, &theme, &shaper).unwrap();
@@ -1094,6 +1109,7 @@ fn c11_scenario_6_right_edge_pav_end_labels_legend_defaults_collisions_and_too_s
             label: "增幅".to_owned(),
             color: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp_tiny = ChartViewport::new(pt(95.0), pt(65.0)).unwrap();
     let out_readable = render_stacked_area(&cjk_input, vp, &theme, &shaper).unwrap();
@@ -1222,8 +1238,11 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::None,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_marks = render_stacked_area(&full_marks_input, vp, &theme, &shaper).unwrap();
@@ -1332,7 +1351,10 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
             line_style: Some(StrokeStyle::Solid),
             marker: SeriesMarker::Circle,
             show_values: true,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_sec = render_stacked_area(&secondary_input, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1399,6 +1421,7 @@ fn c11_scenario_7_all_seven_overlay_marks_and_filled_area_obstacle_avoidance() {
                 color: Some(rgb(239, 68, 68)),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_filled = render_stacked_area(&make_obstacle_input(0.78), vp, &theme, &shaper).unwrap();
@@ -1510,6 +1533,7 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             text: "EMEA steady".to_owned(),
             color: Some(rgb(15, 23, 42)),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_share = render_stacked_area(&share_100, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1545,6 +1569,7 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             text: "Core steady".to_owned(),
             color: Some(rgb(15, 23, 42)),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_solid = render_stacked_area(&solid_interior, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1602,8 +1627,11 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: true,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ov = render_stacked_area(&overlay_near_callout, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1642,6 +1670,7 @@ fn c11_regression_callout_inside_100pct_and_interior_bands_avoids_strokes_withou
             text: "Crowded callout".to_owned(),
             color: Some(rgb(15, 23, 42)),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp_compact = ChartViewport::new(pt(360.0), pt(160.0)).unwrap();
     let out_dense = render_stacked_area(&dense_stripes, vp_compact, &theme, &shaper).unwrap();
@@ -1726,6 +1755,7 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
             color: Some(rgb(100, 116, 139)),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_z = render_stacked_area(&zero_plus_transparent, vp, &theme, &shaper).unwrap();
     assert!(out_z.diagnostics.is_empty());
@@ -1781,6 +1811,7 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
                 line_style: Some(StrokeStyle::Dashed),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_float = render_stacked_area(&floating_band, vp, &theme, &shaper).unwrap();
     assert!(out_float.diagnostics.is_empty());
@@ -1841,6 +1872,7 @@ fn c11_regression_transparent_series_omit_phantom_area_obstacles() {
                 color: Some(rgb(37, 99, 235)),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_sloped = render_stacked_area(&sloped_floating, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1904,6 +1936,7 @@ fn telemetry_stacked_area_end_labels_and_min_band_handles_ramp_in_all_zero_clipp
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_thin = render_stacked_area(&thin, vp, &theme, &shaper).unwrap();
     let end_stats: ChartEndLabelStats = out_thin
@@ -2029,6 +2062,7 @@ fn scenario_1_float_roundtrip_and_compensated_stacking_preserve_exact_unit_domai
             legend_loc: None,
             legend_ncol: None,
             marks: Vec::new(),
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let out_auto = render_stacked_area(&auto_input, vp, &theme, &shaper).unwrap();
         assert!(
@@ -2104,6 +2138,7 @@ fn scenario_1_float_roundtrip_and_compensated_stacking_preserve_exact_unit_domai
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ov_auto = render_stacked_area(&overflow_input, vp, &theme, &shaper).unwrap();
     let Some(ChartResolvedDomains::Vertical { y, .. }) = out_ov_auto.scene.domains else {
@@ -2174,6 +2209,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
             color: Some(rgb(100, 116, 139)),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out = render_stacked_area(&percent_spec, vp, &theme, &shaper).unwrap();
@@ -2332,6 +2368,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_huge = render_stacked_area(&huge_spec, vp, &theme, &shaper).unwrap();
     assert!(out_huge.diagnostics.is_empty());
@@ -2386,7 +2423,10 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
             line_style: Some(StrokeStyle::Solid),
             marker: SeriesMarker::Circle,
             show_values: true,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ov = render_stacked_area(&overlay_spec, vp, &theme, &shaper).unwrap();
     assert!(
@@ -2432,6 +2472,7 @@ fn scenario_2_stacked_area_percent_mode_defaults_overrides_clipping_large_values
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_zero = render_stacked_area(&zero_entry_spec, vp, &theme, &shaper).unwrap();
     assert!(out_zero.diagnostics.is_empty());
@@ -2480,6 +2521,7 @@ fn scenario_3_stacked_area_percent_mode_rejects_zero_columns_and_share_underflow
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let err_zero = render_stacked_area(&zero_col, vp, &theme, &shaper).unwrap_err();
     assert!(
@@ -2569,6 +2611,7 @@ fn scenario_4_and_5_dense_18_month_stacked_area_tick_collision_and_category_tick
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     // Scenario 4: Omitted `categoryTickStep` collides adjacent month ticks and reports capped culprits.

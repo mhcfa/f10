@@ -4,6 +4,230 @@ use serde::{Deserialize, Serialize};
 
 use crate::spec::node::StrokeStyle;
 
+/// Binary visibility toggle for Cartesian and XY chart chrome elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartVisibility {
+    Visible,
+    Hidden,
+}
+
+impl ChartVisibility {
+    /// Default value for chrome elements visible by default (`valueAxis`, `gridlines`, spines, `zeroBaseline`).
+    pub const fn default_visible() -> Self {
+        Self::Visible
+    }
+
+    /// Default value for opt-in chrome elements (`tickMarks`).
+    pub const fn default_hidden() -> Self {
+        Self::Hidden
+    }
+
+    /// Returns `true` when this visibility is `Visible`.
+    pub const fn is_visible(&self) -> bool {
+        match self {
+            Self::Visible => true,
+            Self::Hidden => false,
+        }
+    }
+
+    /// Returns `true` when this visibility is `Hidden`.
+    pub const fn is_hidden(&self) -> bool {
+        match self {
+            Self::Visible => false,
+            Self::Hidden => true,
+        }
+    }
+}
+
+/// Interior gridline orientation mode for dual-linear XY charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XyGridlinesMode {
+    #[default]
+    Both,
+    Horizontal,
+    Vertical,
+    None,
+}
+
+impl XyGridlinesMode {
+    /// Returns `true` when this mode is the default `Both`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Horizontal | Self::Vertical | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when horizontal (Y-tick) gridlines are enabled.
+    pub(crate) const fn show_horizontal(self) -> bool {
+        match self {
+            Self::Both | Self::Horizontal => true,
+            Self::Vertical | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when vertical (X-tick) gridlines are enabled.
+    pub(crate) const fn show_vertical(self) -> bool {
+        match self {
+            Self::Both | Self::Vertical => true,
+            Self::Horizontal | Self::None => false,
+        }
+    }
+}
+
+/// Interior zero-baseline orientation mode for dual-linear XY charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XyZeroBaselineMode {
+    #[default]
+    Both,
+    Horizontal,
+    Vertical,
+    None,
+}
+
+impl XyZeroBaselineMode {
+    /// Returns `true` when this mode is the default `Both`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Horizontal | Self::Vertical | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when the horizontal (`y = 0`) zero baseline is enabled.
+    pub(crate) const fn show_horizontal(self) -> bool {
+        match self {
+            Self::Both | Self::Horizontal => true,
+            Self::Vertical | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when the vertical (`x = 0`) zero baseline is enabled.
+    pub(crate) const fn show_vertical(self) -> bool {
+        match self {
+            Self::Both | Self::Vertical => true,
+            Self::Horizontal | Self::None => false,
+        }
+    }
+}
+
+/// Short outward tick-mark orientation mode for dual-linear XY charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XyTickMarksMode {
+    Both,
+    X,
+    Y,
+    #[default]
+    None,
+}
+
+impl XyTickMarksMode {
+    /// Returns `true` when this mode is the default `None`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Both | Self::X | Self::Y => false,
+        }
+    }
+
+    /// Returns `true` when X-axis tick marks are enabled.
+    pub(crate) const fn show_x(self) -> bool {
+        match self {
+            Self::Both | Self::X => true,
+            Self::Y | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when Y-axis tick marks are enabled.
+    pub(crate) const fn show_y(self) -> bool {
+        match self {
+            Self::Both | Self::Y => true,
+            Self::X | Self::None => false,
+        }
+    }
+}
+
+/// Placement edge for horizontal Cartesian and dual-linear XY X-axes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XAxisPosition {
+    #[default]
+    Bottom,
+    Top,
+}
+
+impl XAxisPosition {
+    /// Returns `true` when this position is the default `Bottom`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Bottom => true,
+            Self::Top => false,
+        }
+    }
+}
+
+/// Unit affix repetition policy on numeric value-axis ticks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TickUnitMode {
+    #[default]
+    All,
+    TopOnly,
+}
+
+impl TickUnitMode {
+    /// Returns `true` when this mode is the default `All`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::TopOnly => false,
+        }
+    }
+}
+
+/// Visual hierarchy tier for line series (`multiScenarioLines`, `xyLines`, and `lineOverlay`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SeriesEmphasis {
+    Primary,
+    #[default]
+    Secondary,
+    Muted,
+}
+
+impl SeriesEmphasis {
+    /// Returns `true` when this emphasis tier is the default `Secondary`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Secondary => true,
+            Self::Primary | Self::Muted => false,
+        }
+    }
+}
+
+/// Which points along a line series receive point markers when `marker != "none"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkerPlacement {
+    All,
+    Last,
+    Endpoints,
+}
+
+/// Per-bar highlight group for `timelineBars` charts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BarHighlightSpec {
+    pub indices: Vec<u32>,
+    pub color: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 /// Placement of the chart legend relative to the plot area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -466,6 +690,10 @@ pub struct LineOverlayMarkSpec {
     pub line_style: Option<StrokeStyle>,
     #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
     pub marker: SeriesMarker,
+    #[serde(default, skip_serializing_if = "SeriesEmphasis::is_default")]
+    pub emphasis: SeriesEmphasis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_placement: Option<MarkerPlacement>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub show_values: bool,
 }
@@ -498,6 +726,8 @@ pub struct VarianceBridgeStepSpec {
     pub label: String,
     pub kind: BridgeStepKind,
     pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// Single named dense bar or area series inside `StackedTimelineBarsSpec`,
@@ -524,6 +754,10 @@ pub struct LineSeriesSpec {
     pub line_style: Option<StrokeStyle>,
     #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
     pub marker: SeriesMarker,
+    #[serde(default, skip_serializing_if = "SeriesEmphasis::is_default")]
+    pub emphasis: SeriesEmphasis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_placement: Option<MarkerPlacement>,
 }
 
 /// Canonical `timelineBars` chart preset specification.
@@ -542,6 +776,8 @@ pub struct TimelineBarsSpec {
     pub actual_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<BarHighlightSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub axis_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -556,6 +792,33 @@ pub struct TimelineBarsSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -584,6 +847,33 @@ pub struct StackedTimelineBarsSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -608,6 +898,33 @@ pub struct GroupedBarsSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -638,6 +955,33 @@ pub struct MultiScenarioLinesSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -668,6 +1012,33 @@ pub struct StackedAreaSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -703,6 +1074,33 @@ pub struct VarianceBridgeSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -745,6 +1143,35 @@ pub struct HorizontalBarsSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -767,6 +1194,35 @@ pub struct GroupedHorizontalBarsSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -791,6 +1247,35 @@ pub struct StackedHorizontalBarsSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -849,6 +1334,35 @@ pub struct FootballFieldSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -995,6 +1509,36 @@ pub struct ScatterSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_axis: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyGridlinesMode::is_default")]
+    pub gridlines: XyGridlinesMode,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_spine: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyZeroBaselineMode::is_default")]
+    pub zero_baseline: XyZeroBaselineMode,
+    #[serde(default, skip_serializing_if = "XyTickMarksMode::is_default")]
+    pub tick_marks: XyTickMarksMode,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<XyChartMarkSpec>,
 }
@@ -1055,6 +1599,36 @@ pub struct BubbleSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_axis: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyGridlinesMode::is_default")]
+    pub gridlines: XyGridlinesMode,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_spine: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyZeroBaselineMode::is_default")]
+    pub zero_baseline: XyZeroBaselineMode,
+    #[serde(default, skip_serializing_if = "XyTickMarksMode::is_default")]
+    pub tick_marks: XyTickMarksMode,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<XyChartMarkSpec>,
 }
@@ -1079,6 +1653,10 @@ pub struct XyLineSeriesSpec {
     pub line_style: Option<StrokeStyle>,
     #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
     pub marker: SeriesMarker,
+    #[serde(default, skip_serializing_if = "SeriesEmphasis::is_default")]
+    pub emphasis: SeriesEmphasis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_placement: Option<MarkerPlacement>,
 }
 
 /// Canonical `xyLines` dual-linear numeric-X multi-series line chart preset specification.
@@ -1108,6 +1686,36 @@ pub struct XyLinesSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_axis: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyGridlinesMode::is_default")]
+    pub gridlines: XyGridlinesMode,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_spine: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyZeroBaselineMode::is_default")]
+    pub zero_baseline: XyZeroBaselineMode,
+    #[serde(default, skip_serializing_if = "XyTickMarksMode::is_default")]
+    pub tick_marks: XyTickMarksMode,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<XyChartMarkSpec>,
 }

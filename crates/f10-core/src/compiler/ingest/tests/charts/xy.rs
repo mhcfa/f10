@@ -501,3 +501,101 @@ fn c08_scenario_10_pass1_fail_fast_error_codes_and_ast_paths() {
         Some("pages[0].root.spec.series[0].points[0].size")
     );
 }
+
+#[test]
+fn editorial_tier_1a_pass1_xy_chrome_and_xy_lines_marker_placement() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{
+        ChartVisibility, MarkerPlacement, SeriesEmphasis, TickUnitMode, XAxisPosition,
+        XyGridlinesMode, XyTickMarksMode, XyZeroBaselineMode,
+    };
+
+    let templates = [
+        valid_scatter_spec(),
+        valid_bubble_spec(),
+        json!({
+            "type": "xyLines",
+            "series": [{
+                "name": "Lead",
+                "points": [{ "x": 0.0, "y": 10.0 }, { "x": 10.0, "y": 25.0 }],
+                "emphasis": "primary",
+                "markerPlacement": "endpoints"
+            }]
+        }),
+    ];
+
+    for template in templates {
+        // Valid: xAxis hidden + tickMarks: "y" (and yAxis hidden + tickMarks: "x").
+        let mut x_hidden = template.clone();
+        x_hidden["xAxis"] = json!("hidden");
+        x_hidden["tickMarks"] = json!("y");
+        x_hidden["gridlines"] = json!("horizontal");
+        x_hidden["zeroBaseline"] = json!("vertical");
+        x_hidden["xAxisPosition"] = json!("top");
+        x_hidden["tickUnits"] = json!("topOnly");
+        let validated = ingest_value(&scatter_doc(x_hidden)).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected Chart");
+        };
+        let chrome = match &chart.spec {
+            ValidatedChartSpec::Scatter(s) => s.chrome,
+            ValidatedChartSpec::Bubble(s) => s.chrome,
+            ValidatedChartSpec::XyLines(s) => {
+                assert_eq!(s.series[0].emphasis, SeriesEmphasis::Primary);
+                assert_eq!(
+                    s.series[0].marker_placement,
+                    Some(MarkerPlacement::Endpoints)
+                );
+                s.chrome
+            }
+            other => panic!("unexpected preset {other:?}"),
+        };
+        assert_eq!(chrome.x_axis, ChartVisibility::Hidden);
+        assert_eq!(chrome.y_axis, ChartVisibility::Visible);
+        assert_eq!(chrome.tick_marks, XyTickMarksMode::Y);
+        assert_eq!(chrome.gridlines, XyGridlinesMode::Horizontal);
+        assert_eq!(chrome.zero_baseline, XyZeroBaselineMode::Vertical);
+        assert_eq!(chrome.x_axis_position, XAxisPosition::Top);
+        assert_eq!(chrome.tick_units, TickUnitMode::TopOnly);
+
+        let mut y_hidden = template.clone();
+        y_hidden["yAxis"] = json!("hidden");
+        y_hidden["tickMarks"] = json!("x");
+        assert!(ingest_value(&scatter_doc(y_hidden)).is_ok());
+
+        // Invalid hidden axis + enabled tick marks on that axis -> INVALID_CHART at `...spec.tickMarks`.
+        for (axis_key, bad_tm) in [
+            ("xAxis", "x"),
+            ("xAxis", "both"),
+            ("yAxis", "y"),
+            ("yAxis", "both"),
+        ] {
+            let mut bad = template.clone();
+            bad[axis_key] = json!("hidden");
+            bad["tickMarks"] = json!(bad_tm);
+            assert_ingest_err(
+                &scatter_doc(bad),
+                ErrorCode::InvalidChart,
+                "pages[0].root.spec.tickMarks",
+            );
+        }
+    }
+
+    // xyLines rejects marker: "none" + explicit markerPlacement at `...series[0].markerPlacement`.
+    for placement in ["all", "last", "endpoints"] {
+        let bad_xy_lines = json!({
+            "type": "xyLines",
+            "series": [{
+                "name": "NoMarker",
+                "points": [{ "x": 0.0, "y": 1.0 }, { "x": 1.0, "y": 2.0 }],
+                "marker": "none",
+                "markerPlacement": placement
+            }]
+        });
+        assert_ingest_err(
+            &scatter_doc(bad_xy_lines),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.series[0].markerPlacement",
+        );
+    }
+}

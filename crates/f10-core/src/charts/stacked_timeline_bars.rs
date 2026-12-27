@@ -12,8 +12,9 @@ use crate::charts::bars::{
     prepare_bar_series, resolve_bar_label, stacked_collision_prefix, try_emit_inside_segment_label,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode, ZeroBaselinePolicy,
-    render_cartesian_frame_with_premeasured, validate_forecast_start,
+    CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
+    ZeroBaselinePolicy, render_cartesian_frame_with_premeasured, tick_mark_len_for_viewport,
+    validate_forecast_start,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -50,6 +51,7 @@ pub struct StackedTimelineBarsInput {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -117,12 +119,14 @@ pub fn render_stacked_timeline_bars(
         (extra, mark_vals)
     };
 
+    let bottom_tick_mark_len = tick_mark_len_for_viewport(resolved_vp, spec.chrome.tick_marks);
     let mut label_pads = if spec.show_totals {
         premeasure_vertical_bar_labels(
             &VerticalPremeasureArgs {
                 y_lim: spec.y_lim,
                 auto_domain_values: &domain_values,
                 mark_domain_values: &mark_domain_values,
+                bottom_tick_mark_len,
                 capacity: stacked.net_totals.len(),
                 resolved_vp,
                 theme,
@@ -196,6 +200,7 @@ pub fn render_stacked_timeline_bars(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: label_pads.top_pad,
         bottom_pad: label_pads.bottom_pad,
         right_pad: Pt::ZERO,
