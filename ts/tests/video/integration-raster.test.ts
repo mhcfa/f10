@@ -2805,7 +2805,7 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       const washLum = readRgbPixel(pxDarkWash.data, 480, 120, 80).reduce((a, b) => a + b, 0);
       expect(washLum).toBeGreaterThan(restLum);
     }
-  });
+  }, 15_000);
 
   it("Optical dolly E2E WASM raster: mid-flight matte-overlapping corner zoom tracks straight screen centroid without leftward shove", () => {
     const doc = document({

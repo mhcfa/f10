@@ -2064,11 +2064,15 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
         // Default savePng with baseDir creates nested parent dirs and matches emitPng() + RasterSession.renderPng().
         using defaultSess = openRasterSession(cleanDoc);
         const expectedDefaultP1 = defaultSess.renderPng(1);
-        expect(cleanDoc.emitPng(1)).toEqual(expectedDefaultP1);
-        expect(cleanDoc.emitFrame(1)).toEqual(defaultSess.renderFrame(1));
+        expect(Buffer.compare(cleanDoc.emitPng(1), expectedDefaultP1)).toBe(0);
+        const emittedFrameP1 = cleanDoc.emitFrame(1);
+        const expectedFrameP1 = defaultSess.renderFrame(1);
+        expect(emittedFrameP1.width).toBe(expectedFrameP1.width);
+        expect(emittedFrameP1.height).toBe(expectedFrameP1.height);
+        expect(Buffer.compare(emittedFrameP1.data, expectedFrameP1.data)).toBe(0);
         savePng(cleanDoc, 1, "nested/dir/page1.png", { baseDir: outRoot });
         const writtenP1 = new Uint8Array(readFileSync(join(outRoot, "nested/dir/page1.png")));
-        expect(writtenP1).toEqual(expectedDefaultP1);
+        expect(Buffer.compare(writtenP1, expectedDefaultP1)).toBe(0);
         expect(writtenP1.subarray(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
 
         // Canvas letterboxing options with baseDir stripped cleanly and page selected by ID.
@@ -2081,20 +2085,26 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
         });
         const expectedCanvasP2 = canvasSess.renderPng("p2");
         expect(
-          cleanDoc.emitPng("p2", { size: { type: "canvas", width: 640, height: 360 } }),
-        ).toEqual(expectedCanvasP2);
+          Buffer.compare(
+            cleanDoc.emitPng("p2", { size: { type: "canvas", width: 640, height: 360 } }),
+            expectedCanvasP2,
+          ),
+        ).toBe(0);
         savePng(cleanDoc, "p2", "nested/dir/page2-canvas.png", canvasOpts);
         const writtenCanvasP2 = new Uint8Array(
           readFileSync(join(outRoot, "nested/dir/page2-canvas.png")),
         );
-        expect(writtenCanvasP2).toEqual(expectedCanvasP2);
+        expect(Buffer.compare(writtenCanvasP2, expectedCanvasP2)).toBe(0);
 
         // Omitted baseDir resolves relative to process.cwd().
         const cwdRelPng = relative(process.cwd(), join(outRoot, "cwd-rel/page1.png"));
         savePng(cleanDoc, 1, cwdRelPng);
-        expect(new Uint8Array(readFileSync(join(outRoot, "cwd-rel/page1.png")))).toEqual(
-          expectedDefaultP1,
-        );
+        expect(
+          Buffer.compare(
+            new Uint8Array(readFileSync(join(outRoot, "cwd-rel/page1.png"))),
+            expectedDefaultP1,
+          ),
+        ).toBe(0);
 
         // Prototype-chain baseDir is ignored and own baseDir getter is read once.
         const objProto: unknown = Object.getPrototypeOf({});
@@ -2108,9 +2118,12 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
           try {
             const protoSafeRel = relative(process.cwd(), join(outRoot, "proto-safe/page1.png"));
             savePng(cleanDoc, 1, protoSafeRel, { size: { type: "scale", scale: 2 } });
-            expect(new Uint8Array(readFileSync(join(outRoot, "proto-safe/page1.png")))).toEqual(
-              expectedDefaultP1,
-            );
+            expect(
+              Buffer.compare(
+                new Uint8Array(readFileSync(join(outRoot, "proto-safe/page1.png"))),
+                expectedDefaultP1,
+              ),
+            ).toBe(0);
           } finally {
             Reflect.deleteProperty(objProto, "baseDir");
           }
@@ -2125,9 +2138,12 @@ describe("Scenario 7: end-to-end non-chart spreads and compiled dist/ verificati
         };
         savePng(cleanDoc, 1, "single-read/page1.png", singleReadOpts);
         expect(pngBaseDirReads).toBe(1);
-        expect(new Uint8Array(readFileSync(join(outRoot, "single-read/page1.png")))).toEqual(
-          expectedDefaultP1,
-        );
+        expect(
+          Buffer.compare(
+            new Uint8Array(readFileSync(join(outRoot, "single-read/page1.png"))),
+            expectedDefaultP1,
+          ),
+        ).toBe(0);
 
         // Forged non-CompiledDocument fails brand check with TypeError before mkdir.
         const forgedDir = join(outRoot, "forged-png-dir");

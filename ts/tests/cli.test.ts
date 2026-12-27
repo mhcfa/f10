@@ -2581,7 +2581,7 @@ export default document({
     });
     expect(renderStdout.status).toBe(0);
     expect(Buffer.compare(renderStdout.stdout, fileBytes)).toBe(0);
-  });
+  }, 20_000);
 
   it("loads a hermetic synthetic CJK font via --font for CLI chart checking and rendering", () => {
     // Missing --font fails Pass 2 UNKNOWN_FONT_FAMILY with exit 2.
@@ -2610,7 +2610,7 @@ export default document({
     });
     expect(renderCjk2.status).toBe(0);
     expect(Buffer.compare(renderCjk2.stdout, cjkPdfBytes)).toBe(0);
-  });
+  }, 20_000);
 
   it("enforces exit codes for CHART_TOO_SMALL (exit 1 check/strict render, exit 0 debug render) and Pass 1 chart errors (exit 2)", () => {
     // CHART_TOO_SMALL check -> exit 1

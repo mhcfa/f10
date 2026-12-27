@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -2430,26 +2430,71 @@ export default storyboard({
     expect(renderAborted.stderr).toContain("error[VIDEO_ABORTED]:");
 
     // Real bin.js subprocess reading stdin (`f10 check -`) must exit 143 promptly on a single SIGTERM.
-    const child = spawn(process.execPath, [DIST_BIN_PATH, "check", "-"], {
-      cwd: dir,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    await new Promise<void>((resolveWait) => setTimeout(resolveWait, 250));
-    child.kill("SIGTERM");
+    // Synchronize via an IPC preload hook that fires only after `readDefaultStdin()` has attached
+    // its stdin/abort listeners (and `bin.js` has registered its SIGTERM handler), avoiding fixed-sleep races.
+    const readyHookPath = join(dir, "stdin-ready-hook.mjs");
+    writeFileSync(
+      readyHookPath,
+      [
+        "let signaled = false;",
+        'process.stdin.on("newListener", (event) => {',
+        '  if (!signaled && event === "data") {',
+        "    signaled = true;",
+        "    setImmediate(() => {",
+        '      process.send?.("ready", undefined, undefined, () => {',
+        "        process.disconnect?.();",
+        "      });",
+        "    });",
+        "  }",
+        "});",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const child = spawn(
+      process.execPath,
+      ["--import", pathToFileURL(readyHookPath).href, DIST_BIN_PATH, "check", "-"],
+      {
+        cwd: dir,
+        stdio: ["pipe", "pipe", "pipe", "ipc"],
+      },
+    );
+    const exitPromise = new Promise<{ readonly exited: true; readonly code: number | null }>(
+      (resolveExit) => {
+        child.once("exit", (code) => resolveExit({ exited: true, code }));
+      },
+    );
+    const readyState = await Promise.race([
+      new Promise<"ready">((resolveReady) => {
+        const onMessage = (msg: unknown): void => {
+          if (msg === "ready") {
+            child.off("message", onMessage);
+            resolveReady("ready");
+          }
+        };
+        child.on("message", onMessage);
+      }),
+      exitPromise.then(() => "exited" as const),
+      new Promise<"timeout">((resolveTimeout) => {
+        setTimeout(() => resolveTimeout("timeout"), 5_000);
+      }),
+    ]);
+    if (readyState === "ready") {
+      child.kill("SIGTERM");
+    } else if (readyState === "timeout") {
+      child.kill("SIGKILL");
+    }
+    expect(readyState).toBe("ready");
 
     const result = await Promise.race([
-      new Promise<{ readonly exited: true; readonly code: number | null }>((resolveExit) => {
-        child.once("exit", (code) => resolveExit({ exited: true, code }));
-      }),
+      exitPromise,
       new Promise<{ readonly exited: false }>((resolveTimeout) => {
         setTimeout(() => resolveTimeout({ exited: false }), 4_000);
       }),
     ]);
     if (!result.exited) {
       child.kill("SIGKILL");
-      await new Promise<void>((resolveExit) => {
-        child.once("exit", () => resolveExit());
-      });
+      await exitPromise;
     }
     expect(result).toEqual({ exited: true, code: 143 });
   }, 15_000);
