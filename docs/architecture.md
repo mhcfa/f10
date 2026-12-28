@@ -194,7 +194,8 @@ Core IR is closed, domain-agnostic, and governed by 6 laws:
 │   ├── orbital-keynote/            # Dual-theme 16:9 kinetic keynote & full 7-action narrated video showcase
 │   ├── red-header-notice-zh/       # Simplified Chinese A4 red-header official notice with vector seal
 │   ├── restaurant-menus/           # Narrow tasting menu & Traditional Chinese dim sum tick sheet
-│   └── rpg-character-sheet/        # Dark-fantasy A4 character ledger with vector art & charts
+│   ├── rpg-character-sheet/        # Dark-fantasy A4 character ledger with vector art & charts
+│   └── year-in-charts/             # 16-page Letter landscape editorial chartbook showcasing chrome, log10, dumbbell, columns & smooth curves
 └── docs/
     └── architecture.md
 ```

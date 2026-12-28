@@ -38,6 +38,7 @@ const EXAMPLE_MOTION_DIR = resolve(REPO_ROOT, "examples/motion-showcase");
 const EXAMPLE_RPG_DIR = resolve(REPO_ROOT, "examples/rpg-character-sheet");
 const EXAMPLE_BOARDING_DIR = resolve(REPO_ROOT, "examples/boarding-pass");
 const EXAMPLE_MENUS_DIR = resolve(REPO_ROOT, "examples/restaurant-menus");
+const EXAMPLE_YEAR_IN_CHARTS_DIR = resolve(REPO_ROOT, "examples/year-in-charts");
 const PT_RE = String.raw`\d+(?:\.\d+)?`;
 const PLOT_BOX_RE = String.raw`plotBox: ${PT_RE}x${PT_RE}pt \(L${PT_RE} T${PT_RE} R${PT_RE} B${PT_RE}\)`;
 
@@ -2035,4 +2036,103 @@ describe("examples/orbital-keynote E2E showcase", () => {
     expect(probe.audio.sampleRate).toBe(48_000);
     expect(probe.audio.channels).toBe(2);
   }, 60_000);
+});
+
+describe("examples/year-in-charts editorial chartbook", () => {
+  it("keeps all examples/year-in-charts/*.ts files self-contained on raw f10-engine", () => {
+    assertSelfContainedRawExampleDir(EXAMPLE_YEAR_IN_CHARTS_DIR);
+  });
+
+  it("checks and deterministically renders chartbook.ts (16 US Letter landscape pages) to PDF and PPTX", () => {
+    const input = resolve(EXAMPLE_YEAR_IN_CHARTS_DIR, "chartbook.ts");
+    const check = runCli(["check", input, "-f", "json"]);
+    expect(check.status, check.stderr).toBe(0);
+
+    const parsed = expectRecord(JSON.parse(check.stdout), "year-in-charts check JSON");
+    const summary = expectRecord(parsed.summary, "year-in-charts summary");
+    expect(summary.pageCount).toBe(16);
+    expect(summary.errorCount).toBe(0);
+    expect(summary.warningCount).toBe(0);
+    expect(summary.canEmitPdf).toBe(true);
+
+    const layout = runCli(["check", input, "-f", "layout"]);
+    expect(layout.status, layout.stderr).toBe(0);
+    expect(layout.stdout).toMatch(
+      new RegExp(
+        `\\| groupedTreemap \\| ${PLOT_BOX_RE} \\| tiling: columns \\| groupTotals: 3\\/3 \\| groups: 3 \\| tiles: 10 \\| groupLabels: 3\\/3 \\| tileLabels: 10\\/10`,
+      ),
+    );
+    expect(layout.stdout).toMatch(
+      new RegExp(`\\| multiScenarioLines \\| ${PLOT_BOX_RE} \\| y: \\[0, 600\\] \\| endLabels: 4`),
+    );
+    expect(layout.stdout).toMatch(
+      new RegExp(
+        `\\| stackedTimelineBars \\| ${PLOT_BOX_RE} \\| y: \\[-2\\.8, 11\\.2\\] \\| segLabels: 10\\/12 \\| endLabels: 4`,
+      ),
+    );
+    expect(layout.stdout).toMatch(
+      new RegExp(
+        `\\| horizontalBars \\| ${PLOT_BOX_RE} \\| x: \\[0, 6\\.2\\] \\| valLabels: 4in\\/3out`,
+      ),
+    );
+    expect(layout.stdout).toMatch(
+      new RegExp(
+        `\\| footballField \\| ${PLOT_BOX_RE} \\| x: \\[-3\\.5, 12\\] \\| legend: top \\(1r\\)`,
+      ),
+    );
+    expect(layout.stdout).toMatch(
+      new RegExp(
+        `\\| bubble \\| ${PLOT_BOX_RE} \\| x\\(log10\\): \\[0\\.55, 25\\] \\| y: \\[15, 102\\]`,
+      ),
+    );
+    expect(layout.stdout).toMatch(
+      new RegExp(
+        `\\| xyLines \\| ${PLOT_BOX_RE} \\| x\\(log10\\): \\[0\\.8, 1500\\] \\| y\\(log10\\): \\[0\\.6, 140\\] \\| endLabels: 4`,
+      ),
+    );
+    expect(layout.stdout).toMatch(
+      new RegExp(
+        `\\| timelineBars \\| ${PLOT_BOX_RE} \\| y: \\[0, 1020\\] \\| y2: \\[0, 5\\.2\\] \\| legend: top \\(1r\\) \\| valLabels: 7in\\/0out`,
+      ),
+    );
+    expect(layout.stdout).toMatch(
+      new RegExp(
+        `\\| varianceBridge \\| ${PLOT_BOX_RE} \\| y: \\[125, 182\\] \\| valLabels: 6in\\/0out`,
+      ),
+    );
+
+    const outDir = makeTempDir();
+    const pdfA = join(outDir, "chartbook-a.pdf");
+    const pdfB = join(outDir, "chartbook-b.pdf");
+    const renderA = runCli(["render", input, "-o", pdfA]);
+    const renderB = runCli(["render", input, "-o", pdfB]);
+    expect(renderA.status, renderA.stderr).toBe(0);
+    expect(renderB.status, renderB.stderr).toBe(0);
+
+    const bytesA = readFileSync(pdfA);
+    const bytesB = readFileSync(pdfB);
+    expect(bytesA.subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+    expect(bytesA.equals(bytesB)).toBe(true);
+
+    const fonts = extractPdfFontNames(bytesA);
+    expect(fonts.descriptors.some((name) => name.includes("InstrumentSans"))).toBe(true);
+    expect(fonts.descriptors.some((name) => name.includes("Newsreader"))).toBe(true);
+    expect(fonts.descriptors.some((name) => name.includes("JetBrainsMono"))).toBe(false);
+
+    const pptxA = join(outDir, "chartbook-a.pptx");
+    const pptxB = join(outDir, "chartbook-b.pptx");
+    const pptxRenderA = runCli(["render", input, "-o", pptxA]);
+    const pptxRenderB = runCli(["render", input, "-o", pptxB]);
+    expect(pptxRenderA.status, pptxRenderA.stderr).toBe(0);
+    expect(pptxRenderB.status, pptxRenderB.stderr).toBe(0);
+
+    const pptxBytesA = readFileSync(pptxA);
+    const pptxBytesB = readFileSync(pptxB);
+    expect(pptxBytesA.equals(pptxBytesB)).toBe(true);
+
+    const zip = assertValidPptxArchive(pptxBytesA, 16, { width: 792, height: 612 });
+    const slidesXml = readAllSlidesXml(zip, 16);
+    expect(countMatches(slidesXml, /<p:grpSp>/g)).toBe(10);
+    expect(slidesXml).toContain("<a:cubicBezTo>");
+  }, 30_000);
 });
