@@ -12,7 +12,7 @@ Every entry in `DocumentSpec.themes` is a complete `ThemeSpec` with no implicit 
 - **`fonts`:** Ordered fallback stacks per role (`[]` fails with `INVALID_VALUE`). Pass 2 validates every family across all `DocumentSpec.themes` against `FontSet` via Unicode lowercase matching (`UNKNOWN_FONT_FAMILY`).
 - **`textStyles`:** Require `fontRole`, `size > 0`, `weight` (`u16` `1..=1000`), `leading > 0`, and `color`. Optional fields default to `italic: false`, `letterSpacing: 0` (negative `f32` allowed), `strongWeight` fallback `max(current, 700)`, `linkUnderline: false`, and `tnum: false`.
 - **`tableStyles`:** Required on `ThemeSpec` (`theme()` defaults omitted `tableStyles` to `{}`). Each entry requires `cellPadding >= 0` and `textStyle`; optional `headerPadding` falls back to `cellPadding`, `valign` defaults `"start"`, and per-kind `valign`/`textStyle` fields fall back to `valign`/`textStyle`.
-- **`chart?`:** Validated eagerly in Pass 1 whenever present and required for any `chart` under that theme (`MISSING_CHART_THEME`). `series` requires `length >= 1`, every `*Fill` property (`forecastZoneFill`, `legendCardFill`, `calloutFill`) is a color ref `string` (not a `FillSpec`), and all `compactThresholds`/`minPlotSize`/`typography.{regular,compact}` dimensions must be `> 0`.
+- **`chart?`:** Validated eagerly in Pass 1 whenever present and required for any `chart` under that theme (`MISSING_CHART_THEME`). `series` requires `length >= 1`, every `*Fill` property (`forecastZoneFill`, `legendCardFill`, `calloutFill`) is a color ref `string` (not a `FillSpec`), all `compactThresholds`/`minPlotSize`/`typography.{regular,compact}` dimensions must be `> 0`, and optional `lineWidths` (`{ regular, compact }` with `primary`/`secondary`/`muted` `> 0`, defaulting when omitted to `2.0 / 1.4 / 0.95pt` regular and `1.6 / 1.15 / 0.8pt` compact) configures series line widths and series legend swatches (clamped at `3.0pt` in legends).
 
 ### Lexical Theme Scoping & Theme Helpers
 
@@ -23,7 +23,7 @@ Every entry in `DocumentSpec.themes` is a complete `ThemeSpec` with no implicit 
   - `colors` merges per key; `fonts` replaces each patched role stack wholesale; map entries cannot be deleted via `null`.
   - Existing `textStyles`/`tableStyles` shallow-merge (patching an optional property to `null` removes it; patching a required property to `null` throws `INVALID_VALUE`). New entries without `extends` require all required fields.
   - `extends?: string` on a style patch rebases onto the named style in the post-patch registry regardless of key order, deep-clones inherited objects, and omits `extends` from output (`INVALID_VALUE` on non-string/blank/cycle; `UNKNOWN_TEXT_STYLE` / `UNKNOWN_TABLE_STYLE` if missing).
-  - `chart` deep-merges nested sizing/typography objects (`series` replaces wholesale), clears when `null`, or requires all fields when adding `chart` to a chartless base.
+  - `chart` deep-merges nested sizing/typography/`lineWidths` objects (`series` replaces wholesale), clears `chart` or `chart.lineWidths` when `null`, requires all fields when adding `chart` to a chartless base, and requires all 6 `lineWidths.{regular,compact}.{primary,secondary,muted}` fields when introducing `lineWidths` onto a base without `lineWidths`.
 - **`appendFallbackFonts(base, fallbacks)`:** Appends family names to existing roles with case-sensitive deduplication while preserving `chart`. Rejects non-array stacks (`INVALID_VALUE`) and unlisted roles (`UNKNOWN_FONT_ROLE`).
 
 ## 2. Bundled Fonts & Hermetic `FontSet`

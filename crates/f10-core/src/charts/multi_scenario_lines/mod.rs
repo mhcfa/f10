@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
-    LegendEntry, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
+    LegendEntry, LegendLineStroke, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
     render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
@@ -187,7 +187,7 @@ pub fn render_multi_scenario_lines(
             swatch: LegendSwatch::Line {
                 style: s.line_style,
                 marker: s.marker,
-                emphasis: s.emphasis,
+                stroke: LegendLineStroke::Emphasis(s.emphasis),
             },
         })
         .collect();

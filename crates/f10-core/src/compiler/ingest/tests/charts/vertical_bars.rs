@@ -90,6 +90,78 @@ fn s20_scenario_2_pass1_chart_and_chart_theme_fail_fast_validation_and_exact_pat
         Some("themes[\"unused\"].chart.typography.compact.valueSize")
     );
 
+    // Optional `lineWidths`: omitted defaults to `ChartLineWidths::default()`, explicit parses,
+    // non-positive fails with `INVALID_VALUE` at exact `astPath`, missing/unknown keys fail with `INVALID_JSON`.
+    assert_eq!(
+        validated.themes["light"]
+            .chart
+            .as_ref()
+            .unwrap()
+            .line_widths,
+        crate::charts::ChartLineWidths::default()
+    );
+    let mut with_custom_lw = base.clone();
+    with_custom_lw["themes"]["light"]["chart"]["lineWidths"] = json!({
+        "regular": { "primary": 3.2, "secondary": 2.1, "muted": 1.1 },
+        "compact": { "primary": 2.4, "secondary": 1.6, "muted": 0.85 }
+    });
+    let validated_lw = ingest_value(&with_custom_lw).unwrap();
+    let lw = validated_lw.themes["light"]
+        .chart
+        .as_ref()
+        .unwrap()
+        .line_widths;
+    assert_eq!(lw.regular.primary.get(), 3.2);
+    assert_eq!(lw.regular.secondary.get(), 2.1);
+    assert_eq!(lw.regular.muted.get(), 1.1);
+    assert_eq!(lw.compact.primary.get(), 2.4);
+    assert_eq!(lw.compact.secondary.get(), 1.6);
+    assert_eq!(lw.compact.muted.get(), 0.85);
+
+    for (scale, field, bad_val) in [
+        ("regular", "primary", 0.0_f64),
+        ("regular", "secondary", -0.5),
+        ("regular", "muted", -0.0),
+        ("compact", "primary", -2.0),
+        ("compact", "secondary", 0.0),
+        ("compact", "muted", -1.0),
+    ] {
+        let mut bad_lw = base.clone();
+        bad_lw["themes"]["unused"]["chart"]["lineWidths"] = json!({
+            "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 },
+            "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 }
+        });
+        bad_lw["themes"]["unused"]["chart"]["lineWidths"][scale][field] = json!(bad_val);
+        let err = ingest_value(&bad_lw).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("themes[\"unused\"].chart.lineWidths.{scale}.{field}").as_str())
+        );
+    }
+
+    for bad_lw_json in [
+        json!({ "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 } }),
+        json!({
+            "regular": { "primary": 2.0, "secondary": 1.4 },
+            "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 }
+        }),
+        json!({
+            "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95, "extra": 1.0 },
+            "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 }
+        }),
+        json!({
+            "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 },
+            "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 },
+            "extra": true
+        }),
+    ] {
+        let mut bad_lw = base.clone();
+        bad_lw["themes"]["unused"]["chart"]["lineWidths"] = bad_lw_json;
+        let err = ingest_value(&bad_lw).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidJson);
+    }
+
     let mut bad_color_tok = base.clone();
     bad_color_tok["themes"]["unused"]["chart"]["gridColor"] = json!("nopeToken");
     let err = ingest_value(&bad_color_tok).unwrap_err();

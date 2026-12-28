@@ -80,6 +80,15 @@ impl Pt {
         Ok(pt)
     }
 
+    /// Compile-time constructor for strictly positive finite `Pt` constants.
+    pub(crate) const fn from_positive_const(value: f32) -> Self {
+        assert!(
+            value > 0.0 && value < f32::INFINITY,
+            "Pt::from_positive_const requires a finite positive f32"
+        );
+        Self(value)
+    }
+
     pub const fn get(self) -> f32 {
         self.0
     }

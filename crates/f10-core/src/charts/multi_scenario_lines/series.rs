@@ -18,23 +18,12 @@ use crate::spec::{
 
 use super::{PreparedSeries, category_center};
 
-const LINE_STROKE_PRIMARY_REGULAR_PT: f64 = 2.5;
-const LINE_STROKE_PRIMARY_COMPACT_PT: f64 = 2.0;
-const LINE_STROKE_SECONDARY_REGULAR_PT: f64 = 1.75;
-const LINE_STROKE_SECONDARY_COMPACT_PT: f64 = 1.4;
-const LINE_STROKE_MUTED_REGULAR_PT: f64 = 1.1;
-const LINE_STROKE_MUTED_COMPACT_PT: f64 = 0.9;
-
 const LINE_MARKER_RADIUS_PRIMARY_REGULAR_PT: f64 = 3.5;
 const LINE_MARKER_RADIUS_PRIMARY_COMPACT_PT: f64 = 2.9;
 const LINE_MARKER_RADIUS_SECONDARY_REGULAR_PT: f64 = 3.0;
 const LINE_MARKER_RADIUS_SECONDARY_COMPACT_PT: f64 = 2.5;
 const LINE_MARKER_RADIUS_MUTED_REGULAR_PT: f64 = 2.25;
 const LINE_MARKER_RADIUS_MUTED_COMPACT_PT: f64 = 1.9;
-
-const LEGEND_SWATCH_STROKE_PRIMARY_PT: f64 = 2.2;
-const LEGEND_SWATCH_STROKE_SECONDARY_PT: f64 = 1.5;
-const LEGEND_SWATCH_STROKE_MUTED_PT: f64 = 1.1;
 
 const LEGEND_SWATCH_MARKER_PRIMARY_PT: f64 = 2.8;
 const LEGEND_SWATCH_MARKER_SECONDARY_PT: f64 = 2.5;
@@ -49,18 +38,6 @@ pub(crate) const EMPHASIS_PAINT_TIERS: [SeriesEmphasis; 3] = [
     SeriesEmphasis::Secondary,
     SeriesEmphasis::Primary,
 ];
-
-/// Returns the stroke width in `pt` for `emphasis` and viewport density.
-pub(crate) const fn emphasis_stroke_width_pt(emphasis: SeriesEmphasis, is_compact: bool) -> f64 {
-    match (emphasis, is_compact) {
-        (SeriesEmphasis::Primary, false) => LINE_STROKE_PRIMARY_REGULAR_PT,
-        (SeriesEmphasis::Primary, true) => LINE_STROKE_PRIMARY_COMPACT_PT,
-        (SeriesEmphasis::Secondary, false) => LINE_STROKE_SECONDARY_REGULAR_PT,
-        (SeriesEmphasis::Secondary, true) => LINE_STROKE_SECONDARY_COMPACT_PT,
-        (SeriesEmphasis::Muted, false) => LINE_STROKE_MUTED_REGULAR_PT,
-        (SeriesEmphasis::Muted, true) => LINE_STROKE_MUTED_COMPACT_PT,
-    }
-}
 
 /// Returns the marker radius in `pt` for `emphasis` and viewport density.
 pub(crate) const fn emphasis_marker_radius_pt(emphasis: SeriesEmphasis, is_compact: bool) -> f64 {
@@ -80,15 +57,6 @@ pub(crate) const fn emphasis_label_weight(emphasis: SeriesEmphasis) -> u16 {
         SeriesEmphasis::Primary => 600,
         SeriesEmphasis::Secondary => 500,
         SeriesEmphasis::Muted => 400,
-    }
-}
-
-/// Returns the legend line swatch stroke width in `pt` for `emphasis`.
-pub(crate) const fn emphasis_legend_stroke_width_pt(emphasis: SeriesEmphasis) -> f64 {
-    match emphasis {
-        SeriesEmphasis::Primary => LEGEND_SWATCH_STROKE_PRIMARY_PT,
-        SeriesEmphasis::Secondary => LEGEND_SWATCH_STROKE_SECONDARY_PT,
-        SeriesEmphasis::Muted => LEGEND_SWATCH_STROKE_MUTED_PT,
     }
 }
 
@@ -423,8 +391,7 @@ pub(super) fn emit_polylines_and_markers(
     // authored declaration order within each tier so primary series paint cleanly above peers
     // while keeping all-Secondary charts byte-identical.
     for tier in EMPHASIS_PAINT_TIERS {
-        let line_width_pt =
-            pt_non_neg_from_f64("line.width", emphasis_stroke_width_pt(tier, is_compact))?;
+        let line_width_pt = ctx.resolved_viewport.line_widths.for_emphasis(tier);
         let marker_radius_f64 = emphasis_marker_radius_pt(tier, is_compact);
         let marker_radius_pt = pt_non_neg_from_f64("marker.radius", marker_radius_f64)?;
 

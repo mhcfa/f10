@@ -1222,6 +1222,17 @@ export interface ChartTypographySpec {
   readonly compact: ChartTypographyScaleSpec;
 }
 
+export interface ChartLineWidthScaleSpec {
+  readonly primary: number;
+  readonly secondary: number;
+  readonly muted: number;
+}
+
+export interface ChartLineWidthsSpec {
+  readonly regular: ChartLineWidthScaleSpec;
+  readonly compact: ChartLineWidthScaleSpec;
+}
+
 export interface ChartThemeSpec {
   readonly fontRole: string;
   readonly series: readonly string[];
@@ -1243,6 +1254,7 @@ export interface ChartThemeSpec {
   readonly compactThresholds: ChartCompactThresholdsSpec;
   readonly minPlotSize: ChartMinPlotSizeSpec;
   readonly typography: ChartTypographySpec;
+  readonly lineWidths?: ChartLineWidthsSpec;
 }
 
 export interface ThemeSpec {

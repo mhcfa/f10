@@ -26,8 +26,8 @@ use self::vertical::{
 };
 use self::xy::{validate_bubble, validate_scatter, validate_xy_lines};
 use crate::charts::{
-    CartesianChrome, ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode,
-    ValueLabelMode, XyChrome,
+    CartesianChrome, ChartCompactThresholds, ChartLineWidths, ChartMinPlotSize, ChartTypography,
+    ValueDomainMode, ValueLabelMode, XyChrome,
 };
 use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
@@ -65,6 +65,7 @@ pub(crate) struct ValidatedChartTheme {
     pub compact_thresholds: ChartCompactThresholds,
     pub min_plot_size: ChartMinPlotSize,
     pub typography: ChartTypography,
+    pub line_widths: ChartLineWidths,
 }
 
 /// Validated Pass 1 value-axis reference-line overlay mark (horizontal on vertical charts,

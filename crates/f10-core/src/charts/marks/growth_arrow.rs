@@ -32,8 +32,8 @@ use crate::charts::marks::{
     collect_fixed_mark_marker_obstacles_from_scales, resolve_growth_arrow_color,
 };
 use crate::charts::multi_scenario_lines::series::{
-    emphasis_marker_radius_pt, emphasis_stroke_width_pt, marker_obstacle_extent,
-    should_draw_series_marker, sparse_non_null_bounds,
+    emphasis_marker_radius_pt, marker_obstacle_extent, should_draw_series_marker,
+    sparse_non_null_bounds,
 };
 use crate::charts::scales::{BandScale, LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
@@ -797,12 +797,14 @@ pub(crate) fn apply_growth_arrow_frame_pads(
                                 has_unmarked = true;
                             }
                         }
+                        let half_stroke = 0.5
+                            * f64::from(resolved_vp.line_widths.for_emphasis(style.emphasis).get());
                         if has_marked && let Some(shape) = style.marker {
                             let overlay_ext = if lo.show_values {
                                 line_overlay_label_offset_pt(
                                     Some(shape),
                                     style.emphasis,
-                                    resolved_vp.is_compact,
+                                    resolved_vp,
                                 ) + max_pill_text_h
                             } else {
                                 marker_obstacle_extent(
@@ -812,6 +814,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
                                         resolved_vp.is_compact,
                                     ),
                                 )
+                                .max(half_stroke)
                             };
                             overlay_demands.push(OverlayLabelDemand {
                                 f_hi: f_hi_marked,
@@ -821,16 +824,10 @@ pub(crate) fn apply_growth_arrow_frame_pads(
                         }
                         if has_unmarked {
                             let overlay_ext = if lo.show_values {
-                                line_overlay_label_offset_pt(
-                                    None,
-                                    style.emphasis,
-                                    resolved_vp.is_compact,
-                                ) + max_pill_text_h
+                                line_overlay_label_offset_pt(None, style.emphasis, resolved_vp)
+                                    + max_pill_text_h
                             } else {
-                                0.5 * emphasis_stroke_width_pt(
-                                    style.emphasis,
-                                    resolved_vp.is_compact,
-                                )
+                                half_stroke
                             };
                             overlay_demands.push(OverlayLabelDemand {
                                 f_hi: f_hi_unmarked,

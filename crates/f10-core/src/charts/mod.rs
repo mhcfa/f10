@@ -44,9 +44,9 @@ pub(crate) use bars::{BarSeriesInput, ValueLabelMode};
 #[cfg(test)]
 pub(crate) use cartesian::{
     BubbleSizeLegendSample, BubbleSizeLegendSpec, CartesianFrameSpec, ChartLegendLoc, LegendEntry,
-    LegendSwatch, SecondaryValueAxisSpec, XyCartesianFrameSpec, render_cartesian_frame,
-    render_cartesian_frame_with, render_xy_cartesian_frame, render_xy_cartesian_frame_with,
-    solve_plot_box, solve_value_domain, solve_xy_plot_box,
+    LegendLineStroke, LegendSwatch, SecondaryValueAxisSpec, XyCartesianFrameSpec,
+    render_cartesian_frame, render_cartesian_frame_with, render_xy_cartesian_frame,
+    render_xy_cartesian_frame_with, solve_plot_box, solve_value_domain, solve_xy_plot_box,
 };
 pub(crate) use cartesian::{
     CartesianChrome, ChartOrientation, ValueDomainMode, XyChrome, solve_axis_domain,
@@ -119,7 +119,8 @@ pub(crate) use stacked_timeline_bars::STACKED_TIMELINE_BARS_BAND_PADDING;
 pub(crate) use stacked_timeline_bars::{StackedTimelineBarsInput, render_stacked_timeline_bars};
 pub(crate) use tag::{ChartPart, ChartRole, ChartTag, ChartTarget};
 pub(crate) use theme::{
-    ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
+    ChartCompactThresholds, ChartLineWidthScale, ChartLineWidths, ChartMinPlotSize, ChartTheme,
+    ChartTypography, ChartTypographyScale,
 };
 #[cfg(test)]
 pub(crate) use timeline_bars::TIMELINE_BARS_BAND_PADDING;

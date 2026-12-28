@@ -577,6 +577,8 @@ pub struct ChartThemeSpec {
     pub compact_thresholds: ChartCompactThresholdsSpec,
     pub min_plot_size: ChartMinPlotSizeSpec,
     pub typography: ChartTypographySpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_widths: Option<ChartLineWidthsSpec>,
 }
 
 /// Viewport width/height thresholds (`<` selects compact chart typography).
@@ -611,6 +613,23 @@ pub struct ChartTypographyScaleSpec {
 pub struct ChartTypographySpec {
     pub regular: ChartTypographyScaleSpec,
     pub compact: ChartTypographyScaleSpec,
+}
+
+/// Line stroke widths in `pt` for one chart density mode across `SeriesEmphasis` tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartLineWidthScaleSpec {
+    pub primary: f32,
+    pub secondary: f32,
+    pub muted: f32,
+}
+
+/// Regular and compact chart line stroke width scales.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartLineWidthsSpec {
+    pub regular: ChartLineWidthScaleSpec,
+    pub compact: ChartLineWidthScaleSpec,
 }
 
 /// Explicit numeric axis domain limits `[min, max]`.

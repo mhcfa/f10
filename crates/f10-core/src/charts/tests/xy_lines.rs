@@ -1228,17 +1228,17 @@ fn editorial_tier_1a_xy_lines_top_x_axis_bottom_pad_emphasis_and_marker_placemen
             _ => {}
         }
     }
-    // Muted: 1 stroke (1.1), 2 endpoint markers (2.25)
+    // Muted: 1 stroke (0.95), 2 endpoint markers (2.25)
     // Secondary: 0 strokes (1-point), 1 marker (3.0)
-    // Primary: 1 stroke (2.5), 1 last marker (3.5)
+    // Primary: 1 stroke (2.0), 1 last marker (3.5)
     assert_eq!(
         kinds,
         vec![
-            ("stroke", 1.1),
+            ("stroke", 0.95),
             ("marker", 2.25),
             ("marker", 2.25),
             ("marker", 3.0),
-            ("stroke", 2.5),
+            ("stroke", 2.0),
             ("marker", 3.5),
         ]
     );
@@ -1260,4 +1260,141 @@ fn editorial_tier_1a_xy_lines_top_x_axis_bottom_pad_emphasis_and_marker_placemen
             ..
         })
     ));
+}
+
+#[test]
+fn xy_lines_applies_default_and_custom_theme_line_widths_across_viewports() {
+    use crate::charts::{ChartLineWidthScale, ChartLineWidths, SeriesEmphasis};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let default_theme = sample_theme();
+    let mut custom_theme = sample_theme();
+    custom_theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(4.0),
+            secondary: pt(2.2),
+            muted: pt(1.2),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(2.2),
+            secondary: pt(1.5),
+            muted: pt(0.9),
+        },
+    };
+
+    let spec = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        series: vec![
+            XyLineSeriesInput {
+                name: "Primary".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 60.0 },
+                    XyLinePointInput { x: 10.0, y: 90.0 },
+                ],
+                color: Some(rgb(30, 58, 138)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: None,
+            },
+            XyLineSeriesInput {
+                name: "Secondary".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 35.0 },
+                    XyLinePointInput { x: 10.0, y: 55.0 },
+                ],
+                color: Some(rgb(16, 185, 129)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+            XyLineSeriesInput {
+                name: "Muted".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 10.0 },
+                    XyLinePointInput { x: 10.0, y: 20.0 },
+                ],
+                color: Some(rgb(100, 116, 139)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Muted,
+                marker_placement: None,
+            },
+        ],
+        x_axis_label: None,
+        y_axis_label: None,
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((0.0, 10.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
+        end_labels: EndLabelMode::None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: crate::charts::XyChrome::default(),
+        marks: Vec::new(),
+    };
+
+    let reg_vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+    let cmp_vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
+
+    for (theme, vp, expected_strokes, expected_swatches) in [
+        (
+            &default_theme,
+            reg_vp,
+            vec![0.95_f32, 1.4_f32, 2.0_f32],
+            vec![2.0_f32, 1.4_f32, 0.95_f32],
+        ),
+        (
+            &default_theme,
+            cmp_vp,
+            vec![0.8_f32, 1.15_f32, 1.6_f32],
+            vec![2.0_f32, 1.4_f32, 0.95_f32],
+        ),
+        (
+            &custom_theme,
+            reg_vp,
+            vec![1.2_f32, 2.2_f32, 4.0_f32],
+            vec![3.0_f32, 2.2_f32, 1.2_f32],
+        ),
+        (
+            &custom_theme,
+            cmp_vp,
+            vec![0.9_f32, 1.5_f32, 2.2_f32],
+            vec![3.0_f32, 2.2_f32, 1.2_f32],
+        ),
+    ] {
+        let out = render_xy_lines(&spec, vp, theme, &shaper).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let strokes: Vec<f32> =
+            clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box)
+                .iter()
+                .filter_map(|p| match p {
+                    ChartPrimitive::Path {
+                        stroke: Some(s), ..
+                    } => Some(s.width.get()),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(strokes, expected_strokes);
+
+        let swatches: Vec<f32> = iter_unclipped_leaves(&out.scene.primitives)
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if start.y == end.y
+                        && start.y.get() < out.scene.plot_box.y().get()
+                        && (end.x.get() - start.x.get() - 16.0).abs() < 1e-2 =>
+                {
+                    Some(stroke.width.get())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(swatches, expected_swatches);
+    }
 }

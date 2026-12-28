@@ -235,7 +235,9 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dotted,
                     marker: None,
-                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    stroke: crate::charts::LegendLineStroke::Emphasis(
+                        crate::spec::SeriesEmphasis::Secondary,
+                    ),
                 },
             },
         ],
@@ -1805,7 +1807,9 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
         swatch: LegendSwatch::Line {
             style: StrokeStyle::Solid,
             marker: Some(ChartMarkerShape::Circle),
-            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         },
     }];
     let with_sec_narrow_spec = {

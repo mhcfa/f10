@@ -79,7 +79,9 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dotted,
                     marker: None,
-                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    stroke: crate::charts::LegendLineStroke::Fixed(
+                        crate::charts::marks::REF_LINE_WIDTH_REGULAR,
+                    ),
                 },
             },
             LegendEntry {
@@ -140,7 +142,9 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dashed,
                     marker: None,
-                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    stroke: crate::charts::LegendLineStroke::Fixed(
+                        crate::charts::marks::REF_LINE_WIDTH_REGULAR,
+                    ),
                 },
             },
             LegendEntry {
@@ -694,4 +698,139 @@ fn polish_scenario_8_default_mark_colors_and_band_swatch_edge_cases() {
             stroke: Some(transparent_base)
         }
     );
+}
+
+#[test]
+fn custom_theme_line_widths_update_series_swatches_without_altering_ref_line_or_dumbbell_swatches()
+{
+    use crate::charts::{
+        CartesianChrome, CategoryLineMark, CategoryLinePosition, FootballFieldInput,
+        FootballFieldMode, FootballFieldRangeInput, FootballFieldStyle, LineSeriesInput,
+        MultiScenarioLinesInput, render_football_field, render_multi_scenario_lines,
+    };
+    use crate::spec::{
+        EndLabelMode, LineGapMode, LineInterpolation, MarkLabelPlacement, SeriesEmphasis,
+        SeriesMarker,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let default_theme = sample_theme();
+    let mut custom_theme = sample_theme();
+    custom_theme.line_widths.regular.secondary = pt(2.8);
+
+    let vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+
+    // 1. Series line chart with referenceLine + categoryLine marks in legend:
+    //    series swatch tracks `regular.secondary` (1.4 -> 2.8pt), while reference/category marks
+    //    stay fixed at `REF_LINE_WIDTH_REGULAR` (1.0pt).
+    let line_spec = MultiScenarioLinesInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![LineSeriesInput {
+            name: "Series".to_owned(),
+            values: vec![Some(30.0), Some(50.0), Some(70.0)],
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker: SeriesMarker::None,
+            emphasis: SeriesEmphasis::Secondary,
+            marker_placement: None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Break,
+        interpolation: LineInterpolation::Linear,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: vec![
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 60.0,
+                label: Some("Target".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Legend),
+                color: Some(rgb(220, 38, 38)),
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::CategoryLine(CategoryLineMark {
+                category_index: 1,
+                position: CategoryLinePosition::Center,
+                label: Some("Event".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Legend),
+                color: Some(rgb(16, 185, 129)),
+                line_style: Some(StrokeStyle::Dotted),
+            }),
+        ],
+    };
+
+    let extract_top_line_swatches = |scene: &crate::charts::ChartScene| -> Vec<f32> {
+        crate::charts::tests::iter_unclipped_leaves(&scene.primitives)
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if start.y == end.y
+                        && start.y.get() < scene.plot_box.y().get()
+                        && (end.x.get() - start.x.get() - 16.0).abs() < 1e-2 =>
+                {
+                    Some(stroke.width.get())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+
+    let line_default =
+        render_multi_scenario_lines(&line_spec, vp, &default_theme, &shaper).unwrap();
+    let line_custom = render_multi_scenario_lines(&line_spec, vp, &custom_theme, &shaper).unwrap();
+    assert_eq!(
+        extract_top_line_swatches(&line_default.scene),
+        vec![1.4, 1.0, 1.0]
+    );
+    assert_eq!(
+        extract_top_line_swatches(&line_custom.scene),
+        vec![2.8, 1.0, 1.0]
+    );
+
+    // 2. FootballFieldStyle::Dumbbell range legend swatch stays fixed at 1.5pt even when
+    //    `theme.line_widths.regular.secondary` is customized to 2.8pt.
+    let dumbbell_spec = FootballFieldInput {
+        style: FootballFieldStyle::Dumbbell,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 80.0,
+                    high: 120.0,
+                    midpoint: Some(100.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 90.0,
+                    high: 130.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: Some("Range".to_owned()),
+        },
+        midpoint_color: None,
+        midpoint_label: None,
+        axis_label: None,
+        value_fmt: None,
+        x_lim: Some((60.0, 140.0)),
+        domain_mode: None,
+        show_values: true,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: Vec::new(),
+    };
+    let ff_default = render_football_field(&dumbbell_spec, vp, &default_theme, &shaper).unwrap();
+    let ff_custom = render_football_field(&dumbbell_spec, vp, &custom_theme, &shaper).unwrap();
+    assert_eq!(extract_top_line_swatches(&ff_default.scene), vec![1.5]);
+    assert_eq!(extract_top_line_swatches(&ff_custom.scene), vec![1.5]);
 }

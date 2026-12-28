@@ -100,6 +100,10 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
         "typography": {
             "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
             "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        },
+        "lineWidths": {
+            "regular": { "primary": 2.6, "secondary": 1.8, "muted": 1.05 },
+            "compact": { "primary": 2.0, "secondary": 1.35, "muted": 0.85 }
         }
     });
 
@@ -127,6 +131,10 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
     );
     assert_eq!(light_chart.theme.actual_color, rgba(0x25, 0x63, 0xeb, 0xff));
     assert_eq!(light_chart.theme.label_color, rgba(0x11, 0x18, 0x27, 0xff));
+    assert_eq!(
+        light_chart.theme.line_widths,
+        crate::charts::ChartLineWidths::default()
+    );
     let ChartRenderSpec::TimelineBars(ref light_tb) = light_chart.spec else {
         panic!("expected ChartRenderSpec::TimelineBars");
     };
@@ -144,6 +152,12 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
     assert_eq!(dark_chart.theme.label_color, rgba(0xf8, 0xfa, 0xfc, 0xff));
     assert_eq!(dark_chart.theme.callout_fill, rgba(0x0f, 0x17, 0x2a, 0xff));
     assert_eq!(dark_chart.theme.min_plot_size.width, pt(70.0));
+    assert_eq!(dark_chart.theme.line_widths.regular.primary, pt(2.6));
+    assert_eq!(dark_chart.theme.line_widths.regular.secondary, pt(1.8));
+    assert_eq!(dark_chart.theme.line_widths.regular.muted, pt(1.05));
+    assert_eq!(dark_chart.theme.line_widths.compact.primary, pt(2.0));
+    assert_eq!(dark_chart.theme.line_widths.compact.secondary, pt(1.35));
+    assert_eq!(dark_chart.theme.line_widths.compact.muted, pt(0.85));
     let ChartRenderSpec::TimelineBars(ref dark_tb) = dark_chart.spec else {
         panic!("expected ChartRenderSpec::TimelineBars");
     };

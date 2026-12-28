@@ -465,7 +465,9 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         LegendSwatch::Line {
             style: StrokeStyle::Solid,
             marker: Some(ChartMarkerShape::Circle),
-            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         }
     );
     assert_eq!(
@@ -473,7 +475,9 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         LegendSwatch::Line {
             style: StrokeStyle::Solid,
             marker: Some(ChartMarkerShape::TriangleUp),
-            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         }
     );
     assert_eq!(
@@ -481,7 +485,9 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         LegendSwatch::Line {
             style: StrokeStyle::Solid,
             marker: Some(ChartMarkerShape::Square),
-            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         }
     );
 
@@ -507,7 +513,9 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         LegendSwatch::Line {
             style: StrokeStyle::Solid,
             marker: Some(ChartMarkerShape::TriangleUp),
-            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         }
     );
 
@@ -1460,10 +1468,10 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
             _ => None,
         })
         .unwrap();
-    // N slot sits at ay - offset, so unmarked label y is closer to anchor (larger y) by (3.0 + 0.375) - 0.875 = 2.5pt.
+    // N slot sits at ay - offset, so unmarked label y is closer to anchor (larger y) by (3.0 + 0.375) - 0.7 = 2.675pt.
     assert!(
-        ((unmarked_y - marked_y) - 2.5).abs() < 1e-3,
-        "expected 2.5pt offset delta between marked and unmarked N label, got {}",
+        ((unmarked_y - marked_y) - 2.675).abs() < 1e-3,
+        "expected 2.675pt offset delta between marked and unmarked N label, got {}",
         unmarked_y - marked_y
     );
 
@@ -3638,7 +3646,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
     let vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
 
     // 1. Secondary muted lineOverlay keeps secondary Y ticks UNMUTED (full alpha 255),
-    //    renders stroke at 1.1pt with 0.50 alpha (128), showValues at weight 400 with muted_label_color
+    //    renders stroke at 0.95pt with 0.50 alpha (128), showValues at weight 400 with muted_label_color
     //    fallback, and interior showValues uses stroke-only offset under markerPlacement: Endpoints.
     let c_mut = rgb(140, 140, 140);
     let mut sec_muted = LineOverlayMark {
@@ -3706,7 +3714,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
         .expect("expected secondary 100% tick");
     assert_eq!(sec_tick.color.a, 255);
 
-    // Paint order in ClipRect: Muted stroke (1.1) & 2 endpoint markers (2.25) precede Primary stroke (2.5) & 1 last marker (3.5).
+    // Paint order in ClipRect: Muted stroke (0.95) & 2 endpoint markers (2.25) precede Primary stroke (2.0) & 1 last marker (3.5).
     let clipped = clipped_children(&out.scene.primitives);
     let overlay_prims: Vec<(&'static str, f32, u8)> = clipped
         .iter()
@@ -3725,10 +3733,10 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
     assert_eq!(
         overlay_prims,
         vec![
-            ("stroke", 1.1, 128),
+            ("stroke", 0.95, 128),
             ("marker", 2.25, 128),
             ("marker", 2.25, 128),
-            ("stroke", 2.5, 255),
+            ("stroke", 2.0, 255),
             ("marker", 3.5, 255),
         ]
     );
@@ -3818,10 +3826,10 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
         ys.sort_by(|a, b| a.0.total_cmp(&b.0));
         ys[1].1
     };
-    // Unmarked interior N label sits closer to anchor (larger y) than marked N label by (3.5 + 0.375) - 1.25 = 2.625pt.
+    // Unmarked interior N label sits closer to anchor (larger y) than marked N label by (3.5 + 0.375) - 1.0 = 2.875pt.
     assert!(
-        ((mid_label_y(&out_ep) - mid_label_y(&out_all)) - 2.625).abs() < 1e-2,
-        "expected 2.625pt interior showValues offset delta, got {}",
+        ((mid_label_y(&out_ep) - mid_label_y(&out_all)) - 2.875).abs() < 1e-2,
+        "expected 2.875pt interior showValues offset delta, got {}",
         mid_label_y(&out_ep) - mid_label_y(&out_all)
     );
 
@@ -3945,4 +3953,185 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
         render_timeline_bars(&bad_tb, vp, &theme, &shaper),
         Err(ChartError::InvalidInput { field: "marks", .. })
     ));
+}
+
+#[test]
+fn line_overlay_uses_custom_theme_line_widths_updates_label_offset_and_caps_legend_swatch() {
+    use crate::charts::{CartesianChrome, ChartLineWidthScale, ChartLineWidths, SeriesEmphasis};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let default_theme = sample_theme();
+    let mut custom_theme = sample_theme();
+    custom_theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(4.0),
+            secondary: pt(2.2),
+            muted: pt(1.2),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(2.2),
+            secondary: pt(1.5),
+            muted: pt(0.9),
+        },
+    };
+
+    let mut pri_overlay = primary_overlay(vec![Some(60.0), Some(75.0), Some(85.0)]);
+    pri_overlay.emphasis = SeriesEmphasis::Primary;
+    pri_overlay.marker = SeriesMarker::None;
+    pri_overlay.label = Some("Target".to_owned());
+    pri_overlay.show_values = true;
+
+    let tb = TimelineBarsInput {
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        values: vec![15.0, 20.0, 25.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        highlights: Vec::new(),
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: vec![ChartMark::LineOverlay(pri_overlay)],
+    };
+
+    let reg_vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+    let cmp_vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
+
+    let out_default_reg = render_timeline_bars(&tb, reg_vp, &default_theme, &shaper).unwrap();
+    let out_custom_reg = render_timeline_bars(&tb, reg_vp, &custom_theme, &shaper).unwrap();
+    let out_custom_cmp = render_timeline_bars(&tb, cmp_vp, &custom_theme, &shaper).unwrap();
+
+    assert!(out_default_reg.diagnostics.is_empty());
+    assert!(out_custom_reg.diagnostics.is_empty());
+    assert!(out_custom_cmp.diagnostics.is_empty());
+
+    let stroke_width_of = |scene: &crate::charts::ChartScene| {
+        clipped_children(&scene.primitives)
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Path {
+                    stroke: Some(s), ..
+                } => Some(s.width.get()),
+                _ => None,
+            })
+            .expect("expected lineOverlay Path stroke")
+    };
+    assert_eq!(stroke_width_of(&out_default_reg.scene), 2.0);
+    assert_eq!(stroke_width_of(&out_custom_reg.scene), 4.0);
+    assert_eq!(stroke_width_of(&out_custom_cmp.scene), 2.2);
+
+    // Markerless showValues N-slot label moves upward by exact half-stroke delta: 0.5 * (4.0 - 2.0) = 1.0pt.
+    let find_val_y = |scene: &crate::charts::ChartScene, content: &str| {
+        scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == content && t.weight == 600 => {
+                    Some(t.position.y.get())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected showValues label `{content}`"))
+    };
+    let default_y = find_val_y(&out_default_reg.scene, "75");
+    let custom_y = find_val_y(&out_custom_reg.scene, "75");
+    assert!(
+        ((default_y - custom_y) - 1.0).abs() < 1e-3,
+        "expected 1.0pt upward shift from 2.0pt -> 4.0pt stroke, got {}",
+        default_y - custom_y
+    );
+
+    // Legend swatch for `regular.primary = 4.0pt` caps cleanly at `3.0pt`.
+    let custom_swatch_w =
+        crate::charts::tests::iter_unclipped_leaves(&out_custom_reg.scene.primitives)
+            .find_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if start.y == end.y
+                        && start.y.get() < out_custom_reg.scene.plot_box.y().get()
+                        && (end.x.get() - start.x.get() - 16.0).abs() < 1e-2 =>
+                {
+                    Some(stroke.width.get())
+                }
+                _ => None,
+            })
+            .expect("expected Target legend line swatch");
+    assert_eq!(custom_swatch_w, 3.0);
+
+    // Thick custom stroke exceeding marker_obstacle_extent (`8.0pt` muted -> half_stroke 4.0pt >
+    // circle muted outer radius `2.25 + 0.375 = 2.625pt`) clamps marked label clearance to
+    // `half_stroke + label_gap`, matching unmarked clearance instead of dipping inside the stroke.
+    let mut thick_muted_theme = sample_theme();
+    thick_muted_theme.line_widths.regular.muted = pt(8.0);
+    let make_muted_overlay = |marker: SeriesMarker| TimelineBarsInput {
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![Some(55.0), Some(65.0), Some(55.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker,
+            emphasis: SeriesEmphasis::Muted,
+            marker_placement: None,
+            interpolation: crate::spec::LineInterpolation::Linear,
+            show_values: true,
+        })],
+        legend_loc: Some(ChartLegendLoc::None),
+        ..tb.clone()
+    };
+    let find_muted_mid_y = |scene: &crate::charts::ChartScene| {
+        let plot_left = scene.plot_box.x().get();
+        scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.content == "65" && t.weight == 400 && t.position.x.get() > plot_left =>
+                {
+                    Some(t.position.y.get())
+                }
+                _ => None,
+            })
+            .expect("expected muted showValues label `65`")
+    };
+    let marked_default = render_timeline_bars(
+        &make_muted_overlay(SeriesMarker::Circle),
+        reg_vp,
+        &default_theme,
+        &shaper,
+    )
+    .unwrap();
+    let marked_thick = render_timeline_bars(
+        &make_muted_overlay(SeriesMarker::Circle),
+        reg_vp,
+        &thick_muted_theme,
+        &shaper,
+    )
+    .unwrap();
+    let unmarked_thick = render_timeline_bars(
+        &make_muted_overlay(SeriesMarker::None),
+        reg_vp,
+        &thick_muted_theme,
+        &shaper,
+    )
+    .unwrap();
+    let y_marked_default = find_muted_mid_y(&marked_default.scene);
+    let y_marked_thick = find_muted_mid_y(&marked_thick.scene);
+    let y_unmarked_thick = find_muted_mid_y(&unmarked_thick.scene);
+    // Expected upward shift from marker extent (2.25 + 0.375 = 2.625pt) to half_stroke (4.0pt) is 1.375pt.
+    assert!(
+        ((y_marked_default - y_marked_thick) - 1.375).abs() < 1e-3,
+        "expected marked N label to expand by 1.375pt when half_stroke (4.0pt) > marker_extent (2.625pt), got {}",
+        y_marked_default - y_marked_thick
+    );
+    assert!(
+        (y_marked_thick - y_unmarked_thick).abs() < 1e-3,
+        "marked clearance ({y_marked_thick}) must match unmarked clearance ({y_unmarked_thick}) when half_stroke dominates"
+    );
 }

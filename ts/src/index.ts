@@ -364,6 +364,8 @@ export type {
   CellFillSpec,
   ChartCompactThresholdsSpec,
   ChartLegendLoc,
+  ChartLineWidthScaleSpec,
+  ChartLineWidthsSpec,
   ChartMarkSpec,
   ChartMarkerShape,
   ChartMinPlotSizeSpec,
@@ -514,6 +516,8 @@ export { appendFallbackFonts, extendTheme, theme } from "./theme.js";
 
 export type {
   ChartCompactThresholdsPatch,
+  ChartLineWidthScalePatch,
+  ChartLineWidthsPatch,
   ChartMinPlotSizePatch,
   ChartThemeInput,
   ChartThemePatch,

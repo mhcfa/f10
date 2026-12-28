@@ -8182,3 +8182,276 @@ describe("Editorial Tier 1a (Scenarios 1–9): E2E WASM frame subtraction, top X
     );
   });
 });
+
+function makeLineWidthsE2eDoc(activeTheme: ThemeSpec) {
+  return document({
+    defaultPageSize: pageSize("16:9", "landscape"),
+    themes: { light: activeTheme },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "line-widths", fill: "canvas" },
+        box(
+          { padding: 20 },
+          grid(
+            {
+              cols: 2,
+              rows: [{ type: "fr", weight: 1 }],
+              colGap: 20,
+              align: "stretch",
+              valign: "stretch",
+            },
+            [
+              gridItem(
+                { col: 0, row: 0 },
+                stack({ gap: 16, align: "stretch" }, [
+                  box(
+                    { height: 260 },
+                    chart(
+                      multiScenarioLines({
+                        categories: ["Q1", "Q2", "Q3", "Q4"],
+                        series: [
+                          lineSeries("Lead", [40, 58, 72, 90], { emphasis: "primary" }),
+                          lineSeries("Base", [30, 42, 50, 62], { emphasis: "secondary" }),
+                          lineSeries("Peer", [22, 26, 30, 35], { emphasis: "muted" }),
+                        ],
+                        yLim: [0, 100],
+                        endLabels: "none",
+                        legendLoc: "top",
+                      }),
+                      { label: "regular-lines" },
+                    ),
+                  ),
+                  box(
+                    { width: 240, height: 140 },
+                    chart(
+                      xyLines({
+                        series: [
+                          xyLineSeries(
+                            "Fast",
+                            [
+                              { x: 0, y: 20 },
+                              { x: 50, y: 65 },
+                              { x: 100, y: 92 },
+                            ],
+                            { emphasis: "primary", marker: "none" },
+                          ),
+                          xyLineSeries(
+                            "Slow",
+                            [
+                              { x: 0, y: 15 },
+                              { x: 50, y: 30 },
+                              { x: 100, y: 45 },
+                            ],
+                            { emphasis: "muted", marker: "none" },
+                          ),
+                        ],
+                        xLim: [0, 100],
+                        yLim: [0, 100],
+                        endLabels: "none",
+                        legendLoc: "none",
+                      }),
+                      { label: "compact-xy" },
+                    ),
+                  ),
+                ]),
+              ),
+              gridItem(
+                { col: 1, row: 0 },
+                chart(
+                  timelineBars({
+                    categories: ["FY22", "FY23", "FY24", "FY25"],
+                    values: [100, 130, 165, 210],
+                    yLim: [0, 260],
+                    legendLoc: "top",
+                    marks: [
+                      lineOverlay({
+                        values: [115, 148, 185, 232],
+                        axis: { type: "primary" },
+                        label: "Target",
+                        emphasis: "primary",
+                        marker: "none",
+                        showValues: true,
+                      }),
+                      growthArrow({
+                        startIndex: 0,
+                        endIndex: 3,
+                        startValue: 100,
+                        endValue: 210,
+                        label: "+110%",
+                      }),
+                    ],
+                  }),
+                  { label: "overlay-bars" },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  });
+}
+
+describe("Configurable Chart Line Widths (WASM E2E parity & Pass 1 validation)", () => {
+  it("matches explicit editorial defaults byte-for-bit, applies custom lineWidths across viewports, and enforces Pass 1 validation", () => {
+    const baseLight = makeLightTheme();
+    const explicitDefaultsTheme = extendTheme(baseLight, {
+      chart: {
+        lineWidths: {
+          regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+          compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+        },
+      },
+    });
+    const customTheme = extendTheme(baseLight, {
+      chart: {
+        lineWidths: {
+          regular: { primary: 4.0, secondary: 2.2, muted: 1.2 },
+          compact: { primary: 2.2, secondary: 1.5, muted: 0.9 },
+        },
+      },
+    });
+    const resetTheme = extendTheme(customTheme, {
+      chart: { lineWidths: null },
+    });
+
+    using compiledOmitted = compile(makeLineWidthsE2eDoc(baseLight));
+    using compiledExplicitDefaults = compile(makeLineWidthsE2eDoc(explicitDefaultsTheme));
+    using compiledReset = compile(makeLineWidthsE2eDoc(resetTheme));
+    using compiledCustomA = compile(makeLineWidthsE2eDoc(customTheme));
+    using compiledCustomB = compile(makeLineWidthsE2eDoc(customTheme));
+
+    expect(compiledOmitted.diagnostics()).toEqual([]);
+    expect(compiledExplicitDefaults.diagnostics()).toEqual([]);
+    expect(compiledReset.diagnostics()).toEqual([]);
+    expect(compiledCustomA.diagnostics()).toEqual([]);
+
+    const pdfOmitted = compiledOmitted.emitPdf();
+    const pptxOmitted = compiledOmitted.emitPptx();
+    const pngOmitted = compiledOmitted.emitPng(1, { size: { type: "scale", scale: 1 } });
+
+    // Omitted, explicit editorial defaults, and `null`-reset themes emit byte-identical outputs.
+    expect(
+      Buffer.compare(Buffer.from(pdfOmitted), Buffer.from(compiledExplicitDefaults.emitPdf())),
+    ).toBe(0);
+    expect(
+      Buffer.compare(Buffer.from(pptxOmitted), Buffer.from(compiledExplicitDefaults.emitPptx())),
+    ).toBe(0);
+    expect(
+      Buffer.compare(
+        Buffer.from(pngOmitted),
+        Buffer.from(compiledExplicitDefaults.emitPng(1, { size: { type: "scale", scale: 1 } })),
+      ),
+    ).toBe(0);
+
+    expect(Buffer.compare(Buffer.from(pdfOmitted), Buffer.from(compiledReset.emitPdf()))).toBe(0);
+    expect(Buffer.compare(Buffer.from(pptxOmitted), Buffer.from(compiledReset.emitPptx()))).toBe(0);
+    expect(
+      Buffer.compare(
+        Buffer.from(pngOmitted),
+        Buffer.from(compiledReset.emitPng(1, { size: { type: "scale", scale: 1 } })),
+      ),
+    ).toBe(0);
+
+    // Custom lineWidths produces deterministic outputs distinct from the defaults across PDF/PPTX/PNG.
+    const pdfCustomA = compiledCustomA.emitPdf();
+    const pptxCustomA = compiledCustomA.emitPptx();
+    const pngCustomA = compiledCustomA.emitPng(1, { size: { type: "scale", scale: 1 } });
+
+    expect(Buffer.compare(Buffer.from(pdfCustomA), Buffer.from(compiledCustomB.emitPdf()))).toBe(0);
+    expect(Buffer.compare(Buffer.from(pptxCustomA), Buffer.from(compiledCustomB.emitPptx()))).toBe(
+      0,
+    );
+    expect(
+      Buffer.compare(
+        Buffer.from(pngCustomA),
+        Buffer.from(compiledCustomB.emitPng(1, { size: { type: "scale", scale: 1 } })),
+      ),
+    ).toBe(0);
+
+    expect(Buffer.compare(Buffer.from(pdfCustomA), Buffer.from(pdfOmitted))).not.toBe(0);
+    expect(Buffer.compare(Buffer.from(pptxCustomA), Buffer.from(pptxOmitted))).not.toBe(0);
+    expect(Buffer.compare(Buffer.from(pngCustomA), Buffer.from(pngOmitted))).not.toBe(0);
+
+    // Pass 1 validation rejects non-positive, non-finite, missing subfields, and unknown keys.
+    const zeroCompactMuted = extendTheme(explicitDefaultsTheme, {
+      chart: { lineWidths: { compact: { muted: 0 } } },
+    });
+    expectF10Error(
+      () => compile(makeLineWidthsE2eDoc(zeroCompactMuted)),
+      "INVALID_VALUE",
+      'themes["light"].chart.lineWidths.compact.muted',
+    );
+
+    const negRegularPrimary = extendTheme(explicitDefaultsTheme, {
+      chart: { lineWidths: { regular: { primary: -1.5 } } },
+    });
+    expectF10Error(
+      () => compile(makeLineWidthsE2eDoc(negRegularPrimary)),
+      "INVALID_VALUE",
+      'themes["light"].chart.lineWidths.regular.primary',
+    );
+
+    const rawDocWithLineWidths = (lineWidths: unknown) => ({
+      ...makeLineWidthsE2eDoc(baseLight),
+      themes: {
+        light: {
+          ...baseLight,
+          chart: {
+            ...baseLight.chart,
+            lineWidths,
+          },
+        },
+      },
+    });
+
+    expectF10Error(
+      () =>
+        Reflect.apply(compile, undefined, [
+          rawDocWithLineWidths({
+            regular: { primary: Number.NaN, secondary: 1.4, muted: 0.95 },
+            compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+          }),
+        ]),
+      "INVALID_VALUE",
+      'themes["light"].chart.lineWidths.regular.primary',
+    );
+
+    expectF10Error(
+      () =>
+        Reflect.apply(compile, undefined, [
+          rawDocWithLineWidths({
+            regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+            compact: { primary: 1.6, secondary: 1.15, muted: Number.POSITIVE_INFINITY },
+          }),
+        ]),
+      "INVALID_VALUE",
+      'themes["light"].chart.lineWidths.compact.muted',
+    );
+
+    for (const badRawLineWidths of [
+      {
+        regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+      },
+      {
+        regular: { primary: 2.0, secondary: 1.4 },
+        compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+      },
+      {
+        regular: { primary: 2.0, secondary: 1.4, muted: 0.95, extra: 1.0 },
+        compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+      },
+      {
+        regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+        compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+        extra: true,
+      },
+    ]) {
+      expectF10Error(
+        () => Reflect.apply(compile, undefined, [rawDocWithLineWidths(badRawLineWidths)]),
+        "INVALID_JSON",
+      );
+    }
+  });
+});

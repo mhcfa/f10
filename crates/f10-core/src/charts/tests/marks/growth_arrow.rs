@@ -4865,3 +4865,171 @@ fn growth_arrow_frame_pad_probe_propagates_frame_validation_errors() {
         "expected invalid frame_spec error to propagate immediately, got {res:?}"
     );
 }
+
+#[test]
+fn growth_arrow_overlay_clearance_tracks_custom_theme_line_widths() {
+    use crate::charts::{
+        ChartLineWidthScale, ChartLineWidths, LineOverlayAxis, LineOverlayMark, SeriesEmphasis,
+        SeriesMarker,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+
+    let mut thin_theme = sample_theme();
+    thin_theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(1.0),
+            secondary: pt(1.0),
+            muted: pt(1.0),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(1.0),
+            secondary: pt(1.0),
+            muted: pt(1.0),
+        },
+    };
+    let mut thick_theme = sample_theme();
+    thick_theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(8.0),
+            secondary: pt(8.0),
+            muted: pt(8.0),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(8.0),
+            secondary: pt(8.0),
+            muted: pt(8.0),
+        },
+    };
+
+    for (show_values, peak) in [(false, 90.0_f64), (true, 82.0_f64)] {
+        let make_frame = || CartesianFrameSpec {
+            orientation: ChartOrientation::Vertical,
+            categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+            domain_values: vec![0.0, 40.0, 60.0],
+            extra_domain_values: Vec::new(),
+            domain_mode: ValueDomainMode::ZeroAnchored,
+            explicit_lim: Some((0.0, 100.0)),
+            band_padding: 0.25,
+            axis_label: None,
+            value_fmt: None,
+            secondary_axis: None,
+            forecast_start: None,
+            forecast_tick_color: None,
+            category_tick_step: None,
+            legend_entries: Vec::new(),
+            legend_loc: None,
+            legend_ncol: None,
+            top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
+            right_pad: Pt::ZERO,
+            left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
+        };
+        let marks = vec![
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![Some(peak - 5.0), Some(peak), Some(peak - 5.0)],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: None,
+                interpolation: crate::spec::LineInterpolation::Linear,
+                show_values,
+            }),
+            arrow(0, 2, 40.0, 60.0, "+50%", None),
+        ];
+
+        let mut thin_frame = make_frame();
+        let mut thick_frame = make_frame();
+        let mut missing = Vec::new();
+        crate::charts::marks::apply_growth_arrow_frame_pads(
+            &mut thin_frame,
+            &marks,
+            crate::charts::marks::GrowthArrowPadOptions {
+                clustered_series_count: None,
+                primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            },
+            thin_theme.resolve_viewport(vp).unwrap(),
+            &thin_theme,
+            &shaper,
+            &mut missing,
+        )
+        .unwrap();
+        crate::charts::marks::apply_growth_arrow_frame_pads(
+            &mut thick_frame,
+            &marks,
+            crate::charts::marks::GrowthArrowPadOptions {
+                clustered_series_count: None,
+                primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            },
+            thick_theme.resolve_viewport(vp).unwrap(),
+            &thick_theme,
+            &shaper,
+            &mut missing,
+        )
+        .unwrap();
+        assert!(
+            thick_frame.top_pad > thin_frame.top_pad,
+            "show_values={show_values}: thicker custom lineWidths must reserve strictly more top_pad (thick={}, thin={})",
+            thick_frame.top_pad.get(),
+            thin_frame.top_pad.get()
+        );
+
+        // Marked overlay points (`SeriesMarker::Circle` at `Muted` emphasis: marker extent = 2.625pt)
+        // must also expand top_pad when custom `half_stroke` (`0.5 * 8.0 = 4.0pt`) exceeds marker extent.
+        let marked_marks = vec![
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![Some(peak - 5.0), Some(peak), Some(peak - 5.0)],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Muted,
+                marker_placement: None,
+                interpolation: crate::spec::LineInterpolation::Linear,
+                show_values,
+            }),
+            arrow(0, 2, 40.0, 60.0, "+50%", None),
+        ];
+        let mut marked_thin_frame = make_frame();
+        let mut marked_thick_frame = make_frame();
+        crate::charts::marks::apply_growth_arrow_frame_pads(
+            &mut marked_thin_frame,
+            &marked_marks,
+            crate::charts::marks::GrowthArrowPadOptions {
+                clustered_series_count: None,
+                primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            },
+            thin_theme.resolve_viewport(vp).unwrap(),
+            &thin_theme,
+            &shaper,
+            &mut missing,
+        )
+        .unwrap();
+        crate::charts::marks::apply_growth_arrow_frame_pads(
+            &mut marked_thick_frame,
+            &marked_marks,
+            crate::charts::marks::GrowthArrowPadOptions {
+                clustered_series_count: None,
+                primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            },
+            thick_theme.resolve_viewport(vp).unwrap(),
+            &thick_theme,
+            &shaper,
+            &mut missing,
+        )
+        .unwrap();
+        assert!(
+            marked_thick_frame.top_pad > marked_thin_frame.top_pad,
+            "show_values={show_values}: marked overlay with half_stroke > marker_extent must reserve strictly more top_pad (thick={}, thin={})",
+            marked_thick_frame.top_pad.get(),
+            marked_thin_frame.top_pad.get()
+        );
+    }
+}

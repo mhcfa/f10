@@ -18,7 +18,8 @@ mod xy;
 
 use crate::charts::bars::ClusterSlotLayout;
 use crate::charts::cartesian::{
-    CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
+    CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendLineStroke,
+    LegendSwatch,
 };
 use crate::charts::multi_scenario_lines::series::validate_series_marker_placement;
 use crate::charts::scales::{
@@ -62,7 +63,8 @@ pub(crate) use self::point_marker::{
     point_marker_label_candidates,
 };
 pub(crate) use self::reference_line::{
-    REF_LINE_AVOID_PAD_PT, count_vertical_ref_line_crossings, ref_line_stroke_width_pt,
+    REF_LINE_AVOID_PAD_PT, REF_LINE_WIDTH_REGULAR, count_vertical_ref_line_crossings,
+    ref_line_stroke_width_pt,
 };
 use self::render::render_overlay_marks;
 pub(crate) use self::scoring::{
@@ -325,7 +327,7 @@ pub(super) fn reference_line_legend_entry(
         swatch: LegendSwatch::Line {
             style: line_style.unwrap_or(StrokeStyle::Dashed),
             marker: None,
-            emphasis: SeriesEmphasis::Secondary,
+            stroke: LegendLineStroke::Fixed(REF_LINE_WIDTH_REGULAR),
         },
     })
 }
@@ -436,7 +438,7 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
                         swatch: LegendSwatch::Line {
                             style: style.line_style,
                             marker: style.marker,
-                            emphasis: style.emphasis,
+                            stroke: LegendLineStroke::Emphasis(style.emphasis),
                         },
                     });
                 }

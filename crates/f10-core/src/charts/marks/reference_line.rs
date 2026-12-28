@@ -27,8 +27,8 @@ use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
 
-const REF_LINE_WIDTH_REGULAR_PT: f64 = 1.0;
-const REF_LINE_WIDTH_COMPACT_PT: f64 = 0.75;
+pub(crate) const REF_LINE_WIDTH_REGULAR: Pt = Pt::from_positive_const(1.0);
+const REF_LINE_WIDTH_COMPACT: Pt = Pt::from_positive_const(0.75);
 
 /// Horizontal clearance padding around a vertical `referenceLine` stroke when testing whether
 /// an outside horizontal bar label should relocate inside its host bar (`0.5 * stroke_w + 1.5pt`).
@@ -36,9 +36,9 @@ pub(crate) const REF_LINE_AVOID_PAD_PT: f64 = 1.5;
 
 pub(crate) const fn ref_line_stroke_width_pt(resolved_vp: ResolvedChartViewport) -> f64 {
     if resolved_vp.is_compact {
-        REF_LINE_WIDTH_COMPACT_PT
+        REF_LINE_WIDTH_COMPACT.get() as f64
     } else {
-        REF_LINE_WIDTH_REGULAR_PT
+        REF_LINE_WIDTH_REGULAR.get() as f64
     }
 }
 

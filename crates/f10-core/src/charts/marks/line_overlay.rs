@@ -23,8 +23,8 @@ use crate::charts::multi_scenario_lines::category_center;
 use crate::charts::multi_scenario_lines::series::{
     EMPHASIS_PAINT_TIERS, MARKER_HALO_STROKE_PT, SparseLineSeriesView, clamped_sparse_marker_aabb,
     emit_sparse_markers, emit_sparse_polyline, emphasis_color, emphasis_label_fallback_color,
-    emphasis_label_weight, emphasis_marker_radius_pt, emphasis_stroke_width_pt,
-    marker_obstacle_extent, should_draw_series_marker, sparse_non_null_bounds,
+    emphasis_label_weight, emphasis_marker_radius_pt, marker_obstacle_extent,
+    should_draw_series_marker, sparse_non_null_bounds,
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
@@ -32,7 +32,7 @@ use crate::charts::scene::{
     pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::ChartTarget;
-use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
+use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::format::format_number;
 use crate::geometry::Point;
 use crate::spec::{
@@ -305,16 +305,19 @@ fn line_overlay_label_candidates(
 pub(super) fn line_overlay_label_offset_pt(
     marker: Option<ChartMarkerShape>,
     emphasis: SeriesEmphasis,
-    is_compact: bool,
+    resolved_vp: ResolvedChartViewport,
 ) -> f64 {
-    let label_gap = mark_label_gap_pt(is_compact);
-    match marker {
-        Some(shape) => {
-            marker_obstacle_extent(shape, emphasis_marker_radius_pt(emphasis, is_compact))
-                + label_gap
-        }
-        None => 0.5 * emphasis_stroke_width_pt(emphasis, is_compact) + label_gap,
-    }
+    let label_gap = mark_label_gap_pt(resolved_vp.is_compact);
+    let half_stroke = 0.5 * f64::from(resolved_vp.line_widths.for_emphasis(emphasis).get());
+    let anchor_extent = match marker {
+        Some(shape) => marker_obstacle_extent(
+            shape,
+            emphasis_marker_radius_pt(emphasis, resolved_vp.is_compact),
+        )
+        .max(half_stroke),
+        None => half_stroke,
+    };
+    anchor_extent + label_gap
 }
 
 /// Geometry and splice index returned by `render_line_overlays` for downstream marks.
@@ -522,8 +525,7 @@ pub(super) fn render_line_overlays(
     // 3a-3b. Emit clipped polylines then clipped haloed markers per emphasis tier
     //        (`Muted` -> `Secondary` -> `Primary`) in authored declaration order within each tier.
     for tier in EMPHASIS_PAINT_TIERS {
-        let line_width_pt =
-            pt_non_neg_from_f64("line.width", emphasis_stroke_width_pt(tier, is_compact))?;
+        let line_width_pt = ctx.resolved_viewport.line_widths.for_emphasis(tier);
         let marker_radius_f64 = emphasis_marker_radius_pt(tier, is_compact);
         let marker_radius_pt = pt_non_neg_from_f64("marker.radius", marker_radius_f64)?;
 
@@ -627,7 +629,8 @@ pub(super) fn render_line_overlays(
             let point_marker = style.marker.filter(|_| {
                 should_draw_series_marker(cat_idx, first_idx, last_idx, style.marker_placement)
             });
-            let offset = line_overlay_label_offset_pt(point_marker, style.emphasis, is_compact);
+            let offset =
+                line_overlay_label_offset_pt(point_marker, style.emphasis, ctx.resolved_viewport);
             let formatted = format_number(val, value_fmt)?;
             let ax = f64::from(category_center(ctx, cat_idx)?.get());
             let ay = f64::from(scale.map(val)?.get());

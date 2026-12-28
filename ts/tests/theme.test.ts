@@ -620,6 +620,13 @@ function makeChartTheme(): ChartThemeSpec {
   };
 }
 
+function makeSampleLineWidths() {
+  return {
+    regular: { primary: 2.2, secondary: 1.5, muted: 1.0 },
+    compact: { primary: 1.7, secondary: 1.2, muted: 0.85 },
+  };
+}
+
 function makeBaseThemeWithChart(): ThemeSpec {
   return extendTheme(makeBaseTheme(), { chart: makeChartTheme() });
 }
@@ -1024,6 +1031,224 @@ describe("Scenario 3: ThemeSpec.chart creation, merging, clearing, and preservat
     expect(patched.chart?.negativeColor).toBe("#ef4444");
     expect(patched.chart?.mutedBarColor).toBe("#737373");
     expect(base.chart?.positiveColor).toBe("#166534");
+  });
+
+  it("supports optional chart.lineWidths in theme(), extendTheme() merge/reset/completeness, and appendFallbackFonts()", () => {
+    // 1. Omitted lineWidths stays omitted in theme() and extendTheme().
+    const baseWithoutLw = makeBaseThemeWithChart();
+    expect(baseWithoutLw.chart).toBeDefined();
+    expect(Object.hasOwn(baseWithoutLw.chart ?? {}, "lineWidths")).toBe(false);
+    const touchedWithoutLw = extendTheme(baseWithoutLw, { chart: { labelColor: "ink" } });
+    expect(Object.hasOwn(touchedWithoutLw.chart ?? {}, "lineWidths")).toBe(false);
+
+    // 2. theme() with all 6 lineWidths deep-clones immutably and normalizes -0 -> +0.
+    const regularInput = { primary: 2.2, secondary: 1.5, muted: -0 };
+    const compactInput = { primary: 1.7, secondary: 1.2, muted: 0.85 };
+    const built = theme({
+      colors: {
+        bg: "#ffffff",
+        surface: "#f8fafc",
+        ink: "#111827",
+        accent: "#1d4ed8",
+        border: "#cbd5e1",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 14, color: "ink" },
+      },
+      chart: {
+        ...makeChartTheme(),
+        lineWidths: { regular: regularInput, compact: compactInput },
+      },
+    });
+    regularInput.primary = 99;
+    compactInput.muted = 99;
+    expect(built.chart?.lineWidths).toEqual({
+      regular: { primary: 2.2, secondary: 1.5, muted: 0 },
+      compact: { primary: 1.7, secondary: 1.2, muted: 0.85 },
+    });
+    expect(Object.is(built.chart?.lineWidths?.regular.muted, 0)).toBe(true);
+
+    // 3. Introducing complete 6-field lineWidths onto a theme without lineWidths succeeds.
+    const introduced = extendTheme(baseWithoutLw, {
+      chart: { lineWidths: makeSampleLineWidths() },
+    });
+    expect(introduced.chart?.lineWidths).toEqual(makeSampleLineWidths());
+    expect(Object.hasOwn(baseWithoutLw.chart ?? {}, "lineWidths")).toBe(false);
+
+    // 4. Partial merge onto a base that has lineWidths merges only patched tiers immutably.
+    const baseWithLw = introduced;
+    const baseWithLwSnapshot = structuredClone(baseWithLw);
+    const merged = extendTheme(baseWithLw, {
+      chart: {
+        lineWidths: {
+          regular: { primary: 3.5 },
+          compact: { muted: 0.7 },
+        },
+      },
+    });
+    expect(baseWithLw).toEqual(baseWithLwSnapshot);
+    expect(merged.chart?.lineWidths).toEqual({
+      regular: { primary: 3.5, secondary: 1.5, muted: 1.0 },
+      compact: { primary: 1.7, secondary: 1.2, muted: 0.7 },
+    });
+    expect(merged.chart?.lineWidths).not.toBe(baseWithLw.chart?.lineWidths);
+    expect(merged.chart?.lineWidths?.regular).not.toBe(baseWithLw.chart?.lineWidths?.regular);
+    expect(merged.chart?.lineWidths?.compact).not.toBe(baseWithLw.chart?.lineWidths?.compact);
+
+    // 5. Omitting patch.chart or patch.chart.lineWidths preserves lineWidths as a fresh clone.
+    const preservedA = extendTheme(baseWithLw, { colors: { accent: "#2563eb" } });
+    expect(preservedA.chart?.lineWidths).toEqual(baseWithLw.chart?.lineWidths);
+    expect(preservedA.chart?.lineWidths).not.toBe(baseWithLw.chart?.lineWidths);
+    expect(preservedA.chart?.lineWidths?.regular).not.toBe(baseWithLw.chart?.lineWidths?.regular);
+
+    const preservedB = extendTheme(baseWithLw, { chart: { labelColor: "ink" } });
+    expect(preservedB.chart?.lineWidths).toEqual(baseWithLw.chart?.lineWidths);
+    expect(preservedB.chart?.lineWidths).not.toBe(baseWithLw.chart?.lineWidths);
+
+    const preservedCjk = appendFallbackFonts(baseWithLw, { sans: ["Test CJK"] });
+    expect(preservedCjk.chart?.lineWidths).toEqual(baseWithLw.chart?.lineWidths);
+    expect(preservedCjk.chart?.lineWidths).not.toBe(baseWithLw.chart?.lineWidths);
+    expect(preservedCjk.chart?.lineWidths?.compact).not.toBe(baseWithLw.chart?.lineWidths?.compact);
+
+    // 6. lineWidths: null resets/deletes lineWidths in extendTheme(), without mutating base.
+    const reset = extendTheme(baseWithLw, { chart: { lineWidths: null } });
+    expect(Object.hasOwn(reset.chart ?? {}, "lineWidths")).toBe(false);
+    expect(reset.chart?.lineWidths).toBeUndefined();
+    expect(baseWithLw).toEqual(baseWithLwSnapshot);
+
+    const resetAlreadyOmitted = extendTheme(baseWithoutLw, { chart: { lineWidths: null } });
+    expect(Object.hasOwn(resetAlreadyOmitted.chart ?? {}, "lineWidths")).toBe(false);
+
+    const addedWithNullReset = extendTheme(makeBaseTheme(), {
+      chart: { ...makeChartTheme(), lineWidths: null },
+    });
+    expect(Object.hasOwn(addedWithNullReset.chart ?? {}, "lineWidths")).toBe(false);
+
+    // 7. Rejects lineWidths: null in theme().
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(theme, undefined, [
+          {
+            colors: baseWithoutLw.colors,
+            fonts: baseWithoutLw.fonts,
+            textStyles: baseWithoutLw.textStyles,
+            chart: { ...makeChartTheme(), lineWidths: null },
+          },
+        ]),
+      "chart.lineWidths",
+    );
+
+    // 8. Rejects partial lineWidths when base omits lineWidths (both in theme() and extendTheme()).
+    for (const partial of [
+      {},
+      { regular: { primary: 2.0, secondary: 1.4, muted: 0.95 } },
+      {
+        regular: { primary: 2.0, secondary: 1.4 },
+        compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+      },
+      {
+        regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+        compact: { primary: 1.6 },
+      },
+    ]) {
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(theme, undefined, [
+            {
+              colors: baseWithoutLw.colors,
+              fonts: baseWithoutLw.fonts,
+              textStyles: baseWithoutLw.textStyles,
+              chart: { ...makeChartTheme(), lineWidths: partial },
+            },
+          ]),
+        "chart.lineWidths",
+      );
+      expectInvalidValueAt(
+        () =>
+          Reflect.apply(extendTheme, undefined, [
+            baseWithoutLw,
+            { chart: { lineWidths: partial } },
+          ]),
+        "chart.lineWidths",
+      );
+    }
+
+    // 9. Rejects unknown keys and null/non-object subfields with exact astPaths.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          baseWithLw,
+          { chart: { lineWidths: { extra: 1 } } },
+        ]),
+      "chart.lineWidths.extra",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          baseWithLw,
+          { chart: { lineWidths: { regular: { extra: 1 } } } },
+        ]),
+      "chart.lineWidths.regular.extra",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          baseWithLw,
+          { chart: { lineWidths: { compact: { extra: 1 } } } },
+        ]),
+      "chart.lineWidths.compact.extra",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(extendTheme, undefined, [baseWithLw, { chart: { lineWidths: 2 } }]),
+      "chart.lineWidths",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          baseWithLw,
+          { chart: { lineWidths: { regular: null } } },
+        ]),
+      "chart.lineWidths.regular",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(extendTheme, undefined, [
+          baseWithLw,
+          { chart: { lineWidths: { compact: null } } },
+        ]),
+      "chart.lineWidths.compact",
+    );
+
+    // 10. Rejects null and non-finite / f32-overflow numbers on all 6 lineWidths leaf fields.
+    const lwLeafPaths: readonly (readonly [string, (v: unknown) => unknown])[] = [
+      ["chart.lineWidths.regular.primary", (v) => ({ lineWidths: { regular: { primary: v } } })],
+      [
+        "chart.lineWidths.regular.secondary",
+        (v) => ({ lineWidths: { regular: { secondary: v } } }),
+      ],
+      ["chart.lineWidths.regular.muted", (v) => ({ lineWidths: { regular: { muted: v } } })],
+      ["chart.lineWidths.compact.primary", (v) => ({ lineWidths: { compact: { primary: v } } })],
+      [
+        "chart.lineWidths.compact.secondary",
+        (v) => ({ lineWidths: { compact: { secondary: v } } }),
+      ],
+      ["chart.lineWidths.compact.muted", (v) => ({ lineWidths: { compact: { muted: v } } })],
+    ];
+    for (const [expectedPath, makePatch] of lwLeafPaths) {
+      for (const bad of [
+        null,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        1e39,
+      ]) {
+        expectInvalidValueAt(
+          () => Reflect.apply(extendTheme, undefined, [baseWithLw, { chart: makePatch(bad) }]),
+          expectedPath,
+        );
+      }
+    }
   });
 });
 

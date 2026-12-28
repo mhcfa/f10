@@ -28,11 +28,11 @@ use std::cell::RefCell;
 use f10_fonts::DEFAULT_LATIN_FONTS;
 
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
-use crate::charts::theme::{ChartCompactThresholds, ChartMinPlotSize};
+use crate::charts::theme::{ChartCompactThresholds, ChartLineWidths, ChartMinPlotSize};
 use crate::charts::{
     CartesianFrameSpec, ChartLegendLoc, ChartMarkerShape, ChartOrientation, ChartPrimitive,
-    ChartText, ChartTheme, ChartTypography, ChartTypographyScale, LegendEntry, LegendSwatch,
-    TimelineBarsInput, ValueDomainMode,
+    ChartText, ChartTheme, ChartTypography, ChartTypographyScale, LegendEntry, LegendLineStroke,
+    LegendSwatch, TimelineBarsInput, ValueDomainMode,
 };
 use crate::fonts::FontSet;
 use crate::format::ValueFormatSpec;
@@ -107,6 +107,7 @@ pub(in crate::charts) fn sample_theme() -> ChartTheme {
                 legend_size: pt(7.0),
             },
         },
+        line_widths: ChartLineWidths::default(),
     }
 }
 
@@ -145,7 +146,7 @@ fn base_vertical_spec() -> CartesianFrameSpec {
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dashed,
                     marker: Some(ChartMarkerShape::Diamond),
-                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    stroke: LegendLineStroke::Emphasis(crate::spec::SeriesEmphasis::Secondary),
                 },
             },
         ],

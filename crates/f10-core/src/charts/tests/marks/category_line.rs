@@ -1246,7 +1246,9 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dotted,
                     marker: None,
-                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    stroke: crate::charts::LegendLineStroke::Fixed(
+                        crate::charts::marks::REF_LINE_WIDTH_REGULAR,
+                    ),
                 },
             },
             LegendEntry {
@@ -1255,7 +1257,9 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Solid,
                     marker: None,
-                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    stroke: crate::charts::LegendLineStroke::Fixed(
+                        crate::charts::marks::REF_LINE_WIDTH_REGULAR,
+                    ),
                 },
             },
             LegendEntry {
@@ -1264,7 +1268,9 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dashed,
                     marker: None,
-                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    stroke: crate::charts::LegendLineStroke::Fixed(
+                        crate::charts::marks::REF_LINE_WIDTH_REGULAR,
+                    ),
                 },
             },
         ]

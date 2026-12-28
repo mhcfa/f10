@@ -13,19 +13,20 @@ use serde::{Deserialize, Serialize};
 pub(crate) use chart::{
     AreaSeriesSpec, AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind,
     BubbleSizeLegendLoc, BubbleSizeLegendStyle, BubbleSpec, CalloutLeaderStyle, CalloutPointer,
-    CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
-    ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartVisibility, DonutSpec,
-    EndLabelMode, FootballFieldColorMode, FootballFieldSpec, FootballFieldStyle, GroupedBarsSpec,
-    GroupedHorizontalBarsSpec, GroupedTreemapSpec, GrowthArrowStyle, HorizontalBarsSpec,
-    LineGapMode, LineInterpolation, LineOverlayAxisSpec, MarkLabelPlacement, MarkerPlacement,
-    MultiScenarioLinesSpec, NumericScaleKind, PieLegendLoc, PieSliceSpec, PieSpec,
-    SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode,
-    SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaSpec,
-    StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TickUnitMode, TimelineBarsSpec,
-    TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapPercentBase, TreemapSort,
-    TreemapSpec, TreemapTiling, ValueDomainMode, ValueLabelPlacement, VarianceBridgeSpec,
-    XAxisPosition, XyAxis, XyBandSpanSpec, XyChartMarkSpec, XyGridlinesMode, XyLinesSpec,
-    XyTickMarksMode, XyZeroBaselineMode, resolve_marker_cycle,
+    CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartLineWidthScaleSpec,
+    ChartLineWidthsSpec, ChartMarkSpec, ChartMarkerShape, ChartNodeSpec, ChartSpec, ChartThemeSpec,
+    ChartTypographyScaleSpec, ChartVisibility, DonutSpec, EndLabelMode, FootballFieldColorMode,
+    FootballFieldSpec, FootballFieldStyle, GroupedBarsSpec, GroupedHorizontalBarsSpec,
+    GroupedTreemapSpec, GrowthArrowStyle, HorizontalBarsSpec, LineGapMode, LineInterpolation,
+    LineOverlayAxisSpec, MarkLabelPlacement, MarkerPlacement, MultiScenarioLinesSpec,
+    NumericScaleKind, PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode,
+    SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode, SeriesEmphasis, SeriesMarker,
+    SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaSpec, StackedHorizontalBarsSpec,
+    StackedTimelineBarsSpec, TickUnitMode, TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode,
+    TreemapLegendLoc, TreemapPercentBase, TreemapSort, TreemapSpec, TreemapTiling, ValueDomainMode,
+    ValueLabelPlacement, VarianceBridgeSpec, XAxisPosition, XyAxis, XyBandSpanSpec,
+    XyChartMarkSpec, XyGridlinesMode, XyLinesSpec, XyTickMarksMode, XyZeroBaselineMode,
+    resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
@@ -134,22 +135,22 @@ mod tests {
         Align, AnchorId, AreaSeriesSpec, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec,
         BarColorMode, BarHighlightSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind,
         BusBranchSpec, BusConnectorSpec, CalloutLeaderStyle, CalloutMarkSpec, CalloutPointer,
-        CalloutStyle, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
-        ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec,
-        ChartTypographySpec, ColorId, ConnectorLabelSpec, ConnectorSpec, DiagramSpec, Direction,
-        DocumentMetadata, DocumentSpec, EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec,
-        EndLabelMode, FillSpec, FlexItemSpec, FontRoleId, FootballFieldColorMode,
-        FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
-        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
-        GroupedHorizontalBarsSpec, GrowthArrowStyle, HorizontalBarsSpec, ImageFit, ImageSpec,
-        InlineSpec, Justify, LayerItemSpec, LayerSpec, LineGapMode, LineOverlayMarkSpec,
-        LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec, MultiScenarioLinesSpec, NodeSpec,
-        OffsetSpec, PageEntrySpec, PageId, PageSizeSpec, PageSpec, PortSide, PortSpec,
-        ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode, SeriesMarker, SlotSizeSpec,
-        SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec,
-        StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId, TextStyleSpec, ThemeId,
-        ThemeSpec, TimelineBarsSpec, ValueDomainMode, ValueLabelPlacement, VarianceBridgeSpec,
-        VarianceBridgeStepSpec,
+        CalloutStyle, ChartCompactThresholdsSpec, ChartLegendLoc, ChartLineWidthScaleSpec,
+        ChartLineWidthsSpec, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
+        ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, ColorId,
+        ConnectorLabelSpec, ConnectorSpec, DiagramSpec, Direction, DocumentMetadata, DocumentSpec,
+        EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, EndLabelMode, FillSpec,
+        FlexItemSpec, FontRoleId, FootballFieldColorMode, FootballFieldRangeSpec,
+        FootballFieldSpec, GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec,
+        GridRowTrackSpec, GridSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, GrowthArrowStyle,
+        HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec,
+        LineGapMode, LineOverlayMarkSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
+        MultiScenarioLinesSpec, NodeSpec, OffsetSpec, PageEntrySpec, PageId, PageSizeSpec,
+        PageSpec, PortSide, PortSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode,
+        SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec,
+        StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId,
+        TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode, ValueLabelPlacement,
+        VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -1520,6 +1521,73 @@ mod tests {
                 "extra": 1
             }))
             .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartLineWidthScaleSpec>(json!({
+                "primary": 2.0,
+                "secondary": 1.4,
+                "muted": 0.95,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartLineWidthsSpec>(json!({
+                "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 },
+                "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 },
+                "extra": 1
+            }))
+            .is_err()
+        );
+        // Partial ChartLineWidthsSpec / ChartLineWidthScaleSpec are rejected at serde boundary.
+        assert!(
+            serde_json::from_value::<ChartLineWidthsSpec>(json!({
+                "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 }
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartLineWidthScaleSpec>(json!({
+                "primary": 2.0,
+                "secondary": 1.4
+            }))
+            .is_err()
+        );
+        // Optional `lineWidths` omits cleanly when None and round-trips when present.
+        let omitted_theme: ChartThemeSpec =
+            serde_json::from_value(valid_chart_theme.clone()).unwrap();
+        assert_eq!(omitted_theme.line_widths, None);
+        assert!(
+            !serde_json::to_string(&omitted_theme)
+                .unwrap()
+                .contains("\"lineWidths\"")
+        );
+        let mut with_line_widths = valid_chart_theme.clone();
+        with_line_widths["lineWidths"] = json!({
+            "regular": { "primary": 2.2, "secondary": 1.5, "muted": 0.9 },
+            "compact": { "primary": 1.8, "secondary": 1.2, "muted": 0.75 }
+        });
+        let parsed_with_lw: ChartThemeSpec =
+            serde_json::from_value(with_line_widths.clone()).unwrap();
+        assert_eq!(
+            parsed_with_lw.line_widths,
+            Some(ChartLineWidthsSpec {
+                regular: ChartLineWidthScaleSpec {
+                    primary: 2.2,
+                    secondary: 1.5,
+                    muted: 0.9,
+                },
+                compact: ChartLineWidthScaleSpec {
+                    primary: 1.8,
+                    secondary: 1.2,
+                    muted: 0.75,
+                },
+            })
+        );
+        let lw_json = serde_json::to_string(&parsed_with_lw).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChartThemeSpec>(&lw_json).unwrap(),
+            parsed_with_lw
         );
         assert!(
             serde_json::from_value::<AxisLimitsSpec>(json!({

@@ -166,6 +166,7 @@ pub(super) fn bind_chart_theme(
         compact_thresholds: chart.compact_thresholds,
         min_plot_size: chart.min_plot_size,
         typography: chart.typography,
+        line_widths: chart.line_widths,
     })
 }
 

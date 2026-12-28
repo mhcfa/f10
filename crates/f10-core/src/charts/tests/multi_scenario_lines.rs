@@ -547,7 +547,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 ChartPrimitive::Line { start, end, stroke }
                 if start.y.get() < out_legend.scene.plot_box.y().get()
                     && ((end.x.get() - start.x.get()) - 16.0).abs() < 0.1
-                    && (stroke.width.get() - 1.5).abs() < 0.05
+                    && (stroke.width.get() - 1.4).abs() < 0.05
             )
         })
         .count();
@@ -2893,9 +2893,11 @@ fn editorial_tier_1a_scenario_7_emphasis_paint_order_legend_swatches_and_marker_
 
     for (vp, sw_mut, sw_sec, sw_pri, r_mut, r_sec, r_pri) in [
         (
-            reg_vp, 1.1_f32, 1.75_f32, 2.5_f32, 2.25_f32, 3.0_f32, 3.5_f32,
+            reg_vp, 0.95_f32, 1.4_f32, 2.0_f32, 2.25_f32, 3.0_f32, 3.5_f32,
         ),
-        (cmp_vp, 0.9_f32, 1.4_f32, 2.0_f32, 1.9_f32, 2.5_f32, 2.9_f32),
+        (
+            cmp_vp, 0.8_f32, 1.15_f32, 1.6_f32, 1.9_f32, 2.5_f32, 2.9_f32,
+        ),
     ] {
         let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
         let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
@@ -2940,7 +2942,7 @@ fn editorial_tier_1a_scenario_7_emphasis_paint_order_legend_swatches_and_marker_
     let out_reg = render_multi_scenario_lines(&spec, reg_vp, &theme, &shaper).unwrap();
     assert!(out_reg.diagnostics.is_empty(), "{:?}", out_reg.diagnostics);
 
-    // Legend swatches appear in declaration order [Lead(2.2), PeerRight(1.1, a=128), PeerEarly(1.1, a=128), Base(1.5)].
+    // Legend swatches appear in declaration order [Lead(2.0), PeerRight(0.95, a=128), PeerEarly(0.95, a=128), Base(1.4)].
     let legend_swatch_lines: Vec<(f32, u8)> = iter_unclipped_leaves(&out_reg.scene.primitives)
         .filter_map(|p| match p {
             ChartPrimitive::Line { start, end, stroke }
@@ -2955,7 +2957,7 @@ fn editorial_tier_1a_scenario_7_emphasis_paint_order_legend_swatches_and_marker_
         .collect();
     assert_eq!(
         legend_swatch_lines,
-        vec![(2.2, 255), (1.1, 128), (1.1, 128), (1.5, 255)]
+        vec![(2.0, 255), (0.95, 128), (0.95, 128), (1.4, 255)]
     );
     // Legend text stays `theme.label_color` even for Muted series.
     let legend_peer_txt = out_reg
@@ -3109,4 +3111,111 @@ fn editorial_tier_1a_scenario_7_emphasis_paint_order_legend_swatches_and_marker_
             ..
         })
     ));
+}
+
+#[test]
+fn custom_theme_line_widths_apply_to_regular_compact_and_cap_legend_swatches() {
+    use crate::charts::{CartesianChrome, ChartLineWidthScale, ChartLineWidths, SeriesEmphasis};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(4.0),
+            secondary: pt(2.2),
+            muted: pt(1.2),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(2.2),
+            secondary: pt(1.5),
+            muted: pt(0.9),
+        },
+    };
+
+    let spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Lead".to_owned(),
+                values: vec![Some(50.0), Some(65.0), Some(78.0), Some(90.0)],
+                color: Some(rgb(30, 58, 138)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: None,
+            },
+            LineSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![Some(30.0), Some(40.0), Some(48.0), Some(55.0)],
+                color: Some(rgb(16, 185, 129)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+            LineSeriesInput {
+                name: "Peer".to_owned(),
+                values: vec![Some(15.0), Some(20.0), Some(24.0), Some(28.0)],
+                color: Some(rgb(100, 116, 139)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Muted,
+                marker_placement: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Break,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: Vec::new(),
+    };
+
+    let reg_vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+    let cmp_vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
+
+    for (vp, expected_strokes) in [
+        (reg_vp, vec![1.2_f32, 2.2_f32, 4.0_f32]),
+        (cmp_vp, vec![0.9_f32, 1.5_f32, 2.2_f32]),
+    ] {
+        let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let strokes: Vec<f32> =
+            clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box)
+                .iter()
+                .filter_map(|p| match p {
+                    ChartPrimitive::Path {
+                        stroke: Some(s), ..
+                    } => Some(s.width.get()),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(strokes, expected_strokes);
+
+        // Legend swatches use `regular` widths capped at `3.0pt` in declaration order [Lead(3.0), Base(2.2), Peer(1.2)].
+        let swatches: Vec<f32> = iter_unclipped_leaves(&out.scene.primitives)
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if start.y == end.y
+                        && start.y.get() < out.scene.plot_box.y().get()
+                        && (end.x.get() - start.x.get() - 16.0).abs() < 1e-2 =>
+                {
+                    Some(stroke.width.get())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(swatches, vec![3.0_f32, 2.2_f32, 1.2_f32]);
+    }
 }

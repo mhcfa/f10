@@ -19,7 +19,7 @@ pub(crate) use self::xy::{
 use crate::charts::legend::{
     ExternalLegendBox, FrameSpacing, ViewportDensity, format_chart_too_small_message,
 };
-pub use crate::charts::legend::{LegendEntry, LegendSwatch};
+pub use crate::charts::legend::{LegendEntry, LegendLineStroke, LegendSwatch};
 use crate::charts::scales::{
     BandScale, LinearScale, NiceAxisDomain, NiceLinearDomain, compute_explicit_linear_ticks,
     compute_explicit_log10_ticks, compute_nice_linear_domain, compute_nice_log10_domain,

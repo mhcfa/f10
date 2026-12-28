@@ -6,9 +6,9 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 
 use crate::charts::cartesian::{
-    ChartLegendLoc, LegendEntry, LegendSwatch, ValueDomainMode, XyCartesianFrameSpec, XyChrome,
-    XyPlotContext, max_ticks_for_compact, render_xy_cartesian_frame_with_premeasured,
-    solve_axis_domain,
+    ChartLegendLoc, LegendEntry, LegendLineStroke, LegendSwatch, ValueDomainMode,
+    XyCartesianFrameSpec, XyChrome, XyPlotContext, max_ticks_for_compact,
+    render_xy_cartesian_frame_with_premeasured, solve_axis_domain,
 };
 use crate::charts::curves::{CurveXAxis, emit_monotone_cubic_run};
 use crate::charts::marks::{
@@ -18,9 +18,8 @@ use crate::charts::marks::{
 };
 use crate::charts::multi_scenario_lines::series::{
     EMPHASIS_PAINT_TIERS, MARKER_HALO_STROKE_PT, clamped_sparse_marker_aabb, emphasis_color,
-    emphasis_label_weight, emphasis_marker_radius_pt, emphasis_stroke_width_pt,
-    flush_polyline_chain, marker_obstacle_extent, should_draw_series_marker,
-    validate_series_marker_placement,
+    emphasis_label_weight, emphasis_marker_radius_pt, flush_polyline_chain, marker_obstacle_extent,
+    should_draw_series_marker, validate_series_marker_placement,
 };
 use crate::charts::multi_scenario_lines::{
     EarlyEndLabelGroup, EarlyEndLabelItem, EarlyEndLabelParams, RightEdgeEndLabelItem,
@@ -384,7 +383,7 @@ pub fn render_xy_lines(
             swatch: LegendSwatch::Line {
                 style: s.line_style,
                 marker: s.marker,
-                emphasis: s.emphasis,
+                stroke: LegendLineStroke::Emphasis(s.emphasis),
             },
         })
         .collect();
@@ -611,8 +610,7 @@ fn emit_xy_polylines_and_markers(
     // Emit 2D slab-clipped polylines (or smooth monotone cubics) then typed haloed markers per
     // emphasis tier (`Muted` -> `Secondary` -> `Primary`) in authored declaration order.
     for tier in EMPHASIS_PAINT_TIERS {
-        let line_width_pt =
-            pt_non_neg_from_f64("line.width", emphasis_stroke_width_pt(tier, is_compact))?;
+        let line_width_pt = ctx.resolved_viewport.line_widths.for_emphasis(tier);
         let marker_radius_f64 = emphasis_marker_radius_pt(tier, is_compact);
         let marker_radius_pt = pt_non_neg_from_f64("marker.radius", marker_radius_f64)?;
 

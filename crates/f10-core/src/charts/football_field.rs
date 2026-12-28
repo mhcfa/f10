@@ -10,7 +10,7 @@ use crate::charts::bars::{
 };
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
-    LegendEntry, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
+    LegendEntry, LegendLineStroke, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
     render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
@@ -34,7 +34,7 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::{FootballFieldStyle, Rgba, SeriesEmphasis, StrokeStyle};
+use crate::spec::{FootballFieldStyle, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_height = step * (1 - 0.34)`).
@@ -45,8 +45,8 @@ const MIDPOINT_RADIUS_COMPACT_PT: f64 = 2.5;
 const MIDPOINT_STROKE_WIDTH_PT: f64 = 0.75;
 const MIDPOINT_MAX_HEIGHT_RATIO: f64 = 0.45;
 
-const DUMBBELL_STEM_WIDTH_REGULAR_PT: f64 = 1.5;
-const DUMBBELL_STEM_WIDTH_COMPACT_PT: f64 = 1.25;
+const DUMBBELL_STEM_WIDTH_REGULAR: Pt = Pt::from_positive_const(1.5);
+const DUMBBELL_STEM_WIDTH_COMPACT: Pt = Pt::from_positive_const(1.25);
 const DUMBBELL_DOT_RADIUS_REGULAR_PT: f64 = 4.0;
 const DUMBBELL_DOT_RADIUS_COMPACT_PT: f64 = 3.25;
 const DUMBBELL_DOT_STROKE_WIDTH_PT: f64 = 0.75;
@@ -364,7 +364,7 @@ fn build_legend_entries(
                     FootballFieldStyle::Dumbbell => LegendSwatch::Line {
                         style: StrokeStyle::Solid,
                         marker: Some(ChartMarkerShape::Circle),
-                        emphasis: SeriesEmphasis::Secondary,
+                        stroke: LegendLineStroke::Fixed(DUMBBELL_STEM_WIDTH_REGULAR),
                     },
                 };
                 entries.push(LegendEntry {
@@ -881,12 +881,11 @@ fn emit_dumbbell_stems(
     series_obstacles: &mut SeriesObstacles,
 ) -> Result<Vec<RowGeometry>, ChartError> {
     let has_explicit_xlim = explicit_xlim.is_some();
-    let stem_w_f64 = if ctx.resolved_viewport.is_compact {
-        DUMBBELL_STEM_WIDTH_COMPACT_PT
+    let stem_w_pt = if ctx.resolved_viewport.is_compact {
+        DUMBBELL_STEM_WIDTH_COMPACT
     } else {
-        DUMBBELL_STEM_WIDTH_REGULAR_PT
+        DUMBBELL_STEM_WIDTH_REGULAR
     };
-    let stem_w_pt = pt_non_neg_from_f64("dumbbell.stem_width", stem_w_f64)?;
     let mut row_geoms = Vec::with_capacity(prepared_ranges.len());
 
     for (idx, range) in prepared_ranges.iter().enumerate() {
