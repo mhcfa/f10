@@ -4,12 +4,13 @@
 use super::common::{
     AutoDomainInputs, ExplicitLimInputs, GroupedBarPrefixInput, StackedBarPrefixInput,
     check_formatted_value, lower_value_label_mode, validate_auto_domain_with_mark_attribution,
-    validate_cartesian_chrome, validate_categories_list, validate_category_index,
-    validate_explicit_lim, validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
-    validate_multiline_non_blank_text, validate_optional_color_spec,
-    validate_optional_non_blank_text, validate_optional_override_labels,
-    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
-    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
+    validate_bar_style_value_label_mode, validate_cartesian_chrome, validate_categories_list,
+    validate_category_index, validate_explicit_lim, validate_finite_f64,
+    validate_grouped_bar_prefix, validate_legend_ncol, validate_multiline_non_blank_text,
+    validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_override_labels, validate_optional_value_fmt,
+    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
+    validate_zero_anchored_bar_limits,
 };
 use super::marks::{ChartMarksContext, collect_validated_mark_values, validate_chart_marks};
 use super::{
@@ -22,7 +23,7 @@ use crate::charts::{CartesianChrome, ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
 use crate::spec::{
-    BarColorMode, EndLabelMode, FootballFieldColorMode, FootballFieldSpec,
+    BarColorMode, BarStyle, EndLabelMode, FootballFieldColorMode, FootballFieldSpec,
     GroupedHorizontalBarsSpec, HorizontalBarsSpec, StackedHorizontalBarsSpec,
 };
 
@@ -193,6 +194,22 @@ pub(super) fn validate_horizontal_bars(
     )?;
     let mark_values = collect_validated_mark_values(&marks);
 
+    let value_label_mode =
+        lower_value_label_mode(spec.show_values, spec.value_label_placement, spec_path)?;
+    validate_bar_style_value_label_mode(spec.style, value_label_mode, spec_path)?;
+    let value_labels = validate_optional_override_labels(
+        spec.value_labels.as_deref(),
+        spec.categories.len(),
+        value_label_mode.is_enabled(),
+        "`valueLabels` cannot be set when `showValues` is false",
+        "valueLabels",
+        &format!("{spec_path}.valueLabels"),
+    )?;
+
+    let headroom = match spec.style {
+        BarStyle::Bar => ValueLabelHeadroom::Disabled,
+        BarStyle::Lollipop => ValueLabelHeadroom::Enabled,
+    };
     let x_lim = validate_zero_anchored_bar_limits(
         spec.x_lim,
         "xLim",
@@ -205,19 +222,8 @@ pub(super) fn validate_horizontal_bars(
             data_path: &values_path,
             spec_path,
         },
-        ValueLabelHeadroom::Disabled,
+        headroom,
         "values",
-    )?;
-
-    let value_label_mode =
-        lower_value_label_mode(spec.show_values, spec.value_label_placement, spec_path)?;
-    let value_labels = validate_optional_override_labels(
-        spec.value_labels.as_deref(),
-        spec.categories.len(),
-        value_label_mode.is_enabled(),
-        "`valueLabels` cannot be set when `showValues` is false",
-        "valueLabels",
-        &format!("{spec_path}.valueLabels"),
     )?;
 
     let legend_ncol = validate_legend_ncol(spec.legend_ncol, spec_path)?;
@@ -225,6 +231,7 @@ pub(super) fn validate_horizontal_bars(
     Ok(ValidatedHorizontalBars {
         categories: spec.categories.clone(),
         values,
+        style: spec.style,
         color_mode: spec.color_mode,
         highlight_index,
         bar_color,

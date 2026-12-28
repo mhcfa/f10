@@ -45,6 +45,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
 
     // 1. `timelineBars`: marks exceeding primary bar max (140 -> 300) expand auto-domain cleanly.
     let tb_input = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24"]
             .into_iter()
             .map(str::to_owned)
@@ -441,6 +442,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
     // 1. Ascending timelineBars: right side of y=500 overlaps FY26E/FY27E bars and `$518M` label;
     // left side above FY21..FY24 is open -> chooses LeftAbove with 0 diagnostics.
     let ascending_bars = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E"]
             .into_iter()
             .map(str::to_owned)
@@ -551,6 +553,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
     // 3. Two unobstructed reference lines at the same value: first takes RightAbove,
     // second dodges first placed ref label into LeftAbove with 0 diagnostics.
     let dual_refs = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -660,6 +663,7 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
 
     // Case A: Mid-height reference line across tall bars (reproduces portrait appendix exhibit).
     let occluded = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["2026E", "2027E", "2028E", "2029E", "2030E", "2031E"]
             .into_iter()
             .map(str::to_owned)
@@ -768,6 +772,7 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
 
     // Case B: Open-air reference line label must NOT emit a backdrop Rect.
     let open_air = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24", "FY25"]
             .into_iter()
             .map(str::to_owned)
@@ -825,6 +830,7 @@ fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
 
     // Reproduces 4:5 revenue chart where y=750 reference line passes directly through `$718`.
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -956,6 +962,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let ref_mid_color = rgb(220, 38, 38);
     let ref_edge_color = rgb(16, 185, 129);
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Alpha", "Beta", "Gamma"]
             .into_iter()
             .map(str::to_owned)
@@ -1083,6 +1090,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let break_color = rgb(185, 28, 28);
     let prior_color = rgb(37, 99, 235);
     let hb_break = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Top", "Middle", "Bottom"]
             .into_iter()
             .map(str::to_owned)
@@ -1194,6 +1202,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     // 3. When all 4 slots overlap wide bars, emits opaque callout_fill backdrop pill (`radius = 1.5pt`).
     //    Also covers fallback to BottomRight when top half is occupied by full-width bars.
     let hb_bottom_clear = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["TopFull", "BotShort"]
             .into_iter()
             .map(str::to_owned)
@@ -1241,6 +1250,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     // All-full dense bars force series_overlap_score > 0 across all 4 slots -> backdrop pill emitted.
     let tight_vp = ChartViewport::new(pt(420.0), pt(105.0)).unwrap();
     let hb_all_full = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["R1", "R2", "R3", "R4", "R5"]
             .into_iter()
             .map(str::to_owned)
@@ -1293,6 +1303,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     //    and a full-width top bar eliminates TopLeft (series_overlap > 0), leaving BottomLeft clear.
     let reg_bl_vp = ChartViewport::new(pt(460.0), pt(220.0)).unwrap();
     let hb_bl = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["R0", "R1", "R2", "R3", "R4", "R5"]
             .into_iter()
             .map(str::to_owned)
@@ -1347,6 +1358,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     //    (`3.0`, narrower than `"$3M"`) so inside-bar relocation cannot fit and fallback stroke
     //    gap breaking runs directly.
     let base_pad = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Top", "Mid", "Bot"]
             .into_iter()
             .map(str::to_owned)
@@ -1752,6 +1764,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     let h_ref_color = rgb(185, 35, 35);
     let h_pm_color = rgb(20, 120, 90);
     let h_input = crate::charts::HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["R1".to_owned(), "R2".to_owned(), "R3".to_owned()],
         values: vec![10.0, 12.0, 8.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -1865,6 +1878,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     let z_pm = rgb(20, 130, 80);
     let z_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![30.0, 60.0, 45.0],
             forecast_start: None,
@@ -1968,6 +1982,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
     //    with inline label `"Comm 6.50%"`: `"6.00%"` relocates inside bar (`End` anchor, weight
     //    600, WCAG contrasting ink), leaving `0.065` 1 unbroken segment and zero collisions.
     let hb_pos = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Buy CHC Ind", "Build Small", "Build Large", "Resi BTR"]
             .into_iter()
             .map(str::to_owned)
@@ -2054,6 +2069,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
     // 2. Symmetric negative bar (`-6.00%`) crossing vertical `referenceLine(-0.065)` flips inside
     //    with `ChartTextAnchor::Start`, contrasting ink, and unbroken reference line.
     let hb_neg = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Auckland", "Wellington", "Hamilton"]
             .into_iter()
             .map(str::to_owned)

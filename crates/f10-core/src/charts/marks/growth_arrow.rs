@@ -3,10 +3,11 @@
 use std::cmp::Ordering;
 
 use crate::charts::bars::{
-    ClusterSlotLayout, HorizontalLabelPlacement, InsideBarFallbackProbe, InsideBarLabelPlacement,
-    InsideBarProbeEntry, InsideBarProbeSide, ValueLabelMode, VerticalLabelDemand,
-    VerticalLabelPlacement, bar_label_gap_pt, cluster_slot_center, compute_cluster_slot_layout,
-    compute_inside_bar_label, is_valid_explicit_lim,
+    ClusterSlotLayout, HorizontalLabelDemand, HorizontalLabelPlacement, InsideBarFallbackProbe,
+    InsideBarLabelPlacement, InsideBarProbeEntry, InsideBarProbeSide, ValueLabelMode,
+    VerticalLabelDemand, VerticalLabelPlacement, bar_label_gap_pt, cluster_slot_center,
+    compute_cluster_slot_layout, compute_inside_bar_label, is_valid_explicit_lim,
+    max_stem_dot_outer_radius_pt,
 };
 use crate::charts::cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
@@ -91,10 +92,17 @@ const _: () = {
         + 0.5 * POINT_MARKER_HALO_STROKE_PT;
     let max_point_marker_extent_cmp = POINT_MARKER_RADIUS_COMPACT_PT * MAX_MARKER_OPTICAL_SCALE
         + 0.5 * POINT_MARKER_HALO_STROKE_PT;
+    let stem_dot_outer_reg = max_stem_dot_outer_radius_pt(false);
+    let stem_dot_outer_cmp = max_stem_dot_outer_radius_pt(true);
     assert!(TIP_GAP_REGULAR_PT >= max_point_marker_extent_reg + 0.05);
     assert!(TIP_GAP_COMPACT_PT >= max_point_marker_extent_cmp + 0.05);
-    // Bounds `footballField` midpoint diamond half-extent + half-stroke (`4.1125pt` regular).
+    assert!(TIP_GAP_REGULAR_PT >= stem_dot_outer_reg + 0.05);
+    assert!(TIP_GAP_COMPACT_PT >= stem_dot_outer_cmp + 0.05);
+    // Bounds `footballField` midpoint diamond half-extent + half-stroke (`4.1125pt` regular)
+    // and stem-dot outer radius (`4.375pt` regular / `3.625pt` compact).
     assert!(PRIMARY_LABEL_NEAR_EXTRA_PT >= max_point_marker_extent_reg + 0.05);
+    assert!(PRIMARY_LABEL_NEAR_EXTRA_PT >= stem_dot_outer_reg + 0.05);
+    assert!(PRIMARY_LABEL_NEAR_EXTRA_PT >= stem_dot_outer_cmp + 0.05);
     assert!(MIN_STEM_LEN_REGULAR_PT > ARROW_LEN_REGULAR_PT);
     assert!(MIN_STEM_LEN_COMPACT_PT > ARROW_LEN_COMPACT_PT);
 };
@@ -373,15 +381,20 @@ pub(crate) enum GrowthArrowPrimaryLabels<'a> {
     /// Explicit-`y_lim` vertical bar label demands solved jointly with `growthArrow` pads in one
     /// unpadded plot-box probe, replacing `frame_spec.top_pad` / `frame_spec.bottom_pad`.
     ExplicitVerticalBarDemands(&'a [VerticalLabelDemand]),
-    /// Auto-domain vertical multi-line outside bar/total label demands solved jointly with
-    /// `growthArrow` pads in one unpadded plot-box probe, reserving deficit padding strictly when
-    /// a multi-line label exceeds `12%` auto-domain headroom.
+    /// Auto-domain vertical outside bar/total label demands (multi-line overrides or non-zero
+    /// `anchor_pad_pt` such as `BarStyle::Lollipop`) solved jointly with `growthArrow` pads in one
+    /// unpadded plot-box probe, reserving deficit padding strictly when a label exceeds `12%`
+    /// auto-domain headroom.
     AutoMultilineVerticalBarDemands(&'a [VerticalLabelDemand]),
     /// Auto-domain without immediate `bottom_pad` reservation (covering both `lo < 0.0` and
     /// `lo == 0.0` cases such as non-negative `varianceBridge` negative deltas) with visible
     /// bottom tick marks: `Below`-only demands checked so `bottom_pad` stays `0.0` unless a
     /// `Below` label spills past `plot_bottom`.
     AutoBelowTickGuard(&'a [VerticalLabelDemand]),
+    /// Horizontal outside bar label demands (`horizontalBars` with `BarStyle::Lollipop`) solved
+    /// jointly with `growthArrow` pads in one unpadded plot-box probe, replacing
+    /// `frame_spec.left_pad` / `frame_spec.right_pad` with exact coupled deficit padding.
+    HorizontalBarDemands(&'a [HorizontalLabelDemand]),
     /// Single-probe Pass A + Pass B inside-bar value-label fallback pad reservation (both
     /// vertical and horizontal, across both auto-domain and explicit limits).
     InsideBarFallback(InsideBarFallbackProbe<'a>),
@@ -473,6 +486,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
             | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
             | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+            | GrowthArrowPrimaryLabels::HorizontalBarDemands(_)
             | GrowthArrowPrimaryLabels::InsideBarFallback(_)
             | GrowthArrowPrimaryLabels::ReservedOrAbsent,
         ) => None,
@@ -488,6 +502,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
             | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
             | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+            | GrowthArrowPrimaryLabels::HorizontalBarDemands(_)
             | GrowthArrowPrimaryLabels::InsideBarFallback(_)
             | GrowthArrowPrimaryLabels::ReservedOrAbsent,
         ) => None,
@@ -504,6 +519,24 @@ pub(crate) fn apply_growth_arrow_frame_pads(
             | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
             | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
             | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+            | GrowthArrowPrimaryLabels::HorizontalBarDemands(_)
+            | GrowthArrowPrimaryLabels::InsideBarFallback(_)
+            | GrowthArrowPrimaryLabels::ReservedOrAbsent,
+        ) => None,
+    };
+    let raw_horizontal_demands = match (frame_spec.orientation, primary_labels) {
+        (ChartOrientation::Horizontal, GrowthArrowPrimaryLabels::HorizontalBarDemands(demands))
+            if !demands.is_empty() =>
+        {
+            Some(demands)
+        }
+        (
+            ChartOrientation::Vertical | ChartOrientation::Horizontal,
+            GrowthArrowPrimaryLabels::Unreserved
+            | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
+            | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
+            | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+            | GrowthArrowPrimaryLabels::HorizontalBarDemands(_)
             | GrowthArrowPrimaryLabels::InsideBarFallback(_)
             | GrowthArrowPrimaryLabels::ReservedOrAbsent,
         ) => None,
@@ -516,6 +549,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         | GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
         | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
         | GrowthArrowPrimaryLabels::AutoBelowTickGuard(_)
+        | GrowthArrowPrimaryLabels::HorizontalBarDemands(_)
         | GrowthArrowPrimaryLabels::InsideBarFallback(_)
         | GrowthArrowPrimaryLabels::ReservedOrAbsent => None,
     };
@@ -524,6 +558,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         && raw_explicit.is_none()
         && raw_auto_multiline.is_none()
         && raw_auto_below.is_none()
+        && raw_horizontal_demands.is_none()
         && raw_inside_probe.is_none()
     {
         return Ok(());
@@ -583,13 +618,17 @@ pub(crate) fn apply_growth_arrow_frame_pads(
 
     if active_vertical_demands.is_none()
         && raw_auto_below.is_none()
+        && raw_horizontal_demands.is_none()
         && raw_inside_probe.is_none()
         && measured_arrows.is_empty()
     {
         return Ok(());
     }
 
-    let probe = if active_vertical_demands.is_some() || raw_inside_probe.is_some() {
+    let probe = if active_vertical_demands.is_some()
+        || raw_horizontal_demands.is_some()
+        || raw_inside_probe.is_some()
+    {
         let orig_top = frame_spec.top_pad;
         let orig_bottom = frame_spec.bottom_pad;
         let orig_left = frame_spec.left_pad;
@@ -688,6 +727,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
     };
     if active_vertical_demands.is_none()
         && raw_auto_below.is_none()
+        && raw_horizontal_demands.is_none()
         && raw_inside_probe.is_none()
         && high_pad_full == 0.0
         && low_pad_full == 0.0
@@ -984,6 +1024,57 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         return Ok(());
     }
 
+    if let Some(demands) = raw_horizontal_demands {
+        for &entry in demands {
+            let clamped = normalize_f64_zero(entry.anchor_val).clamp(d_min, d_max);
+            match entry.placement {
+                HorizontalLabelPlacement::Right => {
+                    let f = ((clamped - d_min) / span).clamp(0.0, 1.0);
+                    let d = high_pad_full + entry.extent;
+                    high_demands.push(AxisPadDemand {
+                        f,
+                        demand: d,
+                        cap: d,
+                    });
+                }
+                HorizontalLabelPlacement::Left => {
+                    let f = ((d_max - clamped) / span).clamp(0.0, 1.0);
+                    let d = low_pad_full + entry.extent;
+                    low_demands.push(AxisPadDemand {
+                        f,
+                        demand: d,
+                        cap: d,
+                    });
+                }
+            }
+        }
+        if high_pad_full > 0.0 {
+            high_demands.push(AxisPadDemand {
+                f: f_hi,
+                demand: high_pad_full,
+                cap: high_pad_full,
+            });
+        }
+        if low_pad_full > 0.0 {
+            low_demands.push(AxisPadDemand {
+                f: f_lo,
+                demand: low_pad_full,
+                cap: low_pad_full,
+            });
+        }
+        let (right_pad, left_pad) = solve_coupled_axis_pads(CoupledAxisPadInput {
+            raw_span: solved.raw_plot_width,
+            high_floor,
+            low_floor,
+            low_nonzero_jump: 0.0,
+            high_demands: &high_demands,
+            low_demands: &low_demands,
+        });
+        frame_spec.right_pad = pt_non_neg_from_f64("right_pad", right_pad)?;
+        frame_spec.left_pad = pt_non_neg_from_f64("left_pad", left_pad)?;
+        return Ok(());
+    }
+
     let (raw_span, existing_high_pad, existing_low_pad) = match frame_spec.orientation {
         ChartOrientation::Vertical => (
             solved.raw_plot_height,
@@ -1002,6 +1093,7 @@ pub(crate) fn apply_growth_arrow_frame_pads(
         }
         GrowthArrowPrimaryLabels::ExplicitVerticalBarDemands(_)
         | GrowthArrowPrimaryLabels::AutoMultilineVerticalBarDemands(_)
+        | GrowthArrowPrimaryLabels::HorizontalBarDemands(_)
         | GrowthArrowPrimaryLabels::InsideBarFallback(_)
         | GrowthArrowPrimaryLabels::ReservedOrAbsent => 0.0,
     };

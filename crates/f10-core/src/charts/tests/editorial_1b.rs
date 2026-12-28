@@ -201,6 +201,7 @@ fn scenario_1_inside_bar_fit_contrast_weights_headroom_and_telemetry() {
     // 1. timelineBars: InsideCenter + InsideEnd, highlights retain weight 600, WCAG contrast
     // flips between light and dark bars, 12% auto-domain headroom disabled, telemetry populated.
     let make_tb = |mode: ValueLabelMode| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![100.0, 80.0, 90.0],
         forecast_start: None,
@@ -293,6 +294,7 @@ fn scenario_1_inside_bar_fit_contrast_weights_headroom_and_telemetry() {
 
     // 2. horizontalBars with highlightIndex + xAxisPosition: Top: margins reclaimed vs Outside.
     let make_hb = |mode: ValueLabelMode| HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Alpha", "Beta", "Gamma"]
             .into_iter()
             .map(str::to_owned)
@@ -531,6 +533,7 @@ fn scenario_2_inside_bar_fallbacks_occluders_tick_marks_pass_b_and_bridge_flip()
     for y_lim in [None, Some((-10.0, 100.0))] {
         let out = render_timeline_bars(
             &TimelineBarsInput {
+                style: crate::spec::BarStyle::Bar,
                 categories: ["Tall", "Short", "Zero", "Occl", "Neg"]
                     .into_iter()
                     .map(str::to_owned)
@@ -586,6 +589,7 @@ fn scenario_2_inside_bar_fallbacks_occluders_tick_marks_pass_b_and_bridge_flip()
     // 2. Wholly clipped bar falls back outside cleanly and marks ClipState::Clipped.
     let clipped = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["In", "Clipped"].into_iter().map(str::to_owned).collect(),
             values: vec![80.0, -25.0],
             forecast_start: None,
@@ -621,6 +625,7 @@ fn scenario_2_inside_bar_fallbacks_occluders_tick_marks_pass_b_and_bridge_flip()
     let make_co_bar = |style: CalloutStyle| {
         render_timeline_bars(
             &TimelineBarsInput {
+                style: crate::spec::BarStyle::Bar,
                 categories: ["A", "B"].into_iter().map(str::to_owned).collect(),
                 values: vec![100.0, 100.0],
                 forecast_start: None,
@@ -672,6 +677,7 @@ fn scenario_2_inside_bar_fallbacks_occluders_tick_marks_pass_b_and_bridge_flip()
     for x_lim in [None, Some((0.0, 100.0))] {
         let hb = render_horizontal_bars(
             &HorizontalBarsInput {
+                style: crate::spec::BarStyle::Bar,
                 categories: ["OcclMax", "Border", "Tiny", "Zero"]
                     .into_iter()
                     .map(str::to_owned)
@@ -945,6 +951,7 @@ fn scenario_3_validation_conflicts_stats_invariants_and_missing_glyph_parity() {
     for y_lim in [None, Some((0.0, 100.0))] {
         let out = render_timeline_bars(
             &TimelineBarsInput {
+                style: crate::spec::BarStyle::Bar,
                 categories: vec!["Q1".to_owned()],
                 values: vec![80.0],
                 forecast_start: None,
@@ -989,6 +996,7 @@ fn scenario_3_validation_conflicts_stats_invariants_and_missing_glyph_parity() {
     for x_lim in [None, Some((0.0, 100.0))] {
         let out = render_horizontal_bars(
             &HorizontalBarsInput {
+                style: crate::spec::BarStyle::Bar,
                 categories: vec!["Q1".to_owned()],
                 values: vec![80.0],
                 color_mode: BarColorMode::Uniform,
@@ -1092,6 +1100,7 @@ fn scenario_4_multiline_text_across_presets_horizontal_tick_collision_and_legend
     // 2. Horizontal multi-line category ticks collide when cramped -> CHART_LABEL_COLLISION!
     let cramped_h = render_horizontal_bars(
         &HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec![
                 "North\nAmerica\nRegion".to_owned(),
                 "Europe\nMiddle East\nAfrica".to_owned(),
@@ -1526,6 +1535,7 @@ fn scenario_5_multiline_bar_overrides_headroom_guard_relocation_and_backdrop() {
     //    deficit padding when exceeding 12% headroom without overflowing plot_box/viewport.
     let tall_ml = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
             values: vec![100.0, 50.0],
             forecast_start: None,
@@ -1573,6 +1583,7 @@ fn scenario_5_multiline_bar_overrides_headroom_guard_relocation_and_backdrop() {
     // 2. Multi-leaf relocation off a lineOverlay marker + segment backdrop re-coloring!
     let reloc_v = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
             values: vec![80.0, 80.0, 80.0],
             forecast_start: None,
@@ -1642,6 +1653,7 @@ fn scenario_5_multiline_bar_overrides_headroom_guard_relocation_and_backdrop() {
     // 3. Horizontal multi-leaf crown anchor flip (`Start -> End`) off a vertical referenceLine!
     let reloc_h = render_horizontal_bars(
         &HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["Alpha", "Beta"].into_iter().map(str::to_owned).collect(),
             values: vec![80.0, 40.0],
             color_mode: BarColorMode::Uniform,
@@ -2144,6 +2156,7 @@ fn scenario_6_borderless_callout_curved_cubic_and_pointers_cartesian_and_xy() {
     // Narrow bar (too narrow for Stage 1 crown relocation) with outside label at bar top forces Stage 2.
     let lifted = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: (0..10).map(|i| format!("C{i}")).collect(),
             values: vec![50.0, 50.0, 50.0, 50.0, 70.0, 50.0, 50.0, 50.0, 50.0, 50.0],
             forecast_start: None,
@@ -2203,6 +2216,7 @@ fn scenario_7_borderless_growth_arrow_and_mixed_pill_plain() {
     // 1. Mixed vertical chart with Straddle (index 0..3) and Outside (index 0..1), Pill + Plain.
     let v_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["FY22", "FY23", "FY24", "FY25"]
                 .into_iter()
                 .map(str::to_owned)
@@ -2291,6 +2305,7 @@ fn scenario_7_borderless_growth_arrow_and_mixed_pill_plain() {
     // 2. Horizontal mixed Pill + Plain growth arrows (Outside layout).
     let h_out = render_horizontal_bars(
         &HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
             values: vec![40.0, 65.0, 90.0],
             color_mode: BarColorMode::Uniform,
@@ -2381,6 +2396,7 @@ fn scenario_2_and_5_pass_b_shrink_chained_relocation_backdrop_and_fixed_inside_i
     //    bars fall back cleanly (`0in/2out`) with expanded top + bottom margins and 0 diagnostics.
     let vp_v = ChartViewport::new(pt(340.0), pt(155.0)).unwrap();
     let build_v_pass_b = |marks: Vec<ChartMark>| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Tall", "NegBorder"]
             .into_iter()
             .map(str::to_owned)
@@ -2464,6 +2480,7 @@ fn scenario_2_and_5_pass_b_shrink_chained_relocation_backdrop_and_fixed_inside_i
     //    inside-fit, and expands `low_pad` (`left_pad`, increasing `plot_box.x()`) cleanly.
     let vp_h = ChartViewport::new(pt(300.0), pt(180.0)).unwrap();
     let build_h_pass_b = |marks: Vec<ChartMark>| HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Wide", "NegBorder"]
             .into_iter()
             .map(str::to_owned)
@@ -2543,6 +2560,7 @@ fn scenario_2_and_5_pass_b_shrink_chained_relocation_backdrop_and_fixed_inside_i
     //     (light) to `theme.label_color` (dark) via `ChartPrimitive::for_each_text_mut`.
     let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
     let build_dark_fixed_inside = |marks: Vec<ChartMark>| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![80.0, 80.0, 80.0],
         forecast_start: None,
@@ -2648,6 +2666,7 @@ fn scenario_2_and_5_pass_b_shrink_chained_relocation_backdrop_and_fixed_inside_i
     //     Verifies exact leaf coordinates, preserved `Alphabetic` baseline, leaf-to-leaf spacing,
     //     and union AABB consistency across both sequential moves.
     let build_chained_reloc = |marks: Vec<ChartMark>| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
         values: vec![50.0, 20.0],
         forecast_start: None,
@@ -2851,6 +2870,7 @@ fn scenario_2_and_5_pass_b_shrink_chained_relocation_backdrop_and_fixed_inside_i
     // 4. FixedInside immunity: an already inside-placed bar label is NEVER relocated by a callout!
     let fixed_inside = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
             values: vec![80.0, 80.0],
             forecast_start: None,

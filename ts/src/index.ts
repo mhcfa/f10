@@ -343,6 +343,7 @@ export type {
   BarColorMode,
   BarHighlightSpec,
   BarSeriesSpec,
+  BarStyle,
   BoxSpec,
   BoxStrokeSpec,
   BridgeStepKind,

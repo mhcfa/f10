@@ -65,6 +65,7 @@ import type {
   BarHighlightSpec,
   BarSeriesOptions,
   BarSeriesSpec,
+  BarStyle,
   BoxSpec,
   BoxWrapperOptions,
   BridgeStepKind,
@@ -4448,6 +4449,112 @@ describe("Editorial Tier 1a Scenario 9: Chrome, emphasis, markerPlacement, highl
         yScale: "log10",
       }),
       "yScale",
+    );
+  });
+
+  it("supports style?: BarStyle on timelineBars and horizontalBars in canonical order and rejects unknown keys or out-of-scope presets", () => {
+    expectTypeOf<BarStyle>().toEqualTypeOf<"bar" | "lollipop">();
+
+    const tbDefault = timelineBars({ categories: ["Q1", "Q2"], values: [10, 20] });
+    assertNoUndefinedOwnProperties(tbDefault);
+    expect("style" in tbDefault).toBe(false);
+
+    const tbLollipop = timelineBars({
+      categories: ["Q1", "Q2"],
+      values: [10, 20],
+      style: "lollipop",
+      forecastStart: 1,
+      valueLabelPlacement: "outside",
+    });
+    assertNoUndefinedOwnProperties(tbLollipop);
+    expect(tbLollipop.style).toBe("lollipop");
+    expect(Object.keys(tbLollipop)).toEqual([
+      "type",
+      "categories",
+      "values",
+      "style",
+      "forecastStart",
+      "valueLabelPlacement",
+    ]);
+
+    const tbExplicitBar = timelineBars({
+      categories: ["Q1"],
+      values: [10],
+      style: "bar",
+    });
+    expect(tbExplicitBar.style).toBe("bar");
+
+    const hbDefault = horizontalBars({ categories: ["North", "South"], values: [40, -10] });
+    assertNoUndefinedOwnProperties(hbDefault);
+    expect("style" in hbDefault).toBe(false);
+
+    const hbLollipop = horizontalBars({
+      categories: ["North", "South"],
+      values: [40, -10],
+      style: "lollipop",
+      colorMode: "bySign",
+      valueLabelPlacement: "outside",
+    });
+    assertNoUndefinedOwnProperties(hbLollipop);
+    expect(hbLollipop.style).toBe("lollipop");
+    expect(Object.keys(hbLollipop)).toEqual([
+      "type",
+      "categories",
+      "values",
+      "style",
+      "colorMode",
+      "valueLabelPlacement",
+    ]);
+
+    // Unknown option keys on timelineBars / horizontalBars fail with INVALID_VALUE.
+    expectInvalidValueAt(
+      invoke(timelineBars, { categories: ["Q1"], values: [10], barStyle: "lollipop" }),
+      "barStyle",
+    );
+    expectInvalidValueAt(
+      invoke(horizontalBars, { categories: ["A"], values: [10], dotRadius: 4 }),
+      "dotRadius",
+    );
+
+    // Out-of-scope multi-series bar presets and varianceBridge reject `style`.
+    expectInvalidValueAt(
+      invoke(groupedBars, {
+        categories: ["Q1"],
+        series: [barSeries("A", [10])],
+        style: "lollipop",
+      }),
+      "style",
+    );
+    expectInvalidValueAt(
+      invoke(stackedTimelineBars, {
+        categories: ["Q1"],
+        series: [barSeries("A", [10])],
+        style: "lollipop",
+      }),
+      "style",
+    );
+    expectInvalidValueAt(
+      invoke(groupedHorizontalBars, {
+        categories: ["A"],
+        series: [barSeries("S", [10])],
+        style: "lollipop",
+      }),
+      "style",
+    );
+    expectInvalidValueAt(
+      invoke(stackedHorizontalBars, {
+        categories: ["A"],
+        series: [barSeries("S", [10])],
+        style: "lollipop",
+      }),
+      "style",
+    );
+    expectInvalidValueAt(
+      invoke(varianceBridge, {
+        steps: [bridgeTotal("Start", 10)],
+        style: "lollipop",
+      }),
+      "style",
     );
   });
 });

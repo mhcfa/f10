@@ -26,6 +26,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     //    2.75pt compact radius, 0.75pt solid markerHaloColor stroke, strictly after series & refLine.
     let explicit_color = rgb(220, 38, 38);
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 60.0, 50.0],
         forecast_start: None,
@@ -113,6 +114,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     // 2. Horizontal transposition: (value, categoryIndex) exact coordinates.
     let cats: Vec<String> = ["R0", "R1", "R2"].into_iter().map(str::to_owned).collect();
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: cats.clone(),
         values: vec![20.0, 40.0, 30.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -167,6 +169,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     // 3. Obstacle registration: second pointMarker placed directly north of first forces first's
     //    inline label away from N slot, and a callout avoids a nearby pointMarker obstacle.
     let v_obs = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: cats.clone(),
         values: vec![10.0, 10.0, 10.0],
         forecast_start: None,
@@ -383,6 +386,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
     //    Bar is too short for crown placement, so `$18` must shift outward above the diamond halo.
     let marker_color = rgb(23, 120, 108);
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -472,6 +476,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
 
     // 2. Horizontal horizontalBars: pointMarker right at the bar tip shifts value label clear.
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 60.0, 25.0],
         color_mode: BarColorMode::Uniform,

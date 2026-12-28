@@ -153,9 +153,11 @@ pub fn render_grouped_horizontal_bars(
                 left_pad,
                 right_pad,
                 labels,
+                demands: _,
                 mut missing_glyphs,
             } = premeasure_horizontal_bar_labels(
                 spec.x_lim,
+                0.0,
                 total_values,
                 resolved_vp,
                 theme,
@@ -173,6 +175,7 @@ pub fn render_grouped_horizontal_bars(
                                         c_idx,
                                         || Ok(format_number(val, value_fmt)?),
                                     )?,
+                                    anchor_val: val,
                                     placement: horizontal_label_placement(val, baseline_val),
                                     weight: VALUE_LABEL_WEIGHT,
                                 })
@@ -439,6 +442,7 @@ pub fn render_grouped_horizontal_bars(
                                     anchor_val: val,
                                     placement,
                                     weight: VALUE_LABEL_WEIGHT,
+                                    extra_offset_pt: 0.0,
                                     x_field: "value_label.x",
                                     measured,
                                     target,

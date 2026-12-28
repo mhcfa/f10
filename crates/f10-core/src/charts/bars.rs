@@ -5,6 +5,7 @@
 use crate::charts::cartesian::{
     CartesianFrameSpec, CartesianPlotContext, ChartOrientation, LegendEntry, LegendSwatch,
 };
+use crate::charts::legend::{FrameSpacing, ViewportDensity};
 use crate::charts::marks::{
     Aabb, BarObstacleSpan, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
     PrimaryBarLabelHost, PrimaryLabelEntry, SeriesObstacles, apply_growth_arrow_frame_pads,
@@ -22,7 +23,7 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect};
-use crate::spec::{Rgba, SegmentLabelMode};
+use crate::spec::{BarStyle, Rgba, SegmentLabelMode};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 /// Fractional auto-domain headroom added above/below bars when labels are enabled and `y_lim == None`.
@@ -35,6 +36,90 @@ pub(crate) const INSIDE_BAR_INSET_REGULAR_PT: f64 = 1.5;
 pub(crate) const INSIDE_BAR_INSET_COMPACT_PT: f64 = 1.0;
 const BAR_LABEL_GAP_REGULAR_PT: f64 = 3.5;
 const BAR_LABEL_GAP_COMPACT_PT: f64 = 2.5;
+
+/// Shared stem and haloed endpoint dot geometry across `footballField` (`dumbbell`),
+/// `timelineBars` (`lollipop`), and `horizontalBars` (`lollipop`).
+pub(crate) const STEM_WIDTH_REGULAR: Pt = Pt::from_positive_const(1.5);
+pub(crate) const STEM_WIDTH_COMPACT: Pt = Pt::from_positive_const(1.25);
+pub(crate) const DOT_RADIUS_REGULAR_PT: f64 = 4.0;
+pub(crate) const DOT_RADIUS_COMPACT_PT: f64 = 3.25;
+pub(crate) const DOT_STROKE_WIDTH_PT: f64 = 0.75;
+pub(crate) const DOT_MAX_BAND_RATIO: f64 = 0.45;
+
+pub(crate) const fn stem_width_pt(resolved_vp: ResolvedChartViewport) -> Pt {
+    if resolved_vp.is_compact {
+        STEM_WIDTH_COMPACT
+    } else {
+        STEM_WIDTH_REGULAR
+    }
+}
+
+/// Outer radius (`base_radius + 0.5 * stroke_width`: `4.375pt` regular / `3.625pt` compact)
+/// of an uncapped stem-and-dot marker.
+pub(crate) const fn max_stem_dot_outer_radius_pt(is_compact: bool) -> f64 {
+    let base_r = if is_compact {
+        DOT_RADIUS_COMPACT_PT
+    } else {
+        DOT_RADIUS_REGULAR_PT
+    };
+    base_r + 0.5 * DOT_STROKE_WIDTH_PT
+}
+
+/// Resolves the quantized stem-and-dot circle radius capped at
+/// `DOT_MAX_BAND_RATIO * band_extent - 0.5 * DOT_STROKE_WIDTH_PT` so adjacent dots never touch.
+pub(crate) fn resolve_stem_dot_radius(
+    resolved_vp: ResolvedChartViewport,
+    band_extent: Pt,
+    field: &'static str,
+) -> Result<Pt, ChartError> {
+    let base_r = if resolved_vp.is_compact {
+        DOT_RADIUS_COMPACT_PT
+    } else {
+        DOT_RADIUS_REGULAR_PT
+    };
+    let cap_extent = DOT_MAX_BAND_RATIO * f64::from(band_extent.get());
+    let max_r = (cap_extent - 0.5 * DOT_STROKE_WIDTH_PT).max(0.0);
+    let mut r_f32 = base_r.min(max_r) as f32;
+    if r_f32 > 0.0 && f64::from(r_f32) + 0.5 * DOT_STROKE_WIDTH_PT > cap_extent {
+        r_f32 = r_f32.next_down().max(0.0);
+    }
+    pt_non_neg_from_f64(field, f64::from(r_f32))
+}
+
+const _: () = {
+    let reg_spacing = FrameSpacing::for_density(ViewportDensity::Regular);
+    let cmp_spacing = FrameSpacing::for_density(ViewportDensity::Compact);
+    let reg_outer = max_stem_dot_outer_radius_pt(false);
+    let cmp_outer = max_stem_dot_outer_radius_pt(true);
+    assert!(reg_outer <= reg_spacing.pad_outer);
+    assert!(reg_outer <= reg_spacing.tick_gap);
+    assert!(cmp_outer <= cmp_spacing.pad_outer);
+    assert!(cmp_outer <= cmp_spacing.tick_gap);
+};
+
+/// Pass 3 defensive validation rejecting `BarStyle::Lollipop` paired with inside-bar value labels.
+pub(crate) fn validate_bar_style_value_label_mode(
+    style: BarStyle,
+    mode: ValueLabelMode,
+) -> Result<(), ChartError> {
+    match (style, mode) {
+        (BarStyle::Lollipop, ValueLabelMode::InsideCenter | ValueLabelMode::InsideEnd) => {
+            Err(ChartError::InvalidInput {
+                field: "value_label_mode",
+                message: "style = Lollipop cannot be combined with InsideCenter or InsideEnd value labels"
+                    .to_owned(),
+            })
+        }
+        (
+            BarStyle::Bar,
+            ValueLabelMode::None
+            | ValueLabelMode::Outside
+            | ValueLabelMode::InsideCenter
+            | ValueLabelMode::InsideEnd,
+        )
+        | (BarStyle::Lollipop, ValueLabelMode::None | ValueLabelMode::Outside) => Ok(()),
+    }
+}
 
 pub(crate) const fn bar_label_gap_pt(resolved_vp: ResolvedChartViewport) -> f64 {
     if resolved_vp.is_compact {
@@ -766,6 +851,7 @@ pub(crate) struct VerticalPremeasureArgs<'a> {
     pub(crate) auto_domain_values: &'a [f64],
     pub(crate) mark_domain_values: &'a [f64],
     pub(crate) bottom_tick_mark_len: f64,
+    pub(crate) anchor_pad_pt: f64,
     pub(crate) has_multiline_overrides: bool,
     pub(crate) capacity: usize,
     pub(crate) resolved_vp: ResolvedChartViewport,
@@ -804,9 +890,8 @@ fn measure_vertical_bar_labels(
         | DemandCollectionMode::AutoBelowTickOnly => Vec::with_capacity(capacity),
         DemandCollectionMode::Skip => Vec::new(),
     };
-    let mut max_above_ascent = 0.0_f64;
-    let mut max_below_height = 0.0_f64;
-    let mut max_below_asc_plus_desc = 0.0_f64;
+    let mut max_above_extent = 0.0_f64;
+    let mut max_below_reserved = 0.0_f64;
     let mut has_above_label = false;
     let mut has_below_label = false;
 
@@ -826,17 +911,31 @@ fn measure_vertical_bar_labels(
         let total_h = block.total_height_f64();
         let above_h = block.above_baseline_height_pt();
         let below_h = block.hanging_below_height_pt();
+        let dot_pad = match args.y_lim {
+            Some((y_min, y_max)) if entry.anchor_val < y_min || entry.anchor_val > y_max => 0.0,
+            Some(_) | None => args.anchor_pad_pt,
+        };
+        let above_extent = if dot_pad > 0.0 {
+            dot_pad + label_gap + above_h
+        } else {
+            label_gap + above_h
+        };
+        let below_extent = if dot_pad > 0.0 {
+            dot_pad + label_gap + below_h
+        } else {
+            label_gap + below_h
+        };
         let below_tick_shifted_extent = match entry.placement {
             VerticalLabelPlacement::Below if args.bottom_tick_mark_len > 0.0 => {
-                args.bottom_tick_mark_len + label_gap + total_h
+                (args.bottom_tick_mark_len + label_gap + total_h).max(below_extent)
             }
             VerticalLabelPlacement::Above | VerticalLabelPlacement::Below => 0.0,
         };
         match demand_mode {
             DemandCollectionMode::ExplicitAll | DemandCollectionMode::AutoMultilineAll => {
                 let extent = match entry.placement {
-                    VerticalLabelPlacement::Above => label_gap + above_h,
-                    VerticalLabelPlacement::Below => label_gap + below_h,
+                    VerticalLabelPlacement::Above => above_extent,
+                    VerticalLabelPlacement::Below => below_extent,
                 };
                 demands.push(VerticalLabelDemand {
                     anchor_val: entry.anchor_val,
@@ -850,7 +949,7 @@ fn measure_vertical_bar_labels(
                     demands.push(VerticalLabelDemand {
                         anchor_val: entry.anchor_val,
                         placement: VerticalLabelPlacement::Below,
-                        extent: label_gap + below_h,
+                        extent: below_extent,
                         below_tick_shifted_extent,
                     });
                 }
@@ -862,14 +961,18 @@ fn measure_vertical_bar_labels(
                 if above_min_anchor.is_some_and(|min_anchor| entry.anchor_val >= min_anchor) =>
             {
                 has_above_label = true;
-                max_above_ascent = max_above_ascent.max(above_h);
+                max_above_extent = max_above_extent.max(above_extent);
             }
             VerticalLabelPlacement::Below
                 if below_max_anchor.is_some_and(|max_anchor| entry.anchor_val <= max_anchor) =>
             {
                 has_below_label = true;
-                max_below_height = max_below_height.max(below_h);
-                max_below_asc_plus_desc = max_below_asc_plus_desc.max(total_h);
+                let reserved = if args.bottom_tick_mark_len > 0.0 {
+                    below_tick_shifted_extent
+                } else {
+                    below_extent
+                };
+                max_below_reserved = max_below_reserved.max(reserved);
             }
             VerticalLabelPlacement::Above | VerticalLabelPlacement::Below => {}
         }
@@ -877,17 +980,12 @@ fn measure_vertical_bar_labels(
     }
 
     let top_pad = if has_above_label {
-        pt_non_neg_from_f64("top_pad", label_gap + max_above_ascent)?
+        pt_non_neg_from_f64("top_pad", max_above_extent)?
     } else {
         Pt::ZERO
     };
     let bottom_pad = if has_below_label {
-        let reserved = if args.bottom_tick_mark_len > 0.0 {
-            args.bottom_tick_mark_len + label_gap + max_below_asc_plus_desc
-        } else {
-            label_gap + max_below_height
-        };
-        pt_non_neg_from_f64("bottom_pad", reserved)?
+        pt_non_neg_from_f64("bottom_pad", max_below_reserved)?
     } else {
         Pt::ZERO
     };
@@ -911,9 +1009,11 @@ fn measure_vertical_bar_labels(
 }
 
 /// Pre-measures vertical direct bar labels under valid explicit `y_lim` (reserving both `top_pad`
-/// and `bottom_pad`), under auto-domain when a zero-anchored domain boundary carries a label
-/// within `VALUE_LABEL_HEADROOM_FRACTION` (`12%`) of the boundary (`hi == 0` with `Above` label,
-/// or `lo == 0` with `Below` label), or under any auto-domain without immediate `bottom_pad`
+/// and `bottom_pad`), under auto-domain with multi-line label overrides or non-zero `anchor_pad_pt`
+/// (e.g. `BarStyle::Lollipop`, collecting per-entry demands for coupled deficit solving), under
+/// auto-domain when a zero-anchored domain boundary carries a label within
+/// `VALUE_LABEL_HEADROOM_FRACTION` (`12%`) of the boundary (`hi == 0` with `Above` label, or
+/// `lo == 0` with `Below` label), or under any auto-domain without immediate `bottom_pad`
 /// reservation when visible bottom tick marks are active and a `Below` label is present (guarding
 /// against `plot_bottom` crossings across both `lo < 0.0` and `lo == 0.0`), preserving exact
 /// `MissingGlyph` order under `CHART_TOO_SMALL`.
@@ -940,7 +1040,7 @@ where
         );
     }
 
-    if args.has_multiline_overrides {
+    if args.has_multiline_overrides || args.anchor_pad_pt > 0.0 {
         let mut entries = Vec::with_capacity(args.capacity);
         for raw_entry in build_entries(0.0) {
             entries.push(raw_entry?);
@@ -1174,6 +1274,7 @@ pub(crate) struct VerticalBarLabel {
     pub(crate) placement: VerticalLabelPlacement,
     pub(crate) weight: u16,
     pub(crate) color: Rgba,
+    pub(crate) extra_offset_pt: f64,
     pub(crate) y_field: &'static str,
     pub(crate) measured: MeasuredMultilineText,
     pub(crate) target: ChartTarget,
@@ -1187,14 +1288,20 @@ pub(crate) fn compute_vertical_bar_label_geometry(
     anchor_val: f64,
     placement: VerticalLabelPlacement,
     metrics: TextBlockMetrics,
+    extra_offset_pt: f64,
     y_field: &'static str,
 ) -> Result<(Point, ChartTextBaseline, Rect), ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
     let anchor_y = f64::from(ctx.value_scale.map(anchor_val.clamp(d_min, d_max))?.get());
     let label_gap = bar_label_gap_pt(ctx.resolved_viewport);
+    let total_offset = if extra_offset_pt > 0.0 {
+        extra_offset_pt + label_gap
+    } else {
+        label_gap
+    };
     let (pos_y_f64, baseline) = match placement {
         VerticalLabelPlacement::Below => {
-            let raw_y = anchor_y + label_gap;
+            let raw_y = anchor_y + total_offset;
             let pos_y = if ctx.bottom_tick_mark_len > 0.0 {
                 let plot_bottom =
                     f64::from(ctx.plot_box.y().get()) + f64::from(ctx.plot_box.height().get());
@@ -1210,7 +1317,7 @@ pub(crate) fn compute_vertical_bar_label_geometry(
             };
             (pos_y, ChartTextBaseline::Hanging)
         }
-        VerticalLabelPlacement::Above => (anchor_y - label_gap, ChartTextBaseline::Alphabetic),
+        VerticalLabelPlacement::Above => (anchor_y - total_offset, ChartTextBaseline::Alphabetic),
     };
     let position = Point {
         x,
@@ -1233,6 +1340,7 @@ pub(crate) fn emit_vertical_bar_label(
         label.anchor_val,
         label.placement,
         label.measured.block,
+        label.extra_offset_pt,
         label.y_field,
     )?;
     let (leaves, rect) = layout_multiline_text(
@@ -1263,11 +1371,22 @@ pub(crate) fn emit_vertical_bar_label(
     Ok(())
 }
 
-/// Pre-measurement input describing one horizontal direct bar label's text, side, and weight.
+/// Pre-measurement input describing one horizontal direct bar label's text, anchor value, side,
+/// and weight.
 pub(crate) struct PremeasureHorizontalLabelEntry {
     pub(crate) text: String,
+    pub(crate) anchor_val: f64,
     pub(crate) placement: HorizontalLabelPlacement,
     pub(crate) weight: u16,
+}
+
+/// Per-label clearance demand recorded for horizontal bar outside value labels (e.g.
+/// `horizontalBars` with `BarStyle::Lollipop`) for coupled single-probe deficit pad solving.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HorizontalLabelDemand {
+    pub(crate) anchor_val: f64,
+    pub(crate) placement: HorizontalLabelPlacement,
+    pub(crate) extent: f64,
 }
 
 /// Result of pre-measuring horizontal direct bar labels for `left_pad` and `right_pad` reservation.
@@ -1275,6 +1394,7 @@ pub(crate) struct HorizontalLabelPads {
     pub(crate) left_pad: Pt,
     pub(crate) right_pad: Pt,
     pub(crate) labels: Vec<PremeasuredLabel>,
+    pub(crate) demands: Vec<HorizontalLabelDemand>,
     pub(crate) missing_glyphs: Vec<MissingGlyph>,
 }
 
@@ -1284,6 +1404,7 @@ impl Default for HorizontalLabelPads {
             left_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             labels: Vec::new(),
+            demands: Vec::new(),
             missing_glyphs: Vec::new(),
         }
     }
@@ -1293,10 +1414,15 @@ impl Default for HorizontalLabelPads {
 /// auto-domain (`x_lim == None`, `baseline_val = 0.0`) and valid explicit `x_lim`
 /// (`baseline_val = 0.0.clamp(x_min, x_max)`), preserving every `MissingGlyph` in caller order.
 ///
+/// When `anchor_pad_pt > 0.0` (e.g. `BarStyle::Lollipop`), collects per-entry
+/// `HorizontalLabelDemand` records (gating `anchor_pad_pt` to `0.0` when valid explicit `x_lim`
+/// clips `entry.anchor_val` outside `[x_min, x_max]`) for coupled deficit pad solving.
+///
 /// Returns default zero pads when `x_lim` fails `is_valid_explicit_lim`
 /// so `solve_value_domain` returns the canonical `explicit_lim` `ChartError`.
 pub(crate) fn premeasure_horizontal_bar_labels<F, I>(
     x_lim: Option<(f64, f64)>,
+    anchor_pad_pt: f64,
     capacity: usize,
     resolved_vp: ResolvedChartViewport,
     theme: &ChartTheme,
@@ -1307,25 +1433,33 @@ where
     F: FnOnce(f64) -> I,
     I: IntoIterator<Item = Result<PremeasureHorizontalLabelEntry, ChartError>>,
 {
-    let baseline_val = match x_lim {
+    let (valid_x_lim, baseline_val) = match x_lim {
         Some((raw_min, raw_max)) => {
             if !is_valid_explicit_lim((raw_min, raw_max)) {
                 return Ok(HorizontalLabelPads::default());
             }
             let x_min = normalize_f64_zero(raw_min);
             let x_max = normalize_f64_zero(raw_max);
-            normalize_f64_zero(0.0_f64.clamp(x_min, x_max))
+            (
+                Some((x_min, x_max)),
+                normalize_f64_zero(0.0_f64.clamp(x_min, x_max)),
+            )
         }
-        None => 0.0,
+        None => (None, 0.0),
     };
 
     let label_gap = bar_label_gap_pt(resolved_vp);
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
 
     let mut cached = Vec::with_capacity(capacity);
+    let mut demands = if anchor_pad_pt > 0.0 {
+        Vec::with_capacity(capacity)
+    } else {
+        Vec::new()
+    };
     let mut missing_glyphs = Vec::new();
-    let mut max_left_w = 0.0_f64;
-    let mut max_right_w = 0.0_f64;
+    let mut max_left_extent = 0.0_f64;
+    let mut max_right_extent = 0.0_f64;
     let mut has_left_label = false;
     let mut has_right_label = false;
 
@@ -1341,26 +1475,42 @@ where
         };
         let measured = measure_multiline_text(&entry.text, &style, fonts, &mut missing_glyphs)?;
         let w = f64::from(measured.block.width.get());
+        let dot_pad = match valid_x_lim {
+            Some((x_min, x_max)) if entry.anchor_val < x_min || entry.anchor_val > x_max => 0.0,
+            Some(_) | None => anchor_pad_pt,
+        };
+        let extent = if dot_pad > 0.0 {
+            dot_pad + label_gap + w
+        } else {
+            label_gap + w
+        };
+        if anchor_pad_pt > 0.0 {
+            demands.push(HorizontalLabelDemand {
+                anchor_val: entry.anchor_val,
+                placement: entry.placement,
+                extent,
+            });
+        }
         match entry.placement {
             HorizontalLabelPlacement::Left => {
                 has_left_label = true;
-                max_left_w = max_left_w.max(w);
+                max_left_extent = max_left_extent.max(extent);
             }
             HorizontalLabelPlacement::Right => {
                 has_right_label = true;
-                max_right_w = max_right_w.max(w);
+                max_right_extent = max_right_extent.max(extent);
             }
         }
         cached.push(measured);
     }
 
     let left_pad = if has_left_label {
-        pt_non_neg_from_f64("left_pad", label_gap + max_left_w)?
+        pt_non_neg_from_f64("left_pad", max_left_extent)?
     } else {
         Pt::ZERO
     };
     let right_pad = if has_right_label {
-        pt_non_neg_from_f64("right_pad", label_gap + max_right_w)?
+        pt_non_neg_from_f64("right_pad", max_right_extent)?
     } else {
         Pt::ZERO
     };
@@ -1369,6 +1519,7 @@ where
         left_pad,
         right_pad,
         labels: cached,
+        demands,
         missing_glyphs,
     })
 }
@@ -1518,6 +1669,7 @@ pub(crate) struct HorizontalBarLabel {
     pub(crate) anchor_val: f64,
     pub(crate) placement: HorizontalLabelPlacement,
     pub(crate) weight: u16,
+    pub(crate) extra_offset_pt: f64,
     pub(crate) x_field: &'static str,
     pub(crate) measured: MeasuredMultilineText,
     pub(crate) target: ChartTarget,
@@ -1538,9 +1690,14 @@ pub(crate) fn emit_horizontal_bar_label(
             .get(),
     );
     let label_gap = bar_label_gap_pt(ctx.resolved_viewport);
+    let total_offset = if label.extra_offset_pt > 0.0 {
+        label.extra_offset_pt + label_gap
+    } else {
+        label_gap
+    };
     let (pos_x_f64, anchor) = match label.placement {
-        HorizontalLabelPlacement::Left => (anchor_x - label_gap, ChartTextAnchor::End),
-        HorizontalLabelPlacement::Right => (anchor_x + label_gap, ChartTextAnchor::Start),
+        HorizontalLabelPlacement::Left => (anchor_x - total_offset, ChartTextAnchor::End),
+        HorizontalLabelPlacement::Right => (anchor_x + total_offset, ChartTextAnchor::Start),
     };
     let position = Point {
         x: pt_from_f64(label.x_field, pos_x_f64)?,
@@ -2245,6 +2402,7 @@ mod tests {
                 theme: &jb_theme,
                 fonts: &shaper,
                 bottom_tick_mark_len: tick_len,
+                anchor_pad_pt: 0.0,
                 has_multiline_overrides: false,
             },
             |_| {
@@ -2326,6 +2484,7 @@ mod tests {
                     theme: &jb_theme,
                     fonts: &measurer,
                     bottom_tick_mark_len: 0.0,
+                    anchor_pad_pt: 0.0,
                     has_multiline_overrides: false,
                 },
                 |_| {
@@ -2429,6 +2588,7 @@ mod tests {
                     anchor_val,
                     VerticalLabelPlacement::Below,
                     single_block,
+                    0.0,
                     "value_label.y",
                 )?;
                 assert_eq!(

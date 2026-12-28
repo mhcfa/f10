@@ -277,6 +277,7 @@ pub fn render_stacked_timeline_bars(
                 auto_domain_values: &domain_values,
                 mark_domain_values: &mark_domain_values,
                 bottom_tick_mark_len,
+                anchor_pad_pt: 0.0,
                 has_multiline_overrides: has_multiline_override(spec.total_labels.as_deref()),
                 capacity: stacked.net_totals.len(),
                 resolved_vp,
@@ -690,6 +691,7 @@ pub fn render_stacked_timeline_bars(
                             placement,
                             weight: TOTAL_LABEL_WEIGHT,
                             color: ctx.theme.label_color,
+                            extra_offset_pt: 0.0,
                             y_field: "total_label.y",
                             measured,
                             target: ChartTarget::StackCategory {

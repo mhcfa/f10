@@ -17,8 +17,8 @@ use crate::compiler::ingest::validate::{
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
-    AreaSeriesSpec, AxisLimitsSpec, BarSeriesSpec, ChartVisibility, ColorSpec, EndLabelMode,
-    MarkerPlacement, NumericScaleKind, SegmentLabelMode, SeriesMarker, TickUnitMode,
+    AreaSeriesSpec, AxisLimitsSpec, BarSeriesSpec, BarStyle, ChartVisibility, ColorSpec,
+    EndLabelMode, MarkerPlacement, NumericScaleKind, SegmentLabelMode, SeriesMarker, TickUnitMode,
     ValueLabelPlacement, XAxisPosition, XyTickMarksMode,
 };
 
@@ -151,6 +151,30 @@ pub(super) fn lower_value_label_mode(
         (true, None | Some(ValueLabelPlacement::Outside)) => Ok(ValueLabelMode::Outside),
         (true, Some(ValueLabelPlacement::InsideCenter)) => Ok(ValueLabelMode::InsideCenter),
         (true, Some(ValueLabelPlacement::InsideEnd)) => Ok(ValueLabelMode::InsideEnd),
+    }
+}
+
+pub(super) fn validate_bar_style_value_label_mode(
+    style: BarStyle,
+    value_label_mode: ValueLabelMode,
+    spec_path: &str,
+) -> Result<(), F10Error> {
+    match (style, value_label_mode) {
+        (BarStyle::Lollipop, ValueLabelMode::InsideCenter | ValueLabelMode::InsideEnd) => {
+            Err(F10Error::InvalidChart {
+                ast_path: format!("{spec_path}.valueLabelPlacement"),
+                reason: "`valueLabelPlacement` cannot be `\"insideCenter\"` or `\"insideEnd\"` when `style: \"lollipop\"`"
+                    .to_owned(),
+            })
+        }
+        (
+            BarStyle::Bar,
+            ValueLabelMode::None
+            | ValueLabelMode::Outside
+            | ValueLabelMode::InsideCenter
+            | ValueLabelMode::InsideEnd,
+        )
+        | (BarStyle::Lollipop, ValueLabelMode::None | ValueLabelMode::Outside) => Ok(()),
     }
 }
 

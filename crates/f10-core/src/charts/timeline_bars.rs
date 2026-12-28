@@ -3,14 +3,15 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    InsideBarFallbackProbe, InsideBarLabelPlacement, InsideBarProbeSide, InsideBarValueLabel,
-    PremeasureInsideEntry, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT,
-    ValueLabelMode, VerticalBarLabel, VerticalBarRect, VerticalLabelPads, VerticalPlotBounds,
-    VerticalPremeasureArgs, apply_vertical_bar_frame_pads, compute_bar_label_headroom,
-    emit_vertical_bar_label, has_multiline_override, premeasure_inside_bar_labels,
-    premeasure_vertical_bar_labels, prepare_single_series_values, resolve_bar_label,
-    resolve_override_or_format, try_emit_inside_bar_value_label, validate_optional_label_overrides,
-    value_label_placement,
+    DOT_STROKE_WIDTH_PT, InsideBarFallbackProbe, InsideBarLabelPlacement, InsideBarProbeSide,
+    InsideBarValueLabel, PremeasureInsideEntry, PremeasureLabelEntry, TOTAL_LABEL_WEIGHT,
+    VALUE_LABEL_WEIGHT, ValueLabelHeadroom, ValueLabelMode, VerticalBarLabel, VerticalBarRect,
+    VerticalLabelPads, VerticalPlotBounds, VerticalPremeasureArgs, apply_vertical_bar_frame_pads,
+    compute_bar_label_headroom, emit_vertical_bar_label, has_multiline_override,
+    max_stem_dot_outer_radius_pt, premeasure_inside_bar_labels, premeasure_vertical_bar_labels,
+    prepare_single_series_values, resolve_bar_label, resolve_override_or_format,
+    resolve_stem_dot_radius, stem_width_pt, try_emit_inside_bar_value_label,
+    validate_bar_style_value_label_mode, validate_optional_label_overrides, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry,
@@ -20,7 +21,7 @@ use crate::charts::cartesian::{
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
-    PrimaryOverlayContext, SeriesObstacles, apply_growth_arrow_frame_pads,
+    PrimaryOverlayContext, Segment2D, SeriesObstacles, apply_growth_arrow_frame_pads,
     collect_fixed_mark_marker_obstacles, collect_mark_domain_values, extract_secondary_axis_spec,
     finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
@@ -28,13 +29,14 @@ use crate::charts::scales::{
     validate_categories, validate_chart_text, validate_optional_chart_text,
 };
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartOutput, ChartValueLabelStats, ChartViewport,
+    ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
+    ChartValueLabelStats, ChartViewport, pt_non_neg_from_f64,
 };
-use crate::charts::tag::{ChartGeometryAnchor, ChartTarget};
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::Pt;
-use crate::spec::Rgba;
+use crate::geometry::{Point, Pt};
+use crate::spec::{BarStyle, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_width = step * (1 - 0.34)`).
@@ -56,6 +58,7 @@ pub struct BarHighlightInput {
 pub struct TimelineBarsInput {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    pub style: BarStyle,
     pub forecast_start: Option<usize>,
     pub actual_color: Option<Rgba>,
     pub forecast_color: Option<Rgba>,
@@ -125,6 +128,7 @@ pub fn render_timeline_bars(
     validate_optional_chart_text("actual_label", spec.actual_label.as_deref())?;
     validate_optional_chart_text("forecast_label", spec.forecast_label.as_deref())?;
     let highlight_by_category = resolve_highlights(&spec.highlights, spec.categories.len())?;
+    validate_bar_style_value_label_mode(spec.style, spec.value_label_mode)?;
     validate_optional_label_overrides(
         "value_labels",
         "value_labels",
@@ -140,14 +144,14 @@ pub fn render_timeline_bars(
         None,
     )?;
 
+    let headroom = match spec.style {
+        BarStyle::Bar => spec.value_label_mode.headroom(),
+        BarStyle::Lollipop => ValueLabelHeadroom::Enabled,
+    };
     let (extra_domain_values, mark_domain_values) = if spec.y_lim.is_some() {
         (Vec::new(), Vec::new())
     } else {
-        let mut extra = compute_bar_label_headroom(
-            &normalized_values,
-            spec.value_label_mode.headroom(),
-            "values",
-        )?;
+        let mut extra = compute_bar_label_headroom(&normalized_values, headroom, "values")?;
         let mark_vals = collect_mark_domain_values(&spec.marks)?;
         extra.extend_from_slice(&mark_vals);
         (extra, mark_vals)
@@ -158,8 +162,13 @@ pub fn render_timeline_bars(
 
     let actual_color = spec.actual_color.unwrap_or(theme.actual_color);
     let forecast_color = spec.forecast_color.unwrap_or(theme.forecast_color);
-    let preset_legend_entries =
-        build_legend_entries(spec, &highlight_by_category, actual_color, forecast_color);
+    let preset_legend_entries = build_legend_entries(
+        spec,
+        &highlight_by_category,
+        actual_color,
+        forecast_color,
+        theme,
+    );
     let (legend_entries, legend_loc) = resolve_chart_legend(
         preset_legend_entries,
         &spec.marks,
@@ -208,12 +217,17 @@ pub fn render_timeline_bars(
             (label_pads.labels, label_pads.missing_glyphs)
         }
         ValueLabelMode::Outside => {
+            let anchor_pad_pt = match spec.style {
+                BarStyle::Bar => 0.0,
+                BarStyle::Lollipop => max_stem_dot_outer_radius_pt(resolved_vp.is_compact),
+            };
             let mut label_pads = premeasure_vertical_bar_labels(
                 &VerticalPremeasureArgs {
                     y_lim: spec.y_lim,
                     auto_domain_values: &normalized_values,
                     mark_domain_values: &mark_domain_values,
                     bottom_tick_mark_len,
+                    anchor_pad_pt,
                     has_multiline_overrides: has_multiline_override(spec.value_labels.as_deref()),
                     capacity: normalized_values.len(),
                     resolved_vp,
@@ -334,6 +348,31 @@ pub fn render_timeline_bars(
             let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
             let y_zero_anchor = ChartGeometryAnchor::BaselineY(ctx.value_scale.map(baseline_val)?);
             let bar_w = ctx.category_scale.band_width();
+            let lollipop_geom = match spec.style {
+                BarStyle::Bar => None,
+                BarStyle::Lollipop => {
+                    let stem_w_pt = stem_width_pt(ctx.resolved_viewport);
+                    let dot_r_pt = resolve_stem_dot_radius(
+                        ctx.resolved_viewport,
+                        bar_w,
+                        "lollipop.dot_radius",
+                    )?;
+                    let halo_stroke = ChartStroke {
+                        color: ctx.theme.marker_halo_color,
+                        width: pt_non_neg_from_f64(
+                            "lollipop.dot_stroke_width",
+                            DOT_STROKE_WIDTH_PT,
+                        )?,
+                        style: StrokeStyle::Solid,
+                    };
+                    let dot_outer_r = if dot_r_pt.is_positive() {
+                        f64::from(dot_r_pt.get()) + 0.5 * DOT_STROKE_WIDTH_PT
+                    } else {
+                        0.0
+                    };
+                    Some((stem_w_pt, dot_r_pt, halo_stroke, dot_outer_r))
+                }
+            };
 
             let family_refs: Vec<&str> =
                 ctx.theme.font_families.iter().map(String::as_str).collect();
@@ -405,22 +444,98 @@ pub fn render_timeline_bars(
                 let target = ChartTarget::Bar {
                     category_index: idx,
                 };
-                let drawn_bar = if val != 0.0 {
-                    bounds.emit_bar_rect(
-                        ctx,
-                        VerticalBarRect {
-                            x: bar_x,
-                            width: bar_w,
-                            lo: val.min(0.0),
-                            hi: val.max(0.0),
-                            color: bar_color,
-                            target: target.clone(),
-                            anchor: y_zero_anchor,
-                        },
-                        &mut series_obstacles,
-                    )?
-                } else {
-                    None
+                let (drawn_bar, label_extra_offset_pt) = match lollipop_geom {
+                    None => {
+                        let drawn = if val != 0.0 {
+                            bounds.emit_bar_rect(
+                                ctx,
+                                VerticalBarRect {
+                                    x: bar_x,
+                                    width: bar_w,
+                                    lo: val.min(0.0),
+                                    hi: val.max(0.0),
+                                    color: bar_color,
+                                    target: target.clone(),
+                                    anchor: y_zero_anchor,
+                                },
+                                &mut series_obstacles,
+                            )?
+                        } else {
+                            None
+                        };
+                        (drawn, 0.0)
+                    }
+                    Some((stem_w_pt, dot_r_pt, halo_stroke, dot_outer_r)) => {
+                        if val != 0.0 {
+                            let vis_lo = val.min(0.0).clamp(bounds.d_min, bounds.d_max);
+                            let vis_hi = val.max(0.0).clamp(bounds.d_min, bounds.d_max);
+                            if vis_hi > vis_lo {
+                                let y0 = ctx.value_scale.map(baseline_val)?;
+                                let y1 =
+                                    ctx.value_scale.map(val.clamp(bounds.d_min, bounds.d_max))?;
+                                if y0 != y1 {
+                                    ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                                        ChartTag::target(
+                                            target.clone(),
+                                            ChartPart::Shape,
+                                            Some(y_zero_anchor),
+                                        ),
+                                        ChartPrimitive::Line {
+                                            start: Point { x: bar_cx, y: y0 },
+                                            end: Point { x: bar_cx, y: y1 },
+                                            stroke: ChartStroke {
+                                                color: bar_color,
+                                                width: stem_w_pt,
+                                                style: StrokeStyle::Solid,
+                                            },
+                                        },
+                                    ));
+                                    let cx_f64 = f64::from(bar_cx.get());
+                                    series_obstacles.segments.push(Segment2D {
+                                        x1: cx_f64,
+                                        y1: f64::from(y0.get()),
+                                        x2: cx_f64,
+                                        y2: f64::from(y1.get()),
+                                    });
+                                }
+                            }
+                        }
+                        let dot_emitted =
+                            if dot_r_pt.is_positive() && val >= bounds.d_min && val <= bounds.d_max
+                            {
+                                let cy_pt = ctx.value_scale.map(val)?;
+                                let center = Point {
+                                    x: bar_cx,
+                                    y: cy_pt,
+                                };
+                                ctx.series_unclipped_primitives
+                                    .push(ChartPrimitive::tagged_one(
+                                        ChartTag::target(
+                                            target.clone(),
+                                            ChartPart::Marker,
+                                            Some(ChartGeometryAnchor::Center(center)),
+                                        ),
+                                        ChartPrimitive::Circle {
+                                            center,
+                                            radius: dot_r_pt,
+                                            fill: Some(bar_color),
+                                            stroke: Some(halo_stroke),
+                                        },
+                                    ));
+                                let cx = f64::from(bar_cx.get());
+                                let cy = f64::from(cy_pt.get());
+                                series_obstacles.rects.push(Aabb::from_ltrb(
+                                    cx - dot_outer_r,
+                                    cy - dot_outer_r,
+                                    cx + dot_outer_r,
+                                    cy + dot_outer_r,
+                                ));
+                                true
+                            } else {
+                                false
+                            };
+                        (None, if dot_emitted { dot_outer_r } else { 0.0 })
+                    }
                 };
                 let own_rects = BarObstacleSpan::new(obs_start, series_obstacles.rects.len());
 
@@ -518,6 +633,7 @@ pub fn render_timeline_bars(
                                 placement,
                                 weight: label_weight,
                                 color: label_color,
+                                extra_offset_pt: label_extra_offset_pt,
                                 y_field: "value_label.y",
                                 measured,
                                 target,
@@ -563,7 +679,15 @@ fn build_legend_entries(
     highlight_by_category: &[Option<Rgba>],
     actual_color: Rgba,
     forecast_color: Rgba,
+    theme: &ChartTheme,
 ) -> Vec<LegendEntry> {
+    let swatch = match spec.style {
+        BarStyle::Bar => LegendSwatch::Box,
+        BarStyle::Lollipop => LegendSwatch::Marker {
+            shape: ChartMarkerShape::Circle,
+            stroke: Some(theme.marker_halo_color),
+        },
+    };
     let mut entries = Vec::new();
     let cat_count = highlight_by_category.len();
     let actual_end = spec.forecast_start.unwrap_or(cat_count).min(cat_count);
@@ -584,7 +708,7 @@ fn build_legend_entries(
                     .clone()
                     .unwrap_or_else(|| DEFAULT_ACTUAL_LABEL.to_owned()),
                 color: actual_color,
-                swatch: LegendSwatch::Box,
+                swatch,
             });
         }
         if has_unhighlighted_forecast || spec.forecast_label.is_some() {
@@ -594,14 +718,14 @@ fn build_legend_entries(
                     .clone()
                     .unwrap_or_else(|| DEFAULT_FORECAST_LABEL.to_owned()),
                 color: forecast_color,
-                swatch: LegendSwatch::Box,
+                swatch,
             });
         }
     } else if let Some(actual_label) = &spec.actual_label {
         entries.push(LegendEntry {
             label: actual_label.clone(),
             color: actual_color,
-            swatch: LegendSwatch::Box,
+            swatch,
         });
     }
 
@@ -610,7 +734,7 @@ fn build_legend_entries(
             entries.push(LegendEntry {
                 label: label.clone(),
                 color: group.color,
-                swatch: LegendSwatch::Box,
+                swatch,
             });
         }
     }

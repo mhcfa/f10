@@ -1783,6 +1783,7 @@ fn t2a_scenario_9_smooth_curves_presets_validation_pdf_pptx_and_raster_reveal() 
     // 3. `lineOverlay` smooth curve belly crossing a bar label triggers `calloutFill` backdrop pill!
     let overlay_out = crate::charts::render_timeline_bars(
         &crate::charts::TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".into(), "Q2".into(), "Q3".into(), "Q4".into()],
             values: vec![40.0, 62.0, 62.0, 40.0],
             forecast_start: None,

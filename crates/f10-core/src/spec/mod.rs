@@ -11,9 +11,9 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use chart::{
-    AreaSeriesSpec, AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind,
-    BubbleSizeLegendLoc, BubbleSizeLegendStyle, BubbleSpec, CalloutLeaderStyle, CalloutPointer,
-    CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartLineWidthScaleSpec,
+    AreaSeriesSpec, AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BarStyle,
+    BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle, BubbleSpec, CalloutLeaderStyle,
+    CalloutPointer, CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartLineWidthScaleSpec,
     ChartLineWidthsSpec, ChartMarkSpec, ChartMarkerShape, ChartNodeSpec, ChartSpec, ChartThemeSpec,
     ChartTypographyScaleSpec, ChartVisibility, DonutSpec, EndLabelMode, FootballFieldColorMode,
     FootballFieldSpec, FootballFieldStyle, GroupedBarsSpec, GroupedHorizontalBarsSpec,

@@ -4497,4 +4497,222 @@ describe("xyLines end-to-end compile, PDF/PPTX/PNG emit, and full video choreogr
       expect(diffRgbPixels(fFocus.data, resting.data)).toBeGreaterThan(500);
     }
   });
+
+  it("animates timelineBars and horizontalBars lollipops through RasterSession growing stems before popping dots (Lollipop Scenario 6)", () => {
+    const t = theme({
+      colors: {
+        bg: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        grid: "#E5E7EB",
+        red: "#DC2626",
+        blue: "#2563EB",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 10, weight: 400, leading: 13, color: "ink" },
+      },
+      chart: {
+        fontRole: "sans",
+        series: ["red", "blue"],
+        actualColor: "red",
+        forecastColor: "blue",
+        positiveColor: "blue",
+        negativeColor: "red",
+        mutedBarColor: "muted",
+        axisColor: "ink",
+        gridColor: "grid",
+        labelColor: "ink",
+        mutedLabelColor: "muted",
+        forecastZoneFill: "grid",
+        legendCardFill: "bg",
+        legendCardBorder: "grid",
+        calloutFill: "bg",
+        referenceLineColor: "muted",
+        markerHaloColor: "bg",
+        compactThresholds: { narrowWidth: 160, shortHeight: 110 },
+        minPlotSize: { width: 60, height: 40 },
+        typography: {
+          regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 8, legendSize: 8 },
+          compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+        },
+      },
+    });
+
+    const width = 480;
+    const height = 270;
+    const doc = document({
+      defaultPageSize: { width, height },
+      themes: { light: t },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "p-lolli", fill: "bg" },
+          box(
+            { padding: 14 },
+            grid({ columns: [fr(1), fr(1)], rows: [fr(1)], gap: 16 }, [
+              gridItem(
+                { col: 0, row: 0 },
+                chart(
+                  timelineBars({
+                    style: "lollipop",
+                    categories: ["A", "Zero"],
+                    values: [100, 0],
+                    actualColor: "red",
+                    showValues: false,
+                  }),
+                  { id: "tb-lolli" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 0 },
+                chart(
+                  horizontalBars({
+                    style: "lollipop",
+                    categories: ["A", "Zero"],
+                    values: [100, 0],
+                    barColor: "blue",
+                    showValues: false,
+                  }),
+                  { id: "hb-lolli" },
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const targets = compiled.targets();
+
+    const getZeroDotRect = (id: string) => {
+      const node = targets.pages[0]?.nodes.find((n) => n.id === id);
+      if (node?.detail?.type !== "chart") {
+        throw new Error(`expected chart detail for ${id}`);
+      }
+      const zeroEntry = node.detail.targets[1];
+      if (zeroEntry?.rect === undefined) {
+        throw new Error(`expected positive dot rect for ${id} bar 1 (val == 0)`);
+      }
+      return zeroEntry.rect;
+    };
+    const tbZeroRect = getZeroDotRect("tb-lolli");
+    const hbZeroRect = getZeroDotRect("hb-lolli");
+
+    const countColoredInRect = (
+      data: Uint8Array,
+      rect: { x: number; y: number; width: number; height: number },
+      pred: (r: number, g: number, b: number) => boolean,
+    ): number => {
+      const x0 = Math.max(0, Math.floor(rect.x) - 1);
+      const y0 = Math.max(0, Math.floor(rect.y) - 1);
+      const x1 = Math.min(width - 1, Math.ceil(rect.x + rect.width) + 1);
+      const y1 = Math.min(height - 1, Math.ceil(rect.y + rect.height) + 1);
+      let count = 0;
+      for (let y = y0; y <= y1; y += 1) {
+        for (let x = x0; x <= x1; x += 1) {
+          const idx = (y * width + x) * 4;
+          if (pred(data[idx] ?? 0, data[idx + 1] ?? 0, data[idx + 2] ?? 0)) {
+            count += 1;
+          }
+        }
+      }
+      return count;
+    };
+
+    const video = { widthPx: width, heightPx: height, fps: 20 };
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p-lolli",
+          beats: [
+            beat({
+              durationSec: 1.4,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.node("tb-lolli"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("hb-lolli"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+              ],
+            }),
+          ],
+        }),
+      ],
+    });
+
+    const audit = auditVideoTimeline({ storyboard: sb, targets, video });
+    expect(audit.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video });
+
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width, height },
+    });
+    const resting = session.renderFrame("p-lolli");
+
+    // Frame 0 (u=0): stems & dots hidden.
+    // Frame 4 (u=0.2 < 0.35): stems visibly grown while dots remain hidden (`opacity: 0`).
+    // Frame 10 (u=0.5): dots pop in (`scaleX == scaleY > 0`).
+    // Frame 16 (u=0.8): dots grow larger toward full diameter.
+    // Frame 24 (t=1.2s): settled resting `{}` matches un-animated resting frame byte-for-byte.
+    const f0State = tl.stateAt(0);
+    const f4State = tl.stateAt(4);
+    const f10State = tl.stateAt(10);
+    const f16State = tl.stateAt(16);
+    const f24State = tl.stateAt(24);
+    expect(f0State.type).toBe("frame");
+    expect(f4State.type).toBe("frame");
+    expect(f10State.type).toBe("frame");
+    expect(f16State.type).toBe("frame");
+    expect(f24State.type).toBe("frame");
+    if (
+      f0State.type === "frame" &&
+      f4State.type === "frame" &&
+      f10State.type === "frame" &&
+      f16State.type === "frame" &&
+      f24State.type === "frame"
+    ) {
+      const f0 = session.renderFrame("p-lolli", f0State.state);
+      const f4 = session.renderFrame("p-lolli", f4State.state);
+      const f10 = session.renderFrame("p-lolli", f10State.state);
+      const f16 = session.renderFrame("p-lolli", f16State.state);
+      const f24 = session.renderFrame("p-lolli", f24State.state);
+
+      // At u = 0: zero stem/dot colored pixels.
+      expect(countRgbPixels(f0.data, isRedRgb)).toBe(0);
+      expect(countRgbPixels(f0.data, isBlueRgb)).toBe(0);
+
+      // At u = 0.2 (< 0.35): stems already grown (`> 10` colored pixels), but dot-only val == 0 markers still hidden (`0` pixels)!
+      expect(countRgbPixels(f4.data, isRedRgb)).toBeGreaterThan(10);
+      expect(countRgbPixels(f4.data, isBlueRgb)).toBeGreaterThan(10);
+      expect(countColoredInRect(f4.data, tbZeroRect, isRedRgb)).toBe(0);
+      expect(countColoredInRect(f4.data, hbZeroRect, isBlueRgb)).toBe(0);
+
+      // At u = 0.5: dots popped in on BOTH vertical and horizontal lollipops!
+      const tbDot5 = countColoredInRect(f10.data, tbZeroRect, isRedRgb);
+      const hbDot5 = countColoredInRect(f10.data, hbZeroRect, isBlueRgb);
+      expect(tbDot5).toBeGreaterThan(5);
+      expect(hbDot5).toBeGreaterThan(5);
+
+      // At u = 0.8: dots expanded further toward full diameter.
+      const tbDot8 = countColoredInRect(f16.data, tbZeroRect, isRedRgb);
+      const hbDot8 = countColoredInRect(f16.data, hbZeroRect, isBlueRgb);
+      expect(tbDot8).toBeGreaterThan(tbDot5);
+      expect(hbDot8).toBeGreaterThan(hbDot5);
+
+      // At settled frame (t = 1.2s): byte-for-byte identical to resting render.
+      expect(f24State.state).toEqual({});
+      expect(f24.data).toEqual(resting.data);
+    }
+  });
 });

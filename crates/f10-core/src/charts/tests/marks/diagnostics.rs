@@ -16,6 +16,7 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
     // 1. CHART_LABEL_COLLISION from colliding inline band & pointMarker labels.
     let tight_vp = ChartViewport::new(pt(210.0), pt(120.0)).unwrap();
     let colliding = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned()],
         values: vec![10.0],
         forecast_start: None,
@@ -769,6 +770,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
 
     // 1. `timelineBars`: short bars alternating with tall bars in a narrow slot.
     let tl = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["19", "20", "21", "22", "23", "24", "25", "26"]
             .into_iter()
             .map(str::to_owned)
@@ -996,6 +998,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     let short_h = ChartViewport::new(pt(340.0), pt(90.0)).unwrap();
     let tall_h = ChartViewport::new(pt(340.0), pt(260.0)).unwrap();
     let hbars = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: (0..12).map(|i| format!("R{i}")).collect(),
         values: (0..12)
             .map(|i| if i % 2 == 0 { 100.0 } else { 10.0 })

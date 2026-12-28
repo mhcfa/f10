@@ -5,13 +5,14 @@ use super::common::{
     AutoDomainInputs, ExplicitLimInputs, GroupedBarPrefixInput, StackedBarPrefixInput,
     check_formatted_value, lower_value_label_mode, parse_value_format_spec,
     validate_area_series_list, validate_auto_domain_with_mark_attribution,
-    validate_cartesian_chrome, validate_categories_list, validate_category_index,
-    validate_category_tick_step, validate_explicit_lim, validate_finite_f64,
-    validate_grouped_bar_prefix, validate_legend_ncol, validate_marker_placement,
-    validate_multiline_non_blank_text, validate_non_blank_text, validate_optional_color_spec,
-    validate_optional_non_blank_text, validate_optional_override_labels,
-    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
-    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
+    validate_bar_style_value_label_mode, validate_cartesian_chrome, validate_categories_list,
+    validate_category_index, validate_category_tick_step, validate_explicit_lim,
+    validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
+    validate_marker_placement, validate_multiline_non_blank_text, validate_non_blank_text,
+    validate_optional_color_spec, validate_optional_non_blank_text,
+    validate_optional_override_labels, validate_optional_value_fmt,
+    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
+    validate_zero_anchored_bar_limits,
 };
 use super::marks::{
     ChartMarksContext, collect_validated_mark_values, has_validated_secondary_line_overlay,
@@ -31,8 +32,8 @@ use crate::charts::{CartesianChrome, ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_color_spec, validate_unit_interval};
 use crate::error::F10Error;
 use crate::spec::{
-    BridgeStepKind, EndLabelMode, GroupedBarsSpec, MultiScenarioLinesSpec, StackedAreaSpec,
-    StackedTimelineBarsSpec, TimelineBarsSpec, VarianceBridgeSpec, XAxisPosition,
+    BarStyle, BridgeStepKind, EndLabelMode, GroupedBarsSpec, MultiScenarioLinesSpec,
+    StackedAreaSpec, StackedTimelineBarsSpec, TimelineBarsSpec, VarianceBridgeSpec, XAxisPosition,
 };
 
 pub(super) fn validate_timeline_bars(
@@ -186,6 +187,7 @@ pub(super) fn validate_timeline_bars(
 
     let value_label_mode =
         lower_value_label_mode(spec.show_values, spec.value_label_placement, spec_path)?;
+    validate_bar_style_value_label_mode(spec.style, value_label_mode, spec_path)?;
     let value_labels = validate_optional_override_labels(
         spec.value_labels.as_deref(),
         spec.categories.len(),
@@ -195,7 +197,10 @@ pub(super) fn validate_timeline_bars(
         &format!("{spec_path}.valueLabels"),
     )?;
 
-    let headroom = value_label_mode.headroom();
+    let headroom = match spec.style {
+        BarStyle::Bar => value_label_mode.headroom(),
+        BarStyle::Lollipop => ValueLabelHeadroom::Enabled,
+    };
     let y_lim = validate_zero_anchored_bar_limits(
         spec.y_lim,
         "yLim",
@@ -218,6 +223,7 @@ pub(super) fn validate_timeline_bars(
     Ok(ValidatedTimelineBars {
         categories: spec.categories.clone(),
         values,
+        style: spec.style,
         forecast_start,
         actual_color,
         forecast_color,

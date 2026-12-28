@@ -89,6 +89,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
     // 1. Vertical timelineBars: start (outer left edge), center, end (outer right edge),
     //    plus default color/lineStyle/width and compact 0.75pt stroke width.
     let tb_input = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         values: vec![20.0, 35.0, 25.0],
         forecast_start: None,
@@ -271,6 +272,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     // 3. Horizontal horizontalBars: start (outer top edge), center, end (outer bottom edge).
     let hb_input = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Alpha".to_owned(), "Beta".to_owned(), "Gamma".to_owned()],
         values: vec![20.0, 35.0, 25.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -455,6 +457,7 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
 
     // 1. Vertical auto-domain: solved domains match bit-for-bit with vs without categoryLine.
     let tb_auto_base = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         values: vec![12.0, 27.0, 19.0],
         forecast_start: None,
@@ -510,6 +513,7 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
 
     // 3. Horizontal auto-domain & tight xLim parity.
     let hb_auto_base = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         values: vec![15.0, 42.0, 28.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -602,6 +606,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         line_style: Some(StrokeStyle::Solid),
     });
     let make_order_chart = |marks: Vec<ChartMark>| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -677,6 +682,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     //    band fill/edges < series bars < lineOverlay polyline & markers <
     //    [categoryLine, referenceLine] in declaration order < pointMarker shape.
     let z_chart = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -811,6 +817,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     });
     let co_base = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![20.0, 50.0, 20.0],
             forecast_start: None,
@@ -837,6 +844,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     .unwrap();
     let co_with_cl = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![20.0, 50.0, 20.0],
             forecast_start: None,
@@ -909,6 +917,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     // 4. Deferred gap-breaking around intersecting primary value labels & other mark labels,
     //    without breaking around own label.
     let gap_chart = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         values: vec![20.0, 53.0, 20.0],
         forecast_start: None,
@@ -1016,6 +1025,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     //    and absent when clear of series obstacles.
     let occluded_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![98.0, 98.0, 98.0],
             forecast_start: None,
@@ -1068,6 +1078,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
 
     let clear_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![10.0, 10.0, 10.0],
             forecast_start: None,
@@ -1125,6 +1136,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     //    meanwhile a vertical referenceLine still relocates its crossing row normally.
     let hb_out = render_horizontal_bars(
         &HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Row A".to_owned(), "Row B".to_owned()],
             values: vec![61.0, 51.0],
             color_mode: crate::charts::BarColorMode::Uniform,
@@ -1297,6 +1309,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
     // 2. Default-legend preset (timelineBars): appends in declaration order, zero inline label.
     let tb_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned()],
             values: vec![40.0, 60.0],
             forecast_start: Some(1),
@@ -1470,6 +1483,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
     let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
     let tiny_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,
@@ -1517,6 +1531,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
 
     let inline_mg_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,

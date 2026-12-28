@@ -3,10 +3,14 @@ use super::{
     iter_unclipped_leaves, measure_chart_text_aabb, pt, rgb, sample_theme,
 };
 use crate::charts::{
-    BandScale, ChartClipState, ChartError, ChartLegendLoc, ChartPrimitive, ChartRenderSpec,
-    ChartTextAnchor, ChartTextBaseline, ChartViewport, LinearScale, TIMELINE_BARS_BAND_PADDING,
-    TimelineBarsInput, ValueDomainMode, render_cartesian_frame_with, render_chart,
-    render_timeline_bars, solve_value_domain,
+    BandMark, BandScale, BandSpan, BarStyle, CalloutMark, CategoryLineMark, CategoryLinePosition,
+    ChartClipState, ChartError, ChartLegendLoc, ChartMark, ChartPrimitive, ChartRenderSpec,
+    ChartTextAnchor, ChartTextBaseline, ChartViewport, ChartVisibility, FootballFieldInput,
+    FootballFieldMode, FootballFieldRangeInput, FootballFieldStyle, GrowthArrowMark,
+    LineInterpolation, LineOverlayAxis, LineOverlayMark, LinearScale, PointMarkerMark,
+    ReferenceLineMark, SeriesEmphasis, SeriesMarker, TIMELINE_BARS_BAND_PADDING, TimelineBarsInput,
+    ValueDomainMode, ValueLabelMode, render_cartesian_frame_with, render_chart,
+    render_football_field, render_timeline_bars, solve_value_domain,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -109,6 +113,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
 
     // (b) Positive and negative bars crossing zero: zero baseline line + above/below anchors.
     let input_b = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -179,6 +184,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
 
     // (c) `showValues: true` auto-domain headroom vs `showValues: false`.
     let mut input_c_no_vals = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B"].into_iter().map(str::to_owned).collect(),
         values: vec![100.0, 200.0],
         forecast_start: None,
@@ -284,6 +290,7 @@ fn s20_scenario_4_timeline_bars_actual_forecast_negative_headroom_labels_and_yli
 
     // (e) Explicit `yLim` clips taller bars inside `ClipRect { rect: plot_box }` and clamps label anchors.
     let input_e = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24"]
             .into_iter()
             .map(str::to_owned)
@@ -356,6 +363,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
 
     // 2. `CHART_LABEL_COLLISION` from overlapping adjacent formatted bar value labels (1 diagnostic per chart).
     let crowded_input = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C", "D", "E", "F", "G", "H"]
             .into_iter()
             .map(str::to_owned)
@@ -397,6 +405,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
 
     // 3. `CHART_LABEL_COLLISION` against corner `legendLoc: UpperRight` card (without pairwise label collision).
     let legend_collide_input = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
         values: vec![10.0, 88.0],
         forecast_start: Some(1),
@@ -426,6 +435,7 @@ fn s20_scenario_5_chart_level_too_small_collisions_missing_glyph_and_errors() {
 
     // 4. Deduplicated `MISSING_GLYPH` across categories, valueFmt, axisLabel, and legend under Latin font.
     let cjk_input = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["中文".to_owned(), "中文".to_owned()],
         values: vec![10.0, 20.0],
         forecast_start: Some(1),
@@ -514,6 +524,7 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
     // Negative bar clipped at `yLim.min` reserves symmetric `bottom_pad`, shifting X-axis category
     // labels clear below the downward value label with zero collisions.
     let neg_clipped = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23"].into_iter().map(str::to_owned).collect(),
         values: vec![-150.0, 50.0],
         forecast_start: None,
@@ -591,6 +602,7 @@ fn s20_regression_bottom_clamped_value_label_clears_category_axis_labels() {
     // Extreme out-of-range value overflowing `f32` in `LinearScale::map` (e.g. `1e308` under `yLim: [0, 1]`)
     // must still clip cleanly without triggering `Err(_)` fallback paths.
     let extreme_ylim = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["High", "Low"].into_iter().map(str::to_owned).collect(),
         values: vec![1e308, -1e308],
         forecast_start: None,
@@ -679,6 +691,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
     // label stays strictly inside `[0, viewport]` (`aabb.y >= 0`) with zero diagnostics.
     let vp_reg = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
     let top_clamped_plain = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23"].into_iter().map(str::to_owned).collect(),
         values: vec![150.0, 50.0],
         forecast_start: None,
@@ -758,6 +771,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
     huge_val_theme.typography.compact.value_size = pt(20.0);
     let vp_short = ChartViewport::new(pt(240.0), pt(125.0)).unwrap();
     let auto_top_overlap = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24E"]
             .into_iter()
             .map(str::to_owned)
@@ -803,6 +817,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
     // `CHART_LABEL_COLLISION` (`outside chart bounds`) without needing a sibling collision.
     let vp_narrow = ChartViewport::new(pt(160.0), pt(160.0)).unwrap();
     let right_overflow = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
         values: vec![10.0, 123_456_789.0],
         forecast_start: None,
@@ -845,6 +860,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
     // 5. Auto-domain short chart where an oversized value label extends above `y = 0` with no
     // legend/axisLabel must also emit `CHART_LABEL_COLLISION` (`outside chart bounds`).
     let top_escape = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
         values: vec![89.2, 10.0],
         forecast_start: None,
@@ -918,6 +934,7 @@ fn s20_regression_top_clamped_clearance_external_legend_and_viewport_bounds_coll
 
     // 7. Bottom external legend clears bottom-clamped negative value label via symmetric `bottom_pad`.
     let bottom_leg_overlap = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24E"]
             .into_iter()
             .map(str::to_owned)
@@ -959,6 +976,7 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
 
     // 1. Zero and sub-f32 quantized zero-height bars omit Rect emission while keeping value labels.
     let zero_and_tiny = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Zero", "Tiny", "Normal"]
             .into_iter()
             .map(str::to_owned)
@@ -1002,6 +1020,7 @@ fn timeline_bars_omits_zero_wholly_out_of_range_and_quantized_zero_height_bars()
     // 2. Under explicit yLim = (50, 150): 0.0, 30.0 (bar_hi < d_min), and 50.0 (bar_hi == d_min)
     //    omit Rect emission while marking clip_state Clipped.
     let off_range = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Zero", "Below", "Edge", "In", "Above"]
             .into_iter()
             .map(str::to_owned)
@@ -1070,6 +1089,7 @@ fn timeline_bars_explicit_ylim_missing_glyph_parity_under_chart_too_small() {
     let tiny_vp = ChartViewport::new(pt(90.0), pt(60.0)).unwrap();
 
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         values: vec![-33.0, 77.0],
         forecast_start: None,
@@ -1148,6 +1168,7 @@ fn polish_scenario_2_timeline_bars_zero_boundary_and_explicit_ylim_clearance() {
     let theme = sample_theme();
 
     let all_neg = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         values: vec![-100.0, -50.0, 0.0],
         forecast_start: None,
@@ -1326,6 +1347,7 @@ fn polish_scenario_5_timeline_bars_forecast_label_tint_and_fallback() {
 
     let legible_teal = rgb(13, 115, 119);
     let input = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["FY23".to_owned(), "FY24E".to_owned()],
         values: vec![100.0, 125.0],
         forecast_start: Some(1),
@@ -1484,6 +1506,7 @@ fn editorial_tier_1a_scenario_4_vertical_below_bar_labels_clear_bottom_tick_mark
         ),
     ] {
         let spec = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
             values,
             forecast_start: None,
@@ -1601,6 +1624,7 @@ fn editorial_tier_1a_scenario_8_timeline_bars_highlights_weight_tinting_legends_
     //    - forecast category ticks and forecast zone shading stay governed solely by forecastStart
     //    - labeled highlight groups append in declaration order without dedup before marks.
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24E", "FY25E"]
             .into_iter()
             .map(str::to_owned)
@@ -1781,5 +1805,952 @@ fn editorial_tier_1a_scenario_8_timeline_bars_highlights_weight_tinting_legends_
                 ..
             })
         ));
+    }
+}
+
+#[test]
+fn lollipop_scenario_2_timeline_bars_stems_dots_z_order_clipping_legends_marks_and_pads() {
+    use crate::charts::bars::{
+        DOT_RADIUS_REGULAR_PT, DOT_STROKE_WIDTH_PT, STEM_WIDTH_REGULAR,
+        max_stem_dot_outer_radius_pt,
+    };
+    use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
+    use crate::charts::timeline_bars::BarHighlightInput;
+    use crate::spec::{
+        CalloutLeaderStyle, CalloutPointer, CalloutStyle, GrowthArrowStyle, StrokeStyle,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(500.0), pt(260.0)).unwrap();
+
+    // 1. Pass 3 defensive rejection of `BarStyle::Lollipop` with `InsideCenter` / `InsideEnd`.
+    for bad_mode in [ValueLabelMode::InsideCenter, ValueLabelMode::InsideEnd] {
+        let mut bad = base_timeline_bars_input();
+        bad.style = BarStyle::Lollipop;
+        bad.value_label_mode = bad_mode;
+        assert!(matches!(
+            render_timeline_bars(&bad, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput {
+                field: "value_label_mode",
+                ..
+            })
+        ));
+    }
+
+    // 2. Full-featured vertical lollipop: positive, negative, zero (`0.0`), degenerate tiny value
+    //    (`1e-12`), `forecastStart`, `highlights`, multi-line `valueLabels`, `tickMarks: Visible`,
+    //    and all overlay marks (`band`, `lineOverlay`, `referenceLine`, `categoryLine`,
+    //    `pointMarker`, `callout`, `growthArrow`).
+    let hl_color = rgb(180, 30, 30);
+    let full = TimelineBarsInput {
+        style: BarStyle::Lollipop,
+        categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![80.0, -35.0, 0.0, 1e-12, 110.0, 145.0],
+        forecast_start: Some(4),
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: Some("Revenue ($M)".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        value_label_mode: ValueLabelMode::Outside,
+        value_labels: Some(vec![
+            Some("80\n(+5%)".to_owned()),
+            None,
+            Some("Flat".to_owned()),
+            None,
+            None,
+            Some("145\nPeak".to_owned()),
+        ]),
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        marks: vec![
+            ChartMark::Band(BandMark {
+                span: BandSpan::Value {
+                    start: 20.0,
+                    end: 60.0,
+                },
+                label: Some("Target Band".to_owned()),
+                label_placement: None,
+                color: None,
+                opacity: None,
+                edge_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![
+                    Some(70.0),
+                    Some(25.0),
+                    Some(40.0),
+                    Some(65.0),
+                    Some(95.0),
+                    Some(125.0),
+                ],
+                axis: LineOverlayAxis::Primary,
+                label: Some("Trend".to_owned()),
+                color: Some(rgb(30, 64, 175)),
+                line_style: Some(StrokeStyle::Solid),
+                interpolation: LineInterpolation::Linear,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: None,
+                show_values: false,
+            }),
+            ChartMark::ReferenceLine(ReferenceLineMark {
+                value: 100.0,
+                label: Some("Plan".to_owned()),
+                label_placement: None,
+                color: None,
+                line_style: Some(StrokeStyle::Dashed),
+            }),
+            ChartMark::CategoryLine(CategoryLineMark {
+                category_index: 4,
+                position: CategoryLinePosition::Start,
+                label: Some("Split".to_owned()),
+                label_placement: None,
+                color: None,
+                line_style: Some(StrokeStyle::Dotted),
+            }),
+            ChartMark::PointMarker(PointMarkerMark {
+                category_index: 0,
+                value: 80.0,
+                shape: None,
+                label: None,
+                label_placement: None,
+                color: Some(rgb(15, 118, 110)),
+            }),
+            ChartMark::Callout(CalloutMark {
+                category_index: 5,
+                value: 145.0,
+                text: "Record".to_owned(),
+                color: None,
+                style: CalloutStyle::Card,
+                leader_style: CalloutLeaderStyle::Straight,
+                pointer: CalloutPointer::None,
+            }),
+            ChartMark::GrowthArrow(GrowthArrowMark {
+                start_index: 0,
+                end_index: 5,
+                start_series_index: None,
+                end_series_index: None,
+                start_value: 80.0,
+                end_value: 145.0,
+                label: "+81%".to_owned(),
+                color: None,
+                style: GrowthArrowStyle::Pill,
+            }),
+        ],
+        chrome: crate::charts::CartesianChrome {
+            tick_marks: ChartVisibility::Visible,
+            ..crate::charts::CartesianChrome::default()
+        },
+        highlights: vec![BarHighlightInput {
+            indices: vec![1],
+            color: hl_color,
+            label: Some("Dip".to_owned()),
+        }],
+    };
+    let out = render_timeline_bars(&full, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics on full vertical lollipop, got {:?}",
+        out.diagnostics
+    );
+
+    // Verify exact top-level layered z-order:
+    //   ClipRect[0] (band fill/edges + stems)
+    //   < series_unclipped_primitives (6 lollipop dots)
+    //   < ClipRect[1] (lineOverlay, referenceLine, categoryLine, pointMarker)
+    //   < unclipped labels, growthArrow, callout
+    let clip_indices: Vec<usize> = out
+        .scene
+        .primitives
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| matches!(p, ChartPrimitive::ClipRect { .. }).then_some(i))
+        .collect();
+    assert_eq!(
+        clip_indices.len(),
+        2,
+        "expected exactly 2 ClipRect layers (bands+stems, overlays) for lollipop with overlays"
+    );
+    let (series_clip_idx, overlay_clip_idx) = (clip_indices[0], clip_indices[1]);
+    assert!(series_clip_idx < overlay_clip_idx);
+
+    let ChartPrimitive::ClipRect {
+        children: ref series_clip_children,
+        ..
+    } = out.scene.primitives[series_clip_idx]
+    else {
+        unreachable!();
+    };
+    let ChartPrimitive::ClipRect {
+        children: ref overlay_clip_children,
+        ..
+    } = out.scene.primitives[overlay_clip_idx]
+    else {
+        unreachable!();
+    };
+
+    // Inside ClipRect[0]: Band mark (mark_index 0) and 4 nonzero stems (indices 0, 1, 4, 5).
+    // Indices 2 (val == 0.0) and 3 (degenerate 1e-12) MUST omit stem emission!
+    assert!(series_clip_children.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Tagged {
+            tag: ChartTag::Target {
+                target: ChartTarget::Mark { mark_index: 0 },
+                ..
+            },
+            ..
+        }
+    )));
+    let mut stem_indices = Vec::new();
+    for prim in series_clip_children {
+        if let ChartPrimitive::Tagged {
+            tag:
+                ChartTag::Target {
+                    target: ChartTarget::Bar { category_index },
+                    part: ChartPart::Shape,
+                    anchor: Some(ChartGeometryAnchor::BaselineY(_)),
+                },
+            children,
+        } = prim
+        {
+            assert_eq!(children.len(), 1);
+            let ChartPrimitive::Line { start, end, stroke } = &children[0] else {
+                panic!("lollipop stem must be ChartPrimitive::Line");
+            };
+            assert_eq!(stroke.width, STEM_WIDTH_REGULAR);
+            assert_ne!(start.y, end.y, "emitted stem must be non-degenerate");
+            let expected_color = match *category_index {
+                0 => theme.actual_color,
+                1 => hl_color,
+                4 | 5 => theme.forecast_color,
+                other => panic!("unexpected stem emitted for index {other}"),
+            };
+            assert_eq!(stroke.color, expected_color);
+            stem_indices.push(*category_index);
+        }
+    }
+    assert_eq!(
+        stem_indices,
+        vec![0, 1, 4, 5],
+        "val == 0.0 and degenerate 1e-12 must omit stems"
+    );
+
+    // Strictly between ClipRect[0] and ClipRect[1]: all 6 unclipped lollipop dots (including 0.0 and 1e-12).
+    let between_clips = &out.scene.primitives[(series_clip_idx + 1)..overlay_clip_idx];
+    let mut dot_centers = Vec::new();
+    for prim in between_clips {
+        let ChartPrimitive::Tagged {
+            tag:
+                ChartTag::Target {
+                    target: ChartTarget::Bar { category_index },
+                    part: ChartPart::Marker,
+                    anchor: Some(ChartGeometryAnchor::Center(anchor_pt)),
+                },
+            children,
+        } = prim
+        else {
+            panic!("unexpected primitive between ClipRect layers: {prim:?}");
+        };
+        assert_eq!(children.len(), 1);
+        let ChartPrimitive::Circle {
+            center,
+            radius,
+            fill,
+            stroke,
+        } = &children[0]
+        else {
+            panic!("lollipop dot must be ChartPrimitive::Circle");
+        };
+        assert_eq!(*center, *anchor_pt);
+        assert!((f64::from(radius.get()) - DOT_RADIUS_REGULAR_PT).abs() < 1e-3);
+        let dot_stroke = stroke.expect("lollipop dot must have halo stroke");
+        assert_eq!(dot_stroke.color, theme.marker_halo_color);
+        assert!((f64::from(dot_stroke.width.get()) - DOT_STROKE_WIDTH_PT).abs() < 1e-3);
+        let expected_fill = match *category_index {
+            0 | 2 | 3 => theme.actual_color,
+            1 => hl_color,
+            4 | 5 => theme.forecast_color,
+            other => panic!("unexpected dot index {other}"),
+        };
+        assert_eq!(*fill, Some(expected_fill));
+        dot_centers.push((*category_index, *center));
+    }
+    assert_eq!(dot_centers.len(), 6, "all 6 in-domain bars must emit dots");
+    // Indices 2 (0.0) and 3 (1e-12) sit at the exact zero baseline.
+    assert!((dot_centers[2].1.y.get() - dot_centers[3].1.y.get()).abs() < 1e-3);
+
+    // Inside ClipRect[1]: lineOverlay (1), referenceLine (2), categoryLine (3), pointMarker (4).
+    for expected_mark in [1_usize, 2, 3, 4] {
+        assert!(
+            overlay_clip_children.iter().any(|p| matches!(
+                p,
+                ChartPrimitive::Tagged {
+                    tag: ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index },
+                        ..
+                    },
+                    ..
+                } if *mark_index == expected_mark
+            )),
+            "expected mark {expected_mark} inside overlay ClipRect[1]"
+        );
+    }
+
+    // After ClipRect[1]: unclipped value labels, callout (5), growthArrow (6).
+    let after_overlay = &out.scene.primitives[(overlay_clip_idx + 1)..];
+    assert!(after_overlay.iter().any(|p| matches!(
+        p,
+        ChartPrimitive::Tagged {
+            tag: ChartTag::Target {
+                target: ChartTarget::Bar { category_index: 5 },
+                part: ChartPart::Label,
+                ..
+            },
+            ..
+        }
+    )));
+    for expected_mark in [5_usize, 6] {
+        assert!(
+            after_overlay.iter().any(|p| matches!(
+                p,
+                ChartPrimitive::Tagged {
+                    tag: ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index },
+                        ..
+                    },
+                    ..
+                } if *mark_index == expected_mark
+            )),
+            "expected mark {expected_mark} in unclipped layer after ClipRect[1]"
+        );
+    }
+
+    // Legend swatches for Actual, Forecast, Dip use Circle markers with marker_halo_color stroke.
+    let legend_circles: Vec<_> = iter_unclipped_leaves(&out.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Circle {
+                center,
+                fill: Some(c),
+                stroke: Some(s),
+                ..
+            } if center.y < out.scene.plot_box.y() && s.color == theme.marker_halo_color => {
+                Some(*c)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(legend_circles.contains(&theme.actual_color));
+    assert!(legend_circles.contains(&theme.forecast_color));
+    assert!(legend_circles.contains(&hl_color));
+
+    // Verify outside labels clear dot outer radius + label gap (never relocated inside bar).
+    let dot_outer = max_stem_dot_outer_radius_pt(false);
+    for (idx, center) in &dot_centers {
+        let lbls: Vec<_> = after_overlay
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Tagged {
+                    tag:
+                        ChartTag::Target {
+                            target: ChartTarget::Bar { category_index },
+                            part: ChartPart::Label,
+                            ..
+                        },
+                    children,
+                } if category_index == idx => Some(children),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|c| match c {
+                ChartPrimitive::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert!(!lbls.is_empty(), "missing label for bar {idx}");
+        let val = full.values[*idx];
+        for t in lbls {
+            if val >= 0.0 {
+                assert!(
+                    f64::from(t.position.y.get()) <= f64::from(center.y.get()) - dot_outer,
+                    "positive/zero label {idx} must clear top of dot"
+                );
+            } else {
+                assert!(
+                    f64::from(t.position.y.get()) >= f64::from(center.y.get()) + dot_outer,
+                    "negative label {idx} must clear bottom of dot"
+                );
+            }
+        }
+    }
+
+    // Default `style: BarStyle::Bar` emits a single `ClipRect` (bit-for-bit unchanged path).
+    let bar_out = render_timeline_bars(&base_timeline_bars_input(), vp, &theme, &shaper).unwrap();
+    let bar_clips = bar_out
+        .scene
+        .primitives
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+        .count();
+    assert_eq!(bar_clips, 1);
+
+    // 3. Explicit `yLim` clipping: clamped stem, omitted dot, un-offset clamped label, boundary zero dot.
+    let clipped_input = TimelineBarsInput {
+        style: BarStyle::Lollipop,
+        categories: ["In", "ClipHi", "Zero", "ClipLo"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![50.0, 150.0, 0.0, -25.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        value_label_mode: ValueLabelMode::Outside,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
+    };
+    let clipped_out = render_timeline_bars(&clipped_input, vp, &theme, &shaper).unwrap();
+    assert!(clipped_out.diagnostics.is_empty());
+    assert!(clipped_out.scene.clip_state == ChartClipState::Clipped);
+
+    let mut clipped_stems = Vec::new();
+    let mut clipped_dots = Vec::new();
+    let mut clipped_labels = std::collections::BTreeMap::new();
+    for prim in &clipped_out.scene.primitives {
+        match prim {
+            ChartPrimitive::ClipRect { children, .. } => {
+                for c in children {
+                    if let ChartPrimitive::Tagged {
+                        tag:
+                            ChartTag::Target {
+                                target: ChartTarget::Bar { category_index },
+                                part: ChartPart::Shape,
+                                ..
+                            },
+                        children: lines,
+                    } = c
+                        && let Some(ChartPrimitive::Line { start, end, .. }) = lines.first()
+                    {
+                        clipped_stems.push((*category_index, start.y.get(), end.y.get()));
+                    }
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => {
+                if let Some(ChartPrimitive::Circle { center, .. }) = children.first() {
+                    clipped_dots.push((*category_index, center.y.get()));
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index },
+                        part: ChartPart::Label,
+                        ..
+                    },
+                children,
+            } => {
+                if let Some(ChartPrimitive::Text(t)) = children.first() {
+                    clipped_labels.insert(*category_index, t.position.y.get());
+                }
+            }
+            _ => {}
+        }
+    }
+    // Stems: 0 (in-range) and 1 (clamped to plot_box.y()); 2 (0.0) and 3 (-25.0 below 0) omitted.
+    assert_eq!(
+        clipped_stems.iter().map(|s| s.0).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    assert!(
+        (clipped_stems[1].2 - clipped_out.scene.plot_box.y().get()).abs() < 1e-2,
+        "clipped high stem must terminate at plot_box.y()"
+    );
+    // Dots: ONLY 0 (in-range) and 2 (boundary val == 0.0); 1 and 3 omitted!
+    assert_eq!(
+        clipped_dots.iter().map(|d| d.0).collect::<Vec<_>>(),
+        vec![0, 2]
+    );
+    assert!(
+        (clipped_dots[1].1 - clipped_out.scene.plot_box.bottom().unwrap().get()).abs() < 1e-2,
+        "boundary val == 0.0 dot must sit unclipped on plot_box.bottom()"
+    );
+    // Clipped bar 1 label is un-offset (`plot_box.y() - label_gap`), NOT shifted by `dot_outer_r` (4.375pt)!
+    let gap_above_plot = f64::from(clipped_out.scene.plot_box.y().get() - clipped_labels[&1]);
+    assert!(
+        gap_above_plot < dot_outer,
+        "clipped bar label must NOT include dot_outer_r offset; got gap={gap_above_plot}"
+    );
+
+    // 4. Auto-domain 12% headroom even with `value_label_mode == ValueLabelMode::None`:
+    //    `values: [100.0]` must leave dot strictly inside `plot_box`.
+    let no_vals_lolli = TimelineBarsInput {
+        style: BarStyle::Lollipop,
+        categories: vec!["Peak".to_owned()],
+        values: vec![100.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        value_label_mode: ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
+    };
+    let no_vals_out = render_timeline_bars(&no_vals_lolli, vp, &theme, &shaper).unwrap();
+    let peak_dot_y = no_vals_out
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index: 0 },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => match children.first() {
+                Some(ChartPrimitive::Circle { center, .. }) => Some(center.y.get()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("expected peak lollipop dot");
+    assert!(
+        f64::from(peak_dot_y) - dot_outer > f64::from(no_vals_out.scene.plot_box.y().get()),
+        "12% auto-domain headroom must keep max dot strictly inside plot_box even when showValues=false"
+    );
+
+    // 5. Short viewport auto-domain deficit padding: zero collisions & in-bounds labels.
+    let short_vp = ChartViewport::new(pt(420.0), pt(130.0)).unwrap();
+    let short_input = TimelineBarsInput {
+        style: BarStyle::Lollipop,
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![100.0, -90.0, 50.0, 0.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        value_label_mode: ValueLabelMode::Outside,
+        value_labels: Some(vec![
+            Some("100\nHigh".to_owned()),
+            Some("-90\nLow".to_owned()),
+            None,
+            None,
+        ]),
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome {
+            tick_marks: ChartVisibility::Visible,
+            ..crate::charts::CartesianChrome::default()
+        },
+        highlights: Vec::new(),
+    };
+    let short_out = render_timeline_bars(&short_input, short_vp, &theme, &shaper).unwrap();
+    assert!(
+        short_out.diagnostics.is_empty(),
+        "short viewport lollipop must reserve auto-domain deficit padding with 0 collisions, got {:?}",
+        short_out.diagnostics
+    );
+
+    // 6. Compact `Below` + `tickMarks: Visible` bottom pad guard with synthetic small-ascent font
+    //    (verifying `.max(dot_pad + label_gap + below_h)` prevents under-reservation).
+    struct SmallAscentMeasurer;
+    impl FontMeasurer for SmallAscentMeasurer {
+        fn measure_text(&self, text: &str, _style: &TextMeasureStyle) -> MeasuredText {
+            MeasuredText {
+                width: pt((text.chars().count().max(1) as f32) * 4.5),
+                ascent: pt(1.5),
+                descent: pt(6.5),
+                cap_height: pt(1.5),
+                missing_glyphs: Vec::new(),
+            }
+        }
+
+        fn cap_height_pt(&self, _style: &TextMeasureStyle) -> Pt {
+            pt(1.5)
+        }
+    }
+    let compact_vp = ChartViewport::new(pt(240.0), pt(135.0)).unwrap();
+    let compact_below_input = TimelineBarsInput {
+        style: BarStyle::Lollipop,
+        categories: ["A", "B"].into_iter().map(str::to_owned).collect(),
+        values: vec![-100.0, 20.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((-100.0, 50.0)),
+        value_label_mode: ValueLabelMode::Outside,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome {
+            tick_marks: ChartVisibility::Visible,
+            ..crate::charts::CartesianChrome::default()
+        },
+        highlights: Vec::new(),
+    };
+    let small_ascent_out = render_timeline_bars(
+        &compact_below_input,
+        compact_vp,
+        &theme,
+        &SmallAscentMeasurer,
+    )
+    .unwrap();
+    assert!(
+        small_ascent_out.diagnostics.is_empty(),
+        "compact Below + tickMarks bottom pad guard must produce 0 collisions even with small ascent, got {:?}",
+        small_ascent_out.diagnostics
+    );
+    let neg_lbl = small_ascent_out
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "-100" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .expect("expected -100 value label");
+    let cat_a_lbl = small_ascent_out
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "A" => Some(t),
+            _ => None,
+        })
+        .expect("expected category A tick label");
+    assert!(
+        neg_lbl.position.y.get() + 8.0 <= cat_a_lbl.position.y.get(),
+        "negative boundary label bottom ({}) must clear category tick label ({})",
+        neg_lbl.position.y.get() + 8.0,
+        cat_a_lbl.position.y.get()
+    );
+}
+
+#[test]
+fn lollipop_scenario_4_compact_sizing_narrow_band_capping_diagonal_callout_and_football_field_parity()
+ {
+    use crate::charts::bars::{
+        DOT_MAX_BAND_RATIO, DOT_RADIUS_COMPACT_PT, DOT_RADIUS_REGULAR_PT, DOT_STROKE_WIDTH_PT,
+        STEM_WIDTH_COMPACT, STEM_WIDTH_REGULAR,
+    };
+    use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+    use crate::spec::{CalloutLeaderStyle, CalloutPointer, CalloutStyle};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // 1. Compact viewport sizing (`1.25pt` stem, `3.25pt` dot radius) + compact diagonal callout
+    //    clearance (`5.2pt` clearing `3.625 * sqrt(2) = 5.1265pt`).
+    let compact_vp = ChartViewport::new(pt(220.0), pt(130.0)).unwrap();
+    let compact_input = TimelineBarsInput {
+        style: BarStyle::Lollipop,
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        values: vec![40.0, 95.0, 65.0, 55.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        value_label_mode: ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: vec![ChartMark::Callout(CalloutMark {
+            category_index: 1,
+            value: 95.0,
+            text: "Peak".to_owned(),
+            color: None,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::None,
+        })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
+    };
+    let compact_out = render_timeline_bars(&compact_input, compact_vp, &theme, &shaper).unwrap();
+    assert!(
+        compact_out.diagnostics.is_empty(),
+        "compact lollipop + diagonal callout must have 0 diagnostics, got {:?}",
+        compact_out.diagnostics
+    );
+
+    let mut compact_stem_w = None;
+    let mut dot1_center = None;
+    let mut callout_leader_end = None;
+    for prim in &compact_out.scene.primitives {
+        match prim {
+            ChartPrimitive::ClipRect { children, .. } => {
+                for c in children {
+                    if let ChartPrimitive::Tagged {
+                        tag:
+                            ChartTag::Target {
+                                target: ChartTarget::Bar { category_index: 1 },
+                                part: ChartPart::Shape,
+                                ..
+                            },
+                        children: lines,
+                    } = c
+                        && let Some(ChartPrimitive::Line { stroke, .. }) = lines.first()
+                    {
+                        compact_stem_w = Some(stroke.width);
+                    }
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index: 1 },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => {
+                if let Some(ChartPrimitive::Circle { center, radius, .. }) = children.first() {
+                    assert!(
+                        (f64::from(radius.get()) - DOT_RADIUS_COMPACT_PT).abs() < 1e-3,
+                        "compact dot radius must be {DOT_RADIUS_COMPACT_PT}, got {}",
+                        radius.get()
+                    );
+                    dot1_center = Some(*center);
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index: 0 },
+                        part: ChartPart::Leader,
+                        ..
+                    },
+                children,
+            } => {
+                if let Some(ChartPrimitive::Line { end, .. }) = children.first() {
+                    callout_leader_end = Some(*end);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        compact_stem_w.expect("expected compact stem"),
+        STEM_WIDTH_COMPACT,
+        "compact stem width must be {STEM_WIDTH_COMPACT:?}"
+    );
+    let dc = dot1_center.expect("expected dot 1 center");
+    let le = callout_leader_end.expect("expected compact callout leader");
+    let dist = f64::from(le.x.get() - dc.x.get()).hypot(f64::from(le.y.get() - dc.y.get()));
+    let compact_diag =
+        (DOT_RADIUS_COMPACT_PT + 0.5 * DOT_STROKE_WIDTH_PT) * std::f64::consts::SQRT_2;
+    assert!(
+        dist >= compact_diag,
+        "compact callout leader endpoint distance ({dist:.3}pt) must clear compact dot corner diagonal ({compact_diag:.4}pt)"
+    );
+
+    // 2. Dense categories narrow-band dot radius capping: `0.45 * band_width - 0.375pt`.
+    let dense_vp = ChartViewport::new(pt(320.0), pt(200.0)).unwrap();
+    let n_dense = 36_usize;
+    let dense_input = TimelineBarsInput {
+        style: BarStyle::Lollipop,
+        categories: (0..n_dense).map(|i| format!("{i}")).collect(),
+        values: (0..n_dense).map(|i| 20.0 + (i as f64) * 2.0).collect(),
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: None,
+        value_label_mode: ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: Some(std::num::NonZeroUsize::new(6).unwrap()),
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
+    };
+    let dense_out = render_timeline_bars(&dense_input, dense_vp, &theme, &shaper).unwrap();
+    assert!(dense_out.diagnostics.is_empty());
+    let dense_band = BandScale::new(
+        &dense_input.categories,
+        (
+            dense_out.scene.plot_box.x(),
+            dense_out.scene.plot_box.right().unwrap(),
+        ),
+        TIMELINE_BARS_BAND_PADDING,
+    )
+    .unwrap();
+    let bw = f64::from(dense_band.band_width().get());
+    assert!(
+        DOT_MAX_BAND_RATIO * bw < DOT_RADIUS_REGULAR_PT + 0.5 * DOT_STROKE_WIDTH_PT,
+        "test setup must trigger narrow-band dot capping (band_width={bw})"
+    );
+    let expected_capped_r = (DOT_MAX_BAND_RATIO * bw - 0.5 * DOT_STROKE_WIDTH_PT).max(0.0);
+    let dense_dots: Vec<(f32, f32)> = dense_out
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { .. },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => match children.first() {
+                Some(ChartPrimitive::Circle { center, radius, .. }) => {
+                    Some((center.x.get(), radius.get()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dense_dots.len(), n_dense);
+    let half_stroke = 0.5 * DOT_STROKE_WIDTH_PT;
+    for &(_, r) in &dense_dots {
+        assert!(
+            (f64::from(r) - expected_capped_r).abs() < 1e-2,
+            "dense dot radius {r} must equal capped {expected_capped_r}"
+        );
+    }
+    for pair in dense_dots.windows(2) {
+        let right_edge_0 = f64::from(pair[0].0 + pair[0].1) + half_stroke;
+        let left_edge_1 = f64::from(pair[1].0 - pair[1].1) - half_stroke;
+        assert!(
+            right_edge_0 < left_edge_1,
+            "adjacent dense lollipop dots must never touch: {right_edge_0} vs {left_edge_1}"
+        );
+    }
+
+    // 3. `footballField` dumbbell parity check: regular (`1.5pt`/`4.0pt`) and compact (`1.25pt`/`3.25pt`) unchanged.
+    let ff_input = FootballFieldInput {
+        style: FootballFieldStyle::Dumbbell,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 100.0,
+                    high: 160.0,
+                    midpoint: Some(130.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 110.0,
+                    high: 145.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
+        midpoint_color: None,
+        midpoint_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}").unwrap()),
+        x_lim: None,
+        domain_mode: Some(ValueDomainMode::AutoFit),
+        show_values: true,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    for (vp_ff, exp_stem, exp_dot) in [
+        (
+            ChartViewport::new(pt(420.0), pt(220.0)).unwrap(),
+            STEM_WIDTH_REGULAR,
+            DOT_RADIUS_REGULAR_PT,
+        ),
+        (compact_vp, STEM_WIDTH_COMPACT, DOT_RADIUS_COMPACT_PT),
+    ] {
+        let ff_out = render_football_field(&ff_input, vp_ff, &theme, &shaper).unwrap();
+        assert!(ff_out.diagnostics.is_empty(), "{:?}", ff_out.diagnostics);
+        let stem_w = ff_out
+            .scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Line { stroke, .. } if stroke.width == exp_stem => {
+                    Some(stroke.width)
+                }
+                _ => None,
+            })
+            .expect("expected footballField dumbbell stem");
+        assert_eq!(stem_w, exp_stem);
+        let dot_r = ff_out
+            .scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Circle { radius, .. }
+                    if (f64::from(radius.get()) - exp_dot).abs() < 1e-3 =>
+                {
+                    Some(f64::from(radius.get()))
+                }
+                _ => None,
+            })
+            .expect("expected footballField dumbbell endpoint dot");
+        assert!((dot_r - exp_dot).abs() < 1e-3);
     }
 }

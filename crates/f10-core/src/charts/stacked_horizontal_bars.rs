@@ -134,10 +134,12 @@ pub fn render_stacked_horizontal_bars(
         left_pad,
         right_pad,
         labels: premeasured_labels,
+        demands: _,
         missing_glyphs: mut premeasured_missing_glyphs,
     } = if spec.show_totals {
         premeasure_horizontal_bar_labels(
             spec.x_lim,
+            0.0,
             stacked.net_totals.len(),
             resolved_vp,
             theme,
@@ -152,11 +154,17 @@ pub fn render_stacked_horizontal_bars(
                     .zip(&stacked.net_totals)
                     .enumerate()
                     .map(move |(c_idx, ((&pos_sum, &neg_sum), &net_total))| {
+                        let placement = total_label_placement(pos_sum, neg_sum);
+                        let anchor_val = match placement {
+                            HorizontalLabelPlacement::Left => neg_sum,
+                            HorizontalLabelPlacement::Right => pos_sum,
+                        };
                         Ok(PremeasureHorizontalLabelEntry {
                             text: resolve_override_or_format(total_overrides, c_idx, || {
                                 Ok(format_number(net_total, value_fmt)?)
                             })?,
-                            placement: total_label_placement(pos_sum, neg_sum),
+                            anchor_val,
+                            placement,
                             weight: TOTAL_LABEL_WEIGHT,
                         })
                     })
@@ -505,6 +513,7 @@ pub fn render_stacked_horizontal_bars(
                             anchor_val,
                             placement,
                             weight: TOTAL_LABEL_WEIGHT,
+                            extra_offset_pt: 0.0,
                             x_field: "total_label.x",
                             measured,
                             target: ChartTarget::StackCategory {

@@ -35,6 +35,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         a: 160,
     };
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 60.0, 80.0],
         forecast_start: None,
@@ -222,6 +223,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
 
     // 2. Backdrop pill emitted iff inline band label overlaps series bar.
     let tb_overlap = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         values: vec![100.0, 100.0],
         forecast_start: None,
@@ -501,6 +503,7 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
     // Vertical: seamless x seam at slot_end(1) == slot_start(2), exact plot_box.right() at endIndex=3,
     // and never triggers Clipped under explicit yLim (in-range bars).
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: cats.clone(),
         values: vec![10.0, 20.0, 30.0, 40.0],
         forecast_start: None,
@@ -566,6 +569,7 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
 
     // Horizontal: HorizontalStrip spanning [slot_start(s), slot_end(e)] along Y.
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: cats.clone(),
         values: vec![10.0, 20.0, 30.0, 40.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -630,6 +634,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
     // 1. Extreme finite [-1e308, 1e308] value band clamps cleanly to full plot_box with zero edge lines.
     let extreme_color = rgb(16, 185, 129);
     let tb_extreme = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned()],
         values: vec![20.0, 40.0],
         forecast_start: None,
@@ -759,6 +764,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
 
     // Symmetric horizontal (`xLim`) lower-bound partial band clamp & lower-bound OOB pointMarker.
     let hb_lo_clip = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned()],
         values: vec![20.0, 40.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -964,6 +970,7 @@ fn polish_scenario_8_invisible_band_suppresses_inline_label() {
 
     let render_with_band = |band: BandMark, y_lim: Option<(f64, f64)>| {
         let input = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![20.0, 50.0, 80.0],
             forecast_start: None,
@@ -1135,6 +1142,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
 
     // 1. Vertical timelineBars: compute exact value passing through slot 1's bar value label ("50").
     let base_tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         values: vec![20.0, 50.0, 20.0],
         forecast_start: None,
@@ -1431,6 +1439,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
 
     // 3. Horizontal chart: vertical value-band edge splits around horizontal bar value label ("50").
     let hb_base = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         values: vec![20.0, 50.0, 20.0],
         color_mode: crate::charts::BarColorMode::Uniform,

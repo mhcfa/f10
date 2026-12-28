@@ -50,7 +50,7 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
   - Pass 1 checks every chart format spec (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`, secondary `lineOverlay.axis.valueFmt`) against data values, totals, shares, samples, and candidate ticks even when labels are `"none"` (`INVALID_CHART` on syntax, precision, or `%` overflow). On `stackedTimelineBars`/`stackedHorizontalBars`, per-segment `series[s].values[c]` check only when `segmentLabels: "fit"`; `stackedArea` `"percent"` checks normalized `[0, 1]` shares/totals.
 - **Domain, headroom & clipping:**
   - Zero-size or wholly out-of-range bars omit rect emission; explicit `yLim`/`xLim` clips plotted geometry without `OVERFLOW` (out-of-range bar labels clamp unclipped).
-  - Vertical bar/bridge presets add `12%` auto-domain headroom when `yLim` is omitted and value/total labels are enabled; horizontal bar presets and `footballField` add no headroom and reserve exact measured margins.
+  - Vertical bar/bridge presets add `12%` auto-domain headroom when `yLim` is omitted and value/total labels are enabled (and `style: "lollipop"` adds `12%` headroom on both `timelineBars` and `horizontalBars` regardless of `showValues`); horizontal `"bar"` presets and `footballField` add no headroom and reserve exact measured margins.
 - **Shared preset options:**
   - `forecastStart` (`u32 < categories.length`, on `timelineBars`, `stackedTimelineBars`, `multiScenarioLines`, `stackedArea`): Shades forecast zone, draws dashed divider (`> 0`), and contrast-tints forecast ticks. Only `timelineBars` adds Actual/Forecast legend entries and tints forecast bars/value labels.
   - `categoryTickStep` (`u32 >= 1`, on all 6 vertical Cartesian presets): Anchors index `0` and renders `idx % step === 0`. Pass 1 validates all category strings; Pass 3 checks `MISSING_GLYPH` and tick collisions only on rendered ticks.
@@ -74,7 +74,8 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
 ### Vertical & Horizontal Bar Presets
 
 - **`timelineBars`:**
-  - Requires non-empty `categories` and same-length dense `f64` `values`; `showValues` defaults `true`, and `legendLoc` defaults `"top"` when entries exist.
+  - Requires non-empty `categories` and same-length dense `f64` `values`; `style` defaults `"bar"` (`"bar" | "lollipop"`), `showValues` defaults `true`, and `legendLoc` defaults `"top"` when entries exist.
+  - `style: "lollipop"` draws baseline-anchored stems with unclipped haloed endpoint dots (including on `0`, with no stem), uses circular marker legend swatches, adds `12%` auto-domain headroom even when `showValues: false`, offsets outside value labels past the dot, and rejects `valueLabelPlacement: "insideCenter" | "insideEnd"` (`INVALID_CHART`).
   - `forecastStart` tints forecast bars and value labels with `forecastColor` and adds Actual/Forecast legend entries (`forecastStart === 0` emits Forecast only unless `actualLabel` is set; `actualLabel` without `forecastStart` emits one legend entry).
 - **`stackedTimelineBars`:**
   - Uses `barSeries(name, values, { color? })`; positive values stack up and negative values stack down from `0` (per-column sums must stay finite `f64`, else `INVALID_CHART`).
@@ -83,8 +84,9 @@ Styling reads `ThemeSpec.tableStyles[tableStyle]` (`UNKNOWN_TABLE_STYLE` if abse
 - **`varianceBridge`:** Uses `bridgeTotal(label, value)` and `bridgeDelta(label, value)` (`steps` non-empty; marks index `steps`).
   - Running cursor starts at `0`: `"total"` draws `[0, value]` and resets cursor; `"delta"` spans `[cursor, cursor + value]` (`INVALID_CHART` on overflow).
   - `showValues` defaults `true` (deltas use `formatSignedDelta`). Omitted `legendLoc` suppresses step entries (showing marks-only `"top"` if marks add entries); explicit visible `legendLoc` filters `[Total, Positive, Negative]` to present kinds.
-- **`horizontalBars`:** `categories[0]` at top; `showValues` defaults `true`.
-  - `colorMode: "uniform"` (default) rejects `positive*`/`negative*` fields (with `highlightIndex`, peers use `barColor ?? mutedBarColor`); `"bySign"` rejects `barColor`/`barLabel`.
+- **`horizontalBars`:** `categories[0]` at top; `style` defaults `"bar"` (`"bar" | "lollipop"`), `showValues` defaults `true`.
+  - `colorMode: "uniform"` (default) rejects `positive*`/`negative*` fields (with `highlightIndex`, peers use `barColor ?? mutedBarColor`); `"bySign"` rejects `barColor`/`barLabel` (under `style: "lollipop"`, unhighlighted `0` dots use `mutedBarColor` while keeping `positiveLabel`/`negativeLabel` presence strictly `v > 0` / `v < 0`).
+  - `style: "lollipop"` draws horizontal stems with unclipped haloed dots (including on `0`), circular marker legend swatches, `12%` auto-domain headroom, coupled deficit outer label padding, and rejects `valueLabelPlacement: "insideCenter" | "insideEnd"` (`INVALID_CHART`).
   - Preset legend entries are opt-in (`legendLoc` defaults `"top"` when non-empty): `highlightLabel` (emitted only when `highlightIndex` is set), then `barLabel` (`"uniform"`) or present-sign `positiveLabel`/`negativeLabel` (`"bySign"`).
 - **`groupedHorizontalBars` & `stackedHorizontalBars`:** Horizontal twins of `groupedBars` and `stackedTimelineBars` reusing `barSeries()` with `xLim`, `legendLoc` default `"top"`, and `showValues` / `showTotals` + `segmentLabels` parity.
 

@@ -197,6 +197,7 @@ impl FontMeasurer for RecordingMeasurer<'_> {
 
 fn base_timeline_bars_input() -> TimelineBarsInput {
     TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24E", "FY25E"]
             .into_iter()
             .map(str::to_owned)
@@ -375,6 +376,7 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
 
     // 2. timelineBars: `14.35` with `{:+.1f} pp` renders `"+14.4 pp"`.
     let bars_pp = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         values: vec![8.25, 14.35],
         forecast_start: None,
@@ -417,6 +419,7 @@ fn excel_parity_rounding_propagates_to_chart_labels_and_axis_ticks() {
     //    and `{:.0f}` produces step = 2.5 ticks [0, 2.5, 5, 7.5, 10] -> tick `"3"` (not `"2"`).
     let compact_vp = ChartViewport::new(pt(420.0), pt(160.0)).unwrap();
     let bars_tick = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         values: vec![4.0, 8.0],
         forecast_start: None,

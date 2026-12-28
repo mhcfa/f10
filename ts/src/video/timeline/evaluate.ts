@@ -226,7 +226,25 @@ export function evaluateSceneFrameState(
             const e = easeOutCubic(u);
 
             switch (preset) {
-              case "timelineBars":
+              case "timelineBars": {
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  { scaleY: e, anchor: { type: "baseline" } },
+                );
+                if (u < 0.35) {
+                  recordChartEntrance(cid, ct, "marker", 0);
+                } else {
+                  const mp = easeOutCubic((u - 0.35) / 0.65);
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "marker" },
+                    { scaleX: mp, scaleY: mp },
+                  );
+                }
+                const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
               case "groupedBars":
               case "stackedTimelineBars": {
                 const scaleTr: Transform2D = { scaleY: e, anchor: { type: "baseline" } };
@@ -248,7 +266,25 @@ export function evaluateSceneFrameState(
                 }
                 break;
               }
-              case "horizontalBars":
+              case "horizontalBars": {
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  { scaleX: e, anchor: { type: "baseline" } },
+                );
+                if (u < 0.35) {
+                  recordChartEntrance(cid, ct, "marker", 0);
+                } else {
+                  const mp = easeOutCubic((u - 0.35) / 0.65);
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "marker" },
+                    { scaleX: mp, scaleY: mp },
+                  );
+                }
+                const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
               case "groupedHorizontalBars":
               case "stackedHorizontalBars": {
                 const scaleTr: Transform2D = { scaleX: e, anchor: { type: "baseline" } };

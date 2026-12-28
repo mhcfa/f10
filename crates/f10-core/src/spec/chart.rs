@@ -373,6 +373,25 @@ const fn default_end_labels_none() -> EndLabelMode {
     EndLabelMode::None
 }
 
+/// Visual geometry style for single-series bar charts (`timelineBars`, `horizontalBars`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarStyle {
+    #[default]
+    Bar,
+    Lollipop,
+}
+
+impl BarStyle {
+    /// Returns `true` when this style is the default `Bar`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Bar => true,
+            Self::Lollipop => false,
+        }
+    }
+}
+
 /// Visual geometry style for `footballField` valuation range charts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1012,6 +1031,8 @@ pub struct LineSeriesSpec {
 pub struct TimelineBarsSpec {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    #[serde(default, skip_serializing_if = "BarStyle::is_default")]
+    pub style: BarStyle,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast_start: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1374,6 +1395,8 @@ pub struct VarianceBridgeSpec {
 pub struct HorizontalBarsSpec {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    #[serde(default, skip_serializing_if = "BarStyle::is_default")]
+    pub style: BarStyle,
     #[serde(default, skip_serializing_if = "BarColorMode::is_default")]
     pub color_mode: BarColorMode,
     #[serde(skip_serializing_if = "Option::is_none")]

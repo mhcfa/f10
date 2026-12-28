@@ -337,6 +337,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     // 3. Genuinely overcrowded chart with residual overlap > 0 emits CHART_LABEL_COLLISION.
     let tight_vp = ChartViewport::new(pt(210.0), pt(135.0)).unwrap();
     let crowded_callouts = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -529,6 +530,7 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
     // Stage 1 relocates `$426M` into the FY25E bar crown (clearing both anchor dot and leader),
     // achieving 0 diagnostics and zero leader/dot intersection with `$426M`.
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E"]
             .into_iter()
             .map(str::to_owned)
@@ -799,6 +801,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     //    (bars, value labels, corner legend, prior callout), and out-of-range clipping.
     let accent = rgb(220, 38, 38);
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Row A", "Row B", "Row C", "Row D"]
             .into_iter()
             .map(str::to_owned)
@@ -893,6 +896,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     // 2. Crowded small horizontal chart forces residual overlap / viewport exit -> CHART_LABEL_COLLISION.
     let cramped_vp = ChartViewport::new(pt(210.0), pt(120.0)).unwrap();
     let hb_cramped = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![95.0, 95.0, 95.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -1406,6 +1410,7 @@ fn scenario_1_flanked_vertical_bar_callout_crown_relocation_regular_and_compact(
     let accent = rgb(217, 119, 6);
 
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["2026", "2027", "2028", "2029", "2030"]
             .into_iter()
             .map(str::to_owned)
@@ -1524,6 +1529,7 @@ fn scenario_2_short_and_zero_vertical_bars_fall_back_to_dotless_lifted_stem() {
 
     for (val, val_text) in [(18.0, "$18M"), (0.0, "$0M")] {
         let spec = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["2026", "2027", "2028", "2029"]
                 .into_iter()
                 .map(str::to_owned)
@@ -1719,6 +1725,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
     // 2. Negative `timelineBars`: tall negative bar relocates into bottom crown, short negative
     // bar lifts downward without an anchor dot.
     let neg_tall = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -1948,6 +1955,7 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     // (a) Non-colliding horizontal bar callout (top bar with open N/NE space): Stage 0 commits
     // cleanly with `leader_series_crossings == 0` leaving the outside value label untouched.
     let hb_clear = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Alpha", "Beta", "Gamma"]
             .into_iter()
             .map(str::to_owned)
@@ -2503,6 +2511,7 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
         (4_usize, "Wide right-edge maturity commentary", false),
     ] {
         let spec = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["2026", "2027", "2028", "2029", "2030"]
                 .into_iter()
                 .map(str::to_owned)
@@ -2575,6 +2584,7 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
     let wide_vp = ChartViewport::new(pt(340.0), pt(220.0)).unwrap();
     for (cat_idx, pin_left) in [(0_usize, true), (2_usize, false)] {
         let wide_spec = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["2026", "2027", "2028"]
                 .into_iter()
                 .map(str::to_owned)
@@ -2665,6 +2675,7 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
     // edge pass through bar 1's crown (where Stage 1 relocates `"50"`).
     // First probe bar 1's outside label y and crown y via a baseline render without callout.
     let base_spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["2026", "2027", "2028", "2029"]
             .into_iter()
             .map(str::to_owned)
@@ -2890,6 +2901,7 @@ fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() 
     // Bar 1's top (`value = 55`). Callout 1 must NOT relocate `"55"` onto Callout 0's anchor dot
     // or leader line—it must reject Stage 1 and fall back cleanly to Stage 2 (dotless lifted stem).
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["2026", "2027", "2028", "2029"]
             .into_iter()
             .map(str::to_owned)
@@ -3277,6 +3289,7 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
         });
 
         let overlay_only = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["2026", "2027", "2028", "2029"]
                 .into_iter()
                 .map(str::to_owned)
@@ -3385,6 +3398,7 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
     // Stage 2 must NOT silently detach a mid-bar anchor upward above `"100"` — it must keep the
     // dot and leader origin at `value = 99.2` and report `CHART_LABEL_COLLISION`.
     let mid_bar_spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)

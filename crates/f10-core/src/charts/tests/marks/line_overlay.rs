@@ -258,6 +258,7 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
         ));
 
         let hb = HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![10.0, 20.0],
             color_mode: crate::charts::BarColorMode::Uniform,
@@ -522,6 +523,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
     // 1. timelineBars: inspect exact clipped polyline-before-marker ordering, no degenerate Path
     //    for isolated point, isolated value label present, and primary domain expanded to >= 260 (not 5000).
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -809,6 +811,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
     );
     sec_oob.show_values = true;
     let tb_sec_clipped = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![50.0, 60.0, 70.0],
         forecast_start: None,
@@ -860,6 +863,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
     prim_oob.show_values = true;
     let sec_auto = secondary_overlay(vec![Some(0.2), Some(0.3), Some(0.4)], None, None, None);
     let tb_prim_clipped = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 50.0, 60.0],
         forecast_start: None,
@@ -901,6 +905,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
     );
     extreme_sec.show_values = true;
     let tb_extreme = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned()],
         values: vec![10.0, 20.0],
         forecast_start: None,
@@ -959,6 +964,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         Some((0.0, 1.0)),
     );
     let tb_in_bounds = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![50.0, 60.0, 70.0],
         forecast_start: None,
@@ -1098,6 +1104,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     sec.show_values = true;
 
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24", "FY25"]
             .into_iter()
             .map(str::to_owned)
@@ -1221,6 +1228,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     let mut sec_no_fmt = secondary_overlay(vec![Some(0.25), Some(0.5)], None, None, None);
     sec_no_fmt.show_values = true;
     let tb_no_inherit = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         values: vec![10.0, 20.0],
         forecast_start: None,
@@ -1288,6 +1296,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     occluded.color = Some(mid_light);
     occluded.show_values = true;
     let tb_occluded = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Only".to_owned()],
         values: vec![100.0],
         forecast_start: None,
@@ -1342,6 +1351,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     clear_ov.color = Some(mid_light);
     clear_ov.show_values = true;
     let tb_clear = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Only".to_owned()],
         values: vec![10.0],
         forecast_start: None,
@@ -1422,6 +1432,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     unmarked.marker = SeriesMarker::None;
     unmarked.show_values = true;
     let mut tb_unmarked = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Only".to_owned()],
         values: vec![10.0],
         forecast_start: None,
@@ -1479,6 +1490,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     let mut top_pt = primary_overlay(vec![Some(100.0)]);
     top_pt.show_values = true;
     let tb_top = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Only".to_owned()],
         values: vec![10.0],
         forecast_start: None,
@@ -1516,6 +1528,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     coloc_lo.color = Some(lo_color);
     coloc_lo.show_values = true;
     let tb_coloc = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -1803,6 +1816,7 @@ fn c07_scenario_9c_crowded_line_overlay_value_labels_emit_chart_label_collision(
         marks.push(ChartMark::LineOverlay(lo));
     }
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![10.0, 10.0, 10.0],
         forecast_start: None,
@@ -1839,6 +1853,7 @@ fn c07_scenario_10_noop_parity_without_line_overlay() {
     let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
 
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24E"]
             .into_iter()
             .map(str::to_owned)
@@ -1888,6 +1903,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
     let mut ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0)]);
     ov.marker = SeriesMarker::None;
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 50.0, 20.0],
         forecast_start: Some(1),
@@ -1969,6 +1985,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
     let mut adj_ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0), Some(53.0)]);
     adj_ov.marker = SeriesMarker::None;
     let adj_spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -2028,6 +2045,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
     let mut ga_ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0)]);
     ga_ov.marker = SeriesMarker::None;
     let ga_spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 50.0, 90.0],
         forecast_start: None,
@@ -2274,6 +2292,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
     let mut ov_resolvable = primary_overlay(vec![Some(90.0), Some(55.0), Some(90.0)]);
     ov_resolvable.marker = SeriesMarker::Circle;
     let spec_resolvable = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 50.0, 20.0],
         forecast_start: None,
@@ -2315,6 +2334,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
         let mut ov = primary_overlay(ov_vals);
         ov.marker = SeriesMarker::Circle;
         TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
                 .into_iter()
                 .map(str::to_owned)
@@ -2513,6 +2533,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_pos = primary_overlay(vec![Some(90.0), Some(65.0), Some(90.0)]);
     ov_pos.marker = SeriesMarker::Circle;
     let base_tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 60.0, 25.0],
         forecast_start: None,
@@ -2611,6 +2632,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_neg = primary_overlay(vec![Some(-10.0), Some(-65.0), Some(-10.0)]);
     ov_neg.marker = SeriesMarker::Circle;
     let tb_neg = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![-20.0, -60.0, -25.0],
         forecast_start: None,
@@ -2789,6 +2811,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_m2 = primary_overlay(vec![None, Some(17.0), None]);
     ov_m2.marker = SeriesMarker::Square;
     let tb_two_markers = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 5.0, 20.0],
         forecast_start: None,
@@ -2865,6 +2888,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_neg_short = primary_overlay(vec![None, Some(-10.0), None]);
     ov_neg_short.marker = SeriesMarker::Circle;
     let tb_neg_short = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![-20.0, -5.0, -20.0],
         forecast_start: None,
@@ -3674,6 +3698,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
     prim_pri.show_values = true;
 
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![10.0, 10.0, 10.0],
         forecast_start: None,
@@ -3768,6 +3793,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
     // 2. Interior showValues offset under markerPlacement: Endpoints is strictly closer to the line
     //    than under markerPlacement: All (stroke-only offset vs marker-radius offset).
     let make_offset_probe = |mp: MarkerPlacement| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![5.0, 5.0, 5.0],
         forecast_start: None,
@@ -3835,6 +3861,7 @@ fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary
 
     // 3. growthArrow pad reservation splits marked vs unmarked overlay extrema per point.
     let make_ga_probe = |mp: MarkerPlacement| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 20.0, 20.0],
         forecast_start: None,
@@ -3983,6 +4010,7 @@ fn line_overlay_uses_custom_theme_line_widths_updates_label_offset_and_caps_lege
     pri_overlay.show_values = true;
 
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![15.0, 20.0, 25.0],
         forecast_start: None,

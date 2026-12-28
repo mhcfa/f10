@@ -60,6 +60,7 @@ fn timeline_spec(
     marks: Vec<ChartMark>,
 ) -> TimelineBarsInput {
     TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: categories.iter().map(|&s| s.to_owned()).collect(),
         values,
         forecast_start: None,
@@ -93,6 +94,7 @@ fn horizontal_spec(
     marks: Vec<ChartMark>,
 ) -> HorizontalBarsInput {
     HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: categories.iter().map(|&s| s.to_owned()).collect(),
         values,
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -2170,6 +2172,7 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
     // Positive bars where start slot 0's secondary lineOverlay `show_values` label sits directly
     // on slot 0's upward growthArrow stem.
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)

@@ -34,6 +34,7 @@ import {
   normalizeStackedAreaSpec,
   normalizeStackedHorizontalBarsSpec,
   normalizeStackedTimelineBarsSpec,
+  normalizeTimelineBarsSpec,
   normalizeTreemapGroup,
   normalizeTreemapItem,
   normalizeTreemapSpec,
@@ -4684,5 +4685,99 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
         ]),
       "spec.x_scale",
     );
+  });
+
+  it("normalizes style?: BarStyle on timelineBars and horizontalBars in canonical order and rejects disallowed keys", () => {
+    const tb = normalizeTimelineBarsSpec(
+      {
+        forecastStart: 1,
+        style: "lollipop",
+        categories: ["FY24", "FY25E"],
+        values: [100, -0],
+      },
+      "spec",
+    );
+    expect(Object.keys(tb)).toEqual(["type", "categories", "values", "style", "forecastStart"]);
+    expect(tb.style).toBe("lollipop");
+    expect(Object.is(tb.values[1], 0)).toBe(true);
+
+    const tbDefault = normalizeTimelineBarsSpec({ categories: ["FY24"], values: [50] }, "spec");
+    expect("style" in tbDefault).toBe(false);
+
+    const hb = normalizeHorizontalBarsSpec(
+      {
+        colorMode: "bySign",
+        style: "lollipop",
+        categories: ["North", "South"],
+        values: [25, -15],
+      },
+      "spec",
+    );
+    expect(Object.keys(hb)).toEqual(["type", "categories", "values", "style", "colorMode"]);
+    expect(hb.style).toBe("lollipop");
+
+    const hbDefault = normalizeHorizontalBarsSpec({ categories: ["North"], values: [25] }, "spec");
+    expect("style" in hbDefault).toBe(false);
+
+    const doc = baseDoc({
+      type: "stack",
+      children: [{ node: { type: "chart", spec: tb } }, { node: { type: "chart", spec: hb } }],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Reject unknown keys on timelineBars / horizontalBars and `style` on out-of-scope bar presets.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["Q1"], values: [10], barStyle: "lollipop" },
+          "spec",
+        ]),
+      "spec.barStyle",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "horizontalBars", categories: ["A"], values: [10], stemWidth: 2 },
+          "spec",
+        ]),
+      "spec.stemWidth",
+    );
+    for (const badSpec of [
+      {
+        type: "groupedBars",
+        categories: ["Q1"],
+        series: [{ name: "A", values: [10] }],
+        style: "lollipop",
+      },
+      {
+        type: "stackedTimelineBars",
+        categories: ["Q1"],
+        series: [{ name: "A", values: [10] }],
+        style: "lollipop",
+      },
+      {
+        type: "groupedHorizontalBars",
+        categories: ["A"],
+        series: [{ name: "S", values: [10] }],
+        style: "lollipop",
+      },
+      {
+        type: "stackedHorizontalBars",
+        categories: ["A"],
+        series: [{ name: "S", values: [10] }],
+        style: "lollipop",
+      },
+      {
+        type: "varianceBridge",
+        steps: [{ label: "Start", kind: "total", value: 10 }],
+        style: "lollipop",
+      },
+    ]) {
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [badSpec, "spec"]),
+        "spec.style",
+      );
+    }
   });
 });

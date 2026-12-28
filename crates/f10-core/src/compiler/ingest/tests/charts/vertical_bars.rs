@@ -1315,3 +1315,125 @@ fn editorial_tier_1a_pass1_highlights_step_color_vertical_chrome_and_tick_units(
     assert_eq!(err.code(), ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
 }
+
+#[test]
+fn lollipop_scenario_1_timeline_bars_serde_default_pass1_validation_and_headroom() {
+    use crate::charts::ValueLabelMode;
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{BarStyle, ChartSpec, TimelineBarsSpec};
+
+    let base = chart_doc_base();
+
+    // 1. Default omission on deserialization & serialization (`skip_serializing_if = "BarStyle::is_default"`).
+    let parsed_default: ChartSpec = serde_json::from_value(json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [10.0, 20.0]
+    }))
+    .unwrap();
+    let ChartSpec::TimelineBars(ref tb_default) = parsed_default else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb_default.style, BarStyle::Bar);
+    let ser_default = serde_json::to_value(&parsed_default).unwrap();
+    assert!(
+        ser_default.get("style").is_none(),
+        "default BarStyle::Bar must be omitted on serialization: {ser_default}"
+    );
+
+    let parsed_explicit_bar: TimelineBarsSpec = serde_json::from_value(json!({
+        "categories": ["Q1"],
+        "values": [10.0],
+        "style": "bar"
+    }))
+    .unwrap();
+    assert_eq!(parsed_explicit_bar.style, BarStyle::Bar);
+    assert!(
+        serde_json::to_value(&parsed_explicit_bar)
+            .unwrap()
+            .get("style")
+            .is_none()
+    );
+
+    let parsed_lollipop: TimelineBarsSpec = serde_json::from_value(json!({
+        "categories": ["Q1"],
+        "values": [10.0],
+        "style": "lollipop"
+    }))
+    .unwrap();
+    assert_eq!(parsed_lollipop.style, BarStyle::Lollipop);
+    assert_eq!(
+        serde_json::to_value(&parsed_lollipop).unwrap()["style"],
+        json!("lollipop")
+    );
+
+    // 2. Invalid runtime `style` string fails Pass 1 deserialization with `INVALID_JSON`.
+    let mut bad_style = base.clone();
+    bad_style["pages"][0]["root"]["spec"]["style"] = json!("dumbbell");
+    let err = ingest_value(&bad_style).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
+
+    // 3. Valid `style: "lollipop"` with omitted or explicit `valueLabelPlacement: "outside"` and `showValues: true`.
+    for placement in [None, Some("outside")] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"]["style"] = json!("lollipop");
+        doc["pages"][0]["root"]["spec"]["showValues"] = json!(true);
+        if let Some(p) = placement {
+            doc["pages"][0]["root"]["spec"]["valueLabelPlacement"] = json!(p);
+        }
+        let validated = ingest_value(&doc).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected Chart");
+        };
+        let ValidatedChartSpec::TimelineBars(ref tb) = chart.spec else {
+            panic!("expected TimelineBars");
+        };
+        assert_eq!(tb.style, BarStyle::Lollipop);
+        assert_eq!(tb.value_label_mode, ValueLabelMode::Outside);
+    }
+
+    // 4. `style: "lollipop"` + `insideCenter` or `insideEnd` -> `INVALID_CHART` at `...valueLabelPlacement`.
+    for bad_placement in ["insideCenter", "insideEnd"] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"]["style"] = json!("lollipop");
+        doc["pages"][0]["root"]["spec"]["valueLabelPlacement"] = json!(bad_placement);
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.valueLabelPlacement")
+        );
+    }
+
+    // 5. `showValues: false` + `valueLabelPlacement: "outside"` still rejected for both `bar` and `lollipop`.
+    for style in ["bar", "lollipop"] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"]["style"] = json!(style);
+        doc["pages"][0]["root"]["spec"]["showValues"] = json!(false);
+        doc["pages"][0]["root"]["spec"]["valueLabelPlacement"] = json!("outside");
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.valueLabelPlacement")
+        );
+    }
+
+    // 6. Auto-domain 12% headroom enabled under `style: "lollipop"` even with `showValues: false`:
+    //    `1.45e308` passes with `style: "bar"` + `showValues: false`, but overflows 12% headroom
+    //    (`1.45e308 * 1.12 = 1.624e308` -> snaps to `2.0e308` > f64::MAX) under `style: "lollipop"`.
+    let mut bar_no_vals = base.clone();
+    bar_no_vals["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["A"],
+        "values": [1.45e308],
+        "showValues": false
+    });
+    assert!(ingest_value(&bar_no_vals).is_ok());
+
+    let mut lolli_no_vals = bar_no_vals;
+    lolli_no_vals["pages"][0]["root"]["spec"]["style"] = json!("lollipop");
+    let err = ingest_value(&lolli_no_vals).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values"));
+}

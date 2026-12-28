@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 
-use crate::charts::bars::bar_label_gap_pt;
+use crate::charts::bars::{bar_label_gap_pt, max_stem_dot_outer_radius_pt};
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::marks::bar_label::{
     BarLabelHost, BarLabelOutwardSide, PrimaryLabelPlacementState, PrimaryLabelTable,
@@ -43,7 +43,7 @@ const CALLOUT_TIERS_COMPACT_PT: [f64; 3] = [10.0, 20.0, 32.0];
 const CALLOUT_DOT_RADIUS_REGULAR_PT: f64 = 2.5;
 const CALLOUT_DOT_RADIUS_COMPACT_PT: f64 = 2.0;
 const CALLOUT_ANCHOR_CLEARANCE_REGULAR_PT: f64 = 6.3;
-const CALLOUT_ANCHOR_CLEARANCE_COMPACT_PT: f64 = 5.1;
+const CALLOUT_ANCHOR_CLEARANCE_COMPACT_PT: f64 = 5.2;
 
 const CALLOUT_LEADER_STROKE_PT: f64 = 0.75;
 const CALLOUT_HALO_STROKE_PT: f64 = 0.75;
@@ -86,10 +86,18 @@ const _: () = {
         + 0.5 * POINT_MARKER_HALO_STROKE_PT)
         * SQRT_2
         + 0.05;
+    let stem_dot_outer_reg = max_stem_dot_outer_radius_pt(false);
+    let stem_dot_outer_cmp = max_stem_dot_outer_radius_pt(true);
+    let stem_dot_diag_reg = stem_dot_outer_reg * SQRT_2 + 0.05;
+    let stem_dot_diag_cmp = stem_dot_outer_cmp * SQRT_2 + 0.05;
     assert!(CALLOUT_ANCHOR_CLEARANCE_REGULAR_PT >= reg_diag);
+    assert!(CALLOUT_ANCHOR_CLEARANCE_REGULAR_PT >= stem_dot_diag_reg);
     assert!(CALLOUT_ANCHOR_CLEARANCE_REGULAR_PT < CALLOUT_TIERS_REGULAR_PT[0]);
     assert!(CALLOUT_ANCHOR_CLEARANCE_COMPACT_PT >= cmp_diag);
+    assert!(CALLOUT_ANCHOR_CLEARANCE_COMPACT_PT >= stem_dot_diag_cmp);
     assert!(CALLOUT_ANCHOR_CLEARANCE_COMPACT_PT < CALLOUT_TIERS_COMPACT_PT[0]);
+    assert!(HOST_NEAR_EXTRA_PT >= stem_dot_outer_reg + 0.05);
+    assert!(HOST_NEAR_EXTRA_PT >= stem_dot_outer_cmp + 0.05);
 };
 
 /// Outer radius of the haloed callout anchor dot (`dot_radius + 0.5 * halo_stroke`: `2.875pt`
@@ -2485,5 +2493,77 @@ mod tests {
         );
         assert_eq!(out.callout_leader_or_anchor_overlaps.count(), 1);
         assert_eq!(out.callout_leader_or_anchor_overlaps.suffix(), " [\"Tip\"]");
+    }
+
+    #[test]
+    fn lollipop_scenario_4_compact_diagonal_callout_clears_lollipop_dot_corner() {
+        let theme = sample_theme();
+        let compact_vp = theme
+            .resolve_viewport(ChartViewport::new(pt(220.0), pt(130.0)).unwrap())
+            .unwrap();
+        assert!(compact_vp.is_compact);
+        let metrics = CalloutMetrics::for_viewport(compact_vp);
+        assert!((metrics.trim_start - 5.2).abs() < 1e-12);
+
+        let outer_r = super::max_stem_dot_outer_radius_pt(true); // 3.625pt
+        let dot_aabb = Aabb::from_ltrb(
+            100.0 - outer_r,
+            100.0 - outer_r,
+            100.0 + outer_r,
+            100.0 + outer_r,
+        );
+        let series_obs = SeriesObstacles {
+            rects: vec![dot_aabb],
+            segments: Vec::new(),
+            areas: Vec::new(),
+        };
+        let plot_aabb = Aabb::from_ltrb(0.0, 0.0, 220.0, 130.0);
+
+        // 45-degree diagonal leader exiting a compact lollipop dot clears corner `3.625 * sqrt(2) = 5.1265pt`
+        // with `metrics.trim_start == 5.2pt` (0 series crossings), whereas old `5.1pt` would collide!
+        let diag_ok = compute_leader_geometry(LeaderGeomParams {
+            ax: 100.0,
+            ay: 100.0,
+            bx: 124.0,
+            by: 76.0,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Straight,
+            anchor_visual: CalloutAnchorVisual::None,
+            series_trim_start: metrics.trim_start,
+            plot_aabb,
+            metrics: &metrics,
+        });
+        let res_ok = count_leader_crossings(
+            diag_ok.hard_geom.as_ref(),
+            diag_ok.series_geom.as_ref(),
+            &[],
+            &series_obs,
+            &[],
+        );
+        assert_eq!(res_ok.series, 0);
+
+        let diag_old_trim = compute_leader_geometry(LeaderGeomParams {
+            ax: 100.0,
+            ay: 100.0,
+            bx: 124.0,
+            by: 76.0,
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Straight,
+            anchor_visual: CalloutAnchorVisual::None,
+            series_trim_start: 5.1,
+            plot_aabb,
+            metrics: &metrics,
+        });
+        let res_old = count_leader_crossings(
+            diag_old_trim.hard_geom.as_ref(),
+            diag_old_trim.series_geom.as_ref(),
+            &[],
+            &series_obs,
+            &[],
+        );
+        assert_eq!(
+            res_old.series, 1,
+            "old 5.1pt clearance must hit the 5.1265pt compact dot corner"
+        );
     }
 }

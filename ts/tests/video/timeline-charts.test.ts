@@ -1924,4 +1924,313 @@ describe("polymorphic revealChart kinematics across all 18 presets, Sankey skip-
       expect(f34.state).toEqual({});
     }
   });
+
+  it("emits lollipop ChartPart::Marker pop-in kinematics on timelineBars and horizontalBars without leader overrides or multi-series bar marker overrides (Lollipop Scenario 6)", () => {
+    const r = { x: 0, y: 0, width: 300, height: 180 };
+    const lollipopTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          spans: [],
+          nodes: [
+            {
+              id: "tb-lolli",
+              kind: "chart",
+              astPath: "tb-lolli",
+              rect: r,
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1", "Q2"],
+                series: [],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "bar", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 1 },
+                    label: "Q2",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "hb-lolli",
+              kind: "chart",
+              astPath: "hb-lolli",
+              rect: r,
+              detail: {
+                type: "chart",
+                preset: "horizontalBars",
+                categories: ["North", "South"],
+                series: [],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "bar", categoryIndex: 0 },
+                    label: "North",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 1 },
+                    label: "South",
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "gb",
+              kind: "chart",
+              astPath: "gb",
+              rect: r,
+              detail: {
+                type: "chart",
+                preset: "groupedBars",
+                categories: ["Q1"],
+                series: ["A", "B"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                  {
+                    target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 1 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "stb",
+              kind: "chart",
+              astPath: "stb",
+              rect: r,
+              detail: {
+                type: "chart",
+                preset: "stackedTimelineBars",
+                categories: ["Q1"],
+                series: ["A"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "stackCategory", categoryIndex: 0 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "ghb",
+              kind: "chart",
+              astPath: "ghb",
+              rect: r,
+              detail: {
+                type: "chart",
+                preset: "groupedHorizontalBars",
+                categories: ["North"],
+                series: ["A"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+            {
+              id: "shb",
+              kind: "chart",
+              astPath: "shb",
+              rect: r,
+              detail: {
+                type: "chart",
+                preset: "stackedHorizontalBars",
+                categories: ["North"],
+                series: ["A"],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "stackCategory", categoryIndex: 0 },
+                    hasShape: true,
+                    hasLabel: true,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              durationSec: 1.5,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "revealChart",
+                  target: target.node("tb-lolli"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("hb-lolli"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("gb"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("stb"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("ghb"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+                {
+                  effect: "revealChart",
+                  target: target.node("shb"),
+                  durationSec: 1.0,
+                  staggerSec: 0,
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets: lollipopTargets, video: fps20 });
+
+    // Frame 4: t = 0.2s -> u = 0.2 (< 0.35): stems grow from baseline, dots hidden (`opacity: 0`), labels held at 0.
+    // Frame 10: t = 0.5s -> u = 0.5: stems at easeOutCubic(0.5), dots pop uniformly (`scaleX == scaleY`), labels still 0.
+    // Frame 16: t = 0.8s -> u = 0.8: dots continue uniform pop-in, labels fade at lateFade(0.8, 0.6, 1.0) = 0.5.
+    // Frame 24: t = 1.2s -> settled resting `{}`.
+    for (const [frameIdx, u] of [
+      [4, 0.2],
+      [10, 0.5],
+      [16, 0.8],
+    ] as const) {
+      const f = tl.stateAt(frameIdx);
+      expect(f.type).toBe("frame");
+      if (f.type !== "frame") continue;
+      assertNoDuplicateOverrideTargets(f.state);
+      const ovs = f.state.overrides ?? [];
+      const m = new Map(ovs.map((o) => [frameTargetKey(o.target), o]));
+
+      // Zero `leader` overrides on `timelineBars` or `horizontalBars`.
+      expect(
+        ovs.some(
+          (o) =>
+            o.target.type === "chart" &&
+            (o.target.id === "tb-lolli" || o.target.id === "hb-lolli") &&
+            o.target.part === "leader",
+        ),
+      ).toBe(false);
+
+      // Multi-series bar presets emit ZERO `marker` overrides.
+      expect(
+        ovs.some(
+          (o) =>
+            o.target.type === "chart" &&
+            (o.target.id === "gb" ||
+              o.target.id === "stb" ||
+              o.target.id === "ghb" ||
+              o.target.id === "shb") &&
+            o.target.part === "marker",
+        ),
+      ).toBe(false);
+
+      for (const [id, axis] of [
+        ["tb-lolli", "y"],
+        ["hb-lolli", "x"],
+      ] as const) {
+        const shape = m.get(
+          frameTargetKey({
+            type: "chart",
+            id,
+            target: { kind: "bar", categoryIndex: 0 },
+            part: "shape",
+          }),
+        );
+        expect(shape?.transform?.anchor).toEqual({ type: "baseline" });
+        if (axis === "y") {
+          expect(shape?.transform?.scaleY).toBeCloseTo(easeOutCubic(u), 10);
+          expect(shape?.transform?.scaleX).toBeUndefined();
+        } else {
+          expect(shape?.transform?.scaleX).toBeCloseTo(easeOutCubic(u), 10);
+          expect(shape?.transform?.scaleY).toBeUndefined();
+        }
+
+        const marker = m.get(
+          frameTargetKey({
+            type: "chart",
+            id,
+            target: { kind: "bar", categoryIndex: 0 },
+            part: "marker",
+          }),
+        );
+        if (u < 0.35) {
+          expect(marker?.opacity).toBe(0);
+          expect(marker?.transform).toBeUndefined();
+        } else {
+          const expectedScale = easeOutCubic((u - 0.35) / 0.65);
+          expect(marker?.opacity).toBeUndefined();
+          expect(marker?.transform?.scaleX).toBeCloseTo(expectedScale, 10);
+          expect(marker?.transform?.scaleY).toBeCloseTo(expectedScale, 10);
+          expect(marker?.transform?.scaleX).toBe(marker?.transform?.scaleY);
+        }
+
+        const expectedLabelOpacity = lateFade(u, 0.6, 1.0);
+        for (const part of ["label", "backdrop"] as const) {
+          const ov = m.get(
+            frameTargetKey({
+              type: "chart",
+              id,
+              target: { kind: "bar", categoryIndex: 0 },
+              part,
+            }),
+          );
+          expect(ov?.opacity).toBeCloseTo(expectedLabelOpacity, 10);
+        }
+      }
+    }
+
+    const settled = tl.stateAt(24);
+    expect(settled.type).toBe("frame");
+    if (settled.type === "frame") {
+      expect(settled.state).toEqual({});
+    }
+  });
 });

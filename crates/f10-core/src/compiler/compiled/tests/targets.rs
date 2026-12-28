@@ -2846,3 +2846,118 @@ fn xy_lines_targets_and_markdown_audit_telemetry() {
         "expected `| clipped` cue for clipped xyLines chart in layout markdown:\n{md}"
     );
 }
+
+#[test]
+fn lollipop_scenario_5_targets_reports_has_shape_and_dot_rect_including_zero_value_bars() {
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 612.0, "height": 540.0 },
+        "defaultTheme": "light",
+        "themes": themes_with_chart(),
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-lollipop-targets",
+                "root": {
+                    "type": "stack",
+                    "gap": 12.0,
+                    "children": [
+                        item(json!({
+                            "type": "box",
+                            "height": 220.0,
+                            "child": {
+                                "type": "chart",
+                                "id": "tb-lolli",
+                                "spec": {
+                                    "type": "timelineBars",
+                                    "style": "lollipop",
+                                    "categories": ["Pos", "Zero", "Neg"],
+                                    "values": [80.0, 0.0, -35.0],
+                                    "showValues": false
+                                }
+                            }
+                        })),
+                        item(json!({
+                            "type": "box",
+                            "height": 220.0,
+                            "child": {
+                                "type": "chart",
+                                "id": "hb-lolli",
+                                "spec": {
+                                    "type": "horizontalBars",
+                                    "style": "lollipop",
+                                    "colorMode": "bySign",
+                                    "categories": ["Gain", "Flat", "Loss"],
+                                    "values": [95.0, 0.0, -40.0],
+                                    "showValues": false
+                                }
+                            }
+                        }))
+                    ]
+                }
+            }
+        ]
+    });
+
+    let doc = compile_doc(&spec, &images);
+    assert!(
+        doc.diagnostics().is_empty(),
+        "unexpected diagnostics: {:?}",
+        doc.diagnostics()
+    );
+
+    let targets = doc.targets();
+    let find_chart = |id: &str| match &targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == id)
+        .unwrap()
+        .detail
+    {
+        Some(TargetNodeDetail::Chart(ct)) => ct,
+        other => panic!("expected ChartTargets for `{id}`, got {other:?}"),
+    };
+
+    // Regular dot outer diameter is `2 * (4.0 + 0.375) = 8.75pt`.
+    let expected_dot_diameter = 8.75_f32;
+
+    for (chart_id, expected_preset) in
+        [("tb-lolli", "timelineBars"), ("hb-lolli", "horizontalBars")]
+    {
+        let ct = find_chart(chart_id);
+        assert_eq!(ct.preset, expected_preset);
+        assert_eq!(ct.targets.len(), 3);
+        for (idx, entry) in ct.targets.iter().enumerate() {
+            assert_eq!(
+                entry.target,
+                ChartTarget::Bar {
+                    category_index: idx
+                }
+            );
+            assert!(
+                entry.has_shape,
+                "{chart_id} bar {idx} (including val == 0) must report has_shape = true"
+            );
+            assert!(!entry.has_label, "showValues: false -> has_label = false");
+            let rect = entry
+                .rect
+                .unwrap_or_else(|| panic!("{chart_id} bar {idx} must report a positive rect"));
+            assert!(
+                rect.width().get() >= expected_dot_diameter - 0.1
+                    && rect.height().get() >= expected_dot_diameter - 0.1,
+                "{chart_id} bar {idx} rect ({}x{}) must encompass the full dot ({expected_dot_diameter}pt)",
+                rect.width().get(),
+                rect.height().get()
+            );
+        }
+        // Specifically for bar 1 (`val == 0`, no stem, no label): rect matches the dot bounding box 1:1.
+        let zero_rect = ct.targets[1].rect.unwrap();
+        assert!(
+            (zero_rect.width().get() - expected_dot_diameter).abs() < 0.15
+                && (zero_rect.height().get() - expected_dot_diameter).abs() < 0.15,
+            "{chart_id} val == 0 dot rect ({}x{}) must match full dot outer diameter ({expected_dot_diameter}pt)",
+            zero_rect.width().get(),
+            zero_rect.height().get()
+        );
+    }
+}

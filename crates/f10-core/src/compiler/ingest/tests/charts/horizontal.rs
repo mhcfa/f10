@@ -1186,3 +1186,160 @@ fn editorial_tier_1a_pass1_horizontal_chrome_validation() {
         assert_eq!(err.ast_path(), Some("pages[0].root.spec.tickMarks"));
     }
 }
+
+#[test]
+fn lollipop_scenario_1_horizontal_bars_serde_pass1_ordering_and_headroom() {
+    use crate::charts::ValueLabelMode;
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{BarStyle, ChartSpec, HorizontalBarsSpec};
+
+    let base = chart_doc_base();
+
+    // 1. Serde default omission and round-trip.
+    let parsed_default: ChartSpec = serde_json::from_value(json!({
+        "type": "horizontalBars",
+        "categories": ["North", "South"],
+        "values": [40.0, 20.0]
+    }))
+    .unwrap();
+    let ChartSpec::HorizontalBars(ref hb_default) = parsed_default else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb_default.style, BarStyle::Bar);
+    assert!(
+        serde_json::to_value(&parsed_default)
+            .unwrap()
+            .get("style")
+            .is_none()
+    );
+
+    let parsed_lollipop: HorizontalBarsSpec = serde_json::from_value(json!({
+        "categories": ["North"],
+        "values": [40.0],
+        "style": "lollipop"
+    }))
+    .unwrap();
+    assert_eq!(parsed_lollipop.style, BarStyle::Lollipop);
+    assert_eq!(
+        serde_json::to_value(&parsed_lollipop).unwrap()["style"],
+        json!("lollipop")
+    );
+
+    // 2. Unknown runtime `style` -> `INVALID_JSON`.
+    let mut bad_style = base.clone();
+    bad_style["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["North"],
+        "values": [40.0],
+        "style": "dot"
+    });
+    let err = ingest_value(&bad_style).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
+
+    // 3. Valid `lollipop` with omitted or explicit `outside` placement; `insideCenter`/`insideEnd` rejected.
+    for placement in [None, Some("outside")] {
+        let mut doc = base.clone();
+        let mut spec = json!({
+            "type": "horizontalBars",
+            "categories": ["North", "South"],
+            "values": [40.0, -10.0],
+            "style": "lollipop",
+            "colorMode": "bySign",
+            "showValues": true
+        });
+        if let Some(p) = placement {
+            spec["valueLabelPlacement"] = json!(p);
+        }
+        doc["pages"][0]["root"]["spec"] = spec;
+        let validated = ingest_value(&doc).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected Chart");
+        };
+        let ValidatedChartSpec::HorizontalBars(ref hb) = chart.spec else {
+            panic!("expected HorizontalBars");
+        };
+        assert_eq!(hb.style, BarStyle::Lollipop);
+        assert_eq!(hb.value_label_mode, ValueLabelMode::Outside);
+    }
+
+    for bad_placement in ["insideCenter", "insideEnd"] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "horizontalBars",
+            "categories": ["North"],
+            "values": [40.0],
+            "style": "lollipop",
+            "valueLabelPlacement": bad_placement
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.valueLabelPlacement")
+        );
+    }
+
+    // 4. `showValues: false` + `valueLabelPlacement: "outside"` rejected.
+    let mut hidden_outside = base.clone();
+    hidden_outside["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["North"],
+        "values": [40.0],
+        "style": "lollipop",
+        "showValues": false,
+        "valueLabelPlacement": "outside"
+    });
+    let err = ingest_value(&hidden_outside).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.valueLabelPlacement")
+    );
+
+    // 5. Pass 1 ordering parity with `vertical.rs`: `valueLabelPlacement` and `valueLabels`
+    //    are validated BEFORE `xLim`.
+    let mut ordering_placement = base.clone();
+    ordering_placement["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["North"],
+        "values": [40.0],
+        "style": "lollipop",
+        "valueLabelPlacement": "insideEnd",
+        "xLim": { "min": 50.0, "max": 50.0 }
+    });
+    let err = ingest_value(&ordering_placement).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.valueLabelPlacement")
+    );
+
+    let mut ordering_labels = base.clone();
+    ordering_labels["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["North", "South"],
+        "values": [40.0, 20.0],
+        "valueLabels": ["only-one"],
+        "xLim": { "min": 50.0, "max": 50.0 }
+    });
+    let err = ingest_value(&ordering_labels).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.valueLabels"));
+
+    // 6. Auto-domain 12% headroom enabled for `horizontalBars` lollipop even with `showValues: false`,
+    //    while `style: "bar"` keeps `ValueLabelHeadroom::Disabled`.
+    let mut bar_max = base.clone();
+    bar_max["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["Max"],
+        "values": [1.45e308],
+        "showValues": false
+    });
+    assert!(ingest_value(&bar_max).is_ok());
+
+    let mut lolli_max = bar_max;
+    lolli_max["pages"][0]["root"]["spec"]["style"] = json!("lollipop");
+    let err = ingest_value(&lolli_max).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values"));
+}

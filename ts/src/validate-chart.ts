@@ -7,6 +7,7 @@ import type {
   BarColorMode,
   BarHighlightSpec,
   BarSeriesSpec,
+  BarStyle,
   BubblePointSpec,
   BubbleSeriesSpec,
   BubbleSizeLegendLoc,
@@ -356,6 +357,7 @@ const XY_CHROME_KEY_RECORD: Readonly<Record<keyof XyChromeOptions, true>> = {
 export const TIMELINE_BARS_KEYS = taggedKeys<TimelineBarsSpec>({
   categories: true,
   values: true,
+  style: true,
   forecastStart: true,
   actualColor: true,
   forecastColor: true,
@@ -460,6 +462,7 @@ export const VARIANCE_BRIDGE_KEYS = taggedKeys<VarianceBridgeSpec>({
 export const HORIZONTAL_BARS_KEYS = taggedKeys<HorizontalBarsSpec>({
   categories: true,
   values: true,
+  style: true,
   colorMode: true,
   highlightIndex: true,
   barColor: true,
@@ -1581,6 +1584,7 @@ export function normalizeTimelineBarsFields<TLimits>(
       type: "timelineBars";
       categories: readonly string[];
       values: readonly number[];
+      style?: BarStyle;
       forecastStart?: number;
       actualColor?: string;
       forecastColor?: string;
@@ -1603,6 +1607,7 @@ export function normalizeTimelineBarsFields<TLimits>(
       values,
     };
 
+    if (spec.style !== undefined) out.style = spec.style;
     if (spec.forecastStart !== undefined) {
       out.forecastStart = normalizeFiniteNumber(
         spec.forecastStart,
@@ -2038,6 +2043,7 @@ export function normalizeHorizontalBarsFields<TLimits>(
       type: "horizontalBars";
       categories: readonly string[];
       values: readonly number[];
+      style?: BarStyle;
       colorMode?: BarColorMode;
       highlightIndex?: number;
       barColor?: string;
@@ -2063,6 +2069,7 @@ export function normalizeHorizontalBarsFields<TLimits>(
       values,
     };
 
+    if (spec.style !== undefined) out.style = spec.style;
     if (spec.colorMode !== undefined) out.colorMode = spec.colorMode;
     if (spec.highlightIndex !== undefined) {
       out.highlightIndex = normalizeFiniteNumber(

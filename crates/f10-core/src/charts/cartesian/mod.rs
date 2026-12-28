@@ -195,6 +195,8 @@ pub(crate) struct CartesianPlotContext<'a> {
     pub theme: &'a ChartTheme,
     pub fonts: &'a dyn FontMeasurer,
     pub clipped_primitives: Vec<ChartPrimitive>,
+    pub series_unclipped_primitives: Vec<ChartPrimitive>,
+    pub series_clipped_end: Option<usize>,
     pub unclipped_primitives: Vec<ChartPrimitive>,
     pub clip_state: ChartClipState,
     pub diagnostics: Vec<ChartDiagnostic>,
@@ -683,6 +685,8 @@ where
         theme,
         fonts,
         clipped_primitives: Vec::new(),
+        series_unclipped_primitives: Vec::new(),
+        series_clipped_end: None,
         unclipped_primitives: Vec::new(),
         clip_state: ChartClipState::Unclipped,
         diagnostics: Vec::new(),
@@ -776,11 +780,36 @@ where
     );
 
     // 7. Clipped plot primitives wrapped in ClipRect { rect: plot_box, children }.
-    if !ctx.clipped_primitives.is_empty() {
-        primitives.push(ChartPrimitive::ClipRect {
-            rect: plot_box,
-            children: ctx.clipped_primitives,
-        });
+    //    When `series_unclipped_primitives` is non-empty (e.g. unclipped lollipop dots),
+    //    layer strictly as `[ClipRect(bands + stems), series_unclipped_primitives,
+    //    optional ClipRect(overlay marks)]` (omitting empty ClipRect wrappers); otherwise
+    //    emit the single existing ClipRect so all existing charts stay bit-for-bit identical.
+    if ctx.series_unclipped_primitives.is_empty() {
+        if !ctx.clipped_primitives.is_empty() {
+            primitives.push(ChartPrimitive::ClipRect {
+                rect: plot_box,
+                children: ctx.clipped_primitives,
+            });
+        }
+    } else {
+        let split = ctx
+            .series_clipped_end
+            .unwrap_or(ctx.clipped_primitives.len())
+            .min(ctx.clipped_primitives.len());
+        let overlay_clipped = ctx.clipped_primitives.split_off(split);
+        if !ctx.clipped_primitives.is_empty() {
+            primitives.push(ChartPrimitive::ClipRect {
+                rect: plot_box,
+                children: ctx.clipped_primitives,
+            });
+        }
+        primitives.extend(ctx.series_unclipped_primitives);
+        if !overlay_clipped.is_empty() {
+            primitives.push(ChartPrimitive::ClipRect {
+                rect: plot_box,
+                children: overlay_clipped,
+            });
+        }
     }
 
     // 8. Unclipped plot primitives.

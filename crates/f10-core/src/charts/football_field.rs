@@ -4,9 +4,11 @@ use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    HorizontalBarAnchor, HorizontalBarRect, HorizontalLabelPads, HorizontalLabelPlacement,
-    HorizontalPlotBounds, PremeasureHorizontalLabelEntry, PremeasuredLabel, VALUE_LABEL_WEIGHT,
-    bar_label_gap_pt, premeasure_horizontal_bar_labels, resolve_bar_label,
+    DOT_MAX_BAND_RATIO, DOT_STROKE_WIDTH_PT, HorizontalBarAnchor, HorizontalBarRect,
+    HorizontalLabelPads, HorizontalLabelPlacement, HorizontalPlotBounds,
+    PremeasureHorizontalLabelEntry, PremeasuredLabel, STEM_WIDTH_REGULAR, VALUE_LABEL_WEIGHT,
+    bar_label_gap_pt, premeasure_horizontal_bar_labels, resolve_bar_label, resolve_stem_dot_radius,
+    stem_width_pt,
 };
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
@@ -43,13 +45,6 @@ pub const FOOTBALL_FIELD_BAND_PADDING: f64 = 0.34;
 const MIDPOINT_RADIUS_REGULAR_PT: f64 = 3.25;
 const MIDPOINT_RADIUS_COMPACT_PT: f64 = 2.5;
 const MIDPOINT_STROKE_WIDTH_PT: f64 = 0.75;
-const MIDPOINT_MAX_HEIGHT_RATIO: f64 = 0.45;
-
-const DUMBBELL_STEM_WIDTH_REGULAR: Pt = Pt::from_positive_const(1.5);
-const DUMBBELL_STEM_WIDTH_COMPACT: Pt = Pt::from_positive_const(1.25);
-const DUMBBELL_DOT_RADIUS_REGULAR_PT: f64 = 4.0;
-const DUMBBELL_DOT_RADIUS_COMPACT_PT: f64 = 3.25;
-const DUMBBELL_DOT_STROKE_WIDTH_PT: f64 = 0.75;
 
 const POINT_TICK_WIDTH_REGULAR_PT: f64 = 1.5;
 const POINT_TICK_WIDTH_COMPACT_PT: f64 = 1.25;
@@ -313,7 +308,7 @@ fn resolve_midpoint_diamond_radius(
         MIDPOINT_RADIUS_REGULAR_PT
     };
     let diamond_scale = marker_optical_half_extent(ChartMarkerShape::Diamond, 1.0);
-    let cap_extent = MIDPOINT_MAX_HEIGHT_RATIO * f64::from(bar_h.get());
+    let cap_extent = DOT_MAX_BAND_RATIO * f64::from(bar_h.get());
     let max_r = ((cap_extent - 0.5 * MIDPOINT_STROKE_WIDTH_PT) / diamond_scale).max(0.0);
     let mut r_f32 = base_r.min(max_r) as f32;
     if r_f32 > 0.0
@@ -324,24 +319,6 @@ fn resolve_midpoint_diamond_radius(
         r_f32 = f32::from_bits(r_f32.to_bits().saturating_sub(1));
     }
     pt_non_neg_from_f64("midpoint.radius", f64::from(r_f32))
-}
-
-fn resolve_dumbbell_dot_radius(
-    resolved_vp: ResolvedChartViewport,
-    bar_h: Pt,
-) -> Result<Pt, ChartError> {
-    let base_r = if resolved_vp.is_compact {
-        DUMBBELL_DOT_RADIUS_COMPACT_PT
-    } else {
-        DUMBBELL_DOT_RADIUS_REGULAR_PT
-    };
-    let cap_extent = MIDPOINT_MAX_HEIGHT_RATIO * f64::from(bar_h.get());
-    let max_r = (cap_extent - 0.5 * DUMBBELL_DOT_STROKE_WIDTH_PT).max(0.0);
-    let mut r_f32 = base_r.min(max_r) as f32;
-    if r_f32 > 0.0 && f64::from(r_f32) + 0.5 * DUMBBELL_DOT_STROKE_WIDTH_PT > cap_extent {
-        r_f32 = r_f32.next_down().max(0.0);
-    }
-    pt_non_neg_from_f64("dumbbell.dot_radius", f64::from(r_f32))
 }
 
 fn build_legend_entries(
@@ -364,7 +341,7 @@ fn build_legend_entries(
                     FootballFieldStyle::Dumbbell => LegendSwatch::Line {
                         style: StrokeStyle::Solid,
                         marker: Some(ChartMarkerShape::Circle),
-                        stroke: LegendLineStroke::Fixed(DUMBBELL_STEM_WIDTH_REGULAR),
+                        stroke: LegendLineStroke::Fixed(STEM_WIDTH_REGULAR),
                     },
                 };
                 entries.push(LegendEntry {
@@ -881,11 +858,7 @@ fn emit_dumbbell_stems(
     series_obstacles: &mut SeriesObstacles,
 ) -> Result<Vec<RowGeometry>, ChartError> {
     let has_explicit_xlim = explicit_xlim.is_some();
-    let stem_w_pt = if ctx.resolved_viewport.is_compact {
-        DUMBBELL_STEM_WIDTH_COMPACT
-    } else {
-        DUMBBELL_STEM_WIDTH_REGULAR
-    };
+    let stem_w_pt = stem_width_pt(ctx.resolved_viewport);
     let mut row_geoms = Vec::with_capacity(prepared_ranges.len());
 
     for (idx, range) in prepared_ranges.iter().enumerate() {
@@ -1046,10 +1019,10 @@ fn emit_dumbbell_dots(
     let plot_bottom = plot_top + f64::from(ctx.plot_box.height().get());
     let halo_stroke = ChartStroke {
         color: ctx.theme.marker_halo_color,
-        width: pt_non_neg_from_f64("dumbbell.dot_stroke_width", DUMBBELL_DOT_STROKE_WIDTH_PT)?,
+        width: pt_non_neg_from_f64("dumbbell.dot_stroke_width", DOT_STROKE_WIDTH_PT)?,
         style: StrokeStyle::Solid,
     };
-    let outer_r = f64::from(dot_r_pt.get()) + 0.5 * DUMBBELL_DOT_STROKE_WIDTH_PT;
+    let outer_r = f64::from(dot_r_pt.get()) + 0.5 * DOT_STROKE_WIDTH_PT;
 
     for (range_index, (range, geom)) in prepared_ranges.iter().zip(row_geoms.iter_mut()).enumerate()
     {
@@ -1797,10 +1770,12 @@ pub fn render_football_field(
         left_pad,
         right_pad,
         labels: premeasured_labels,
+        demands: _,
         missing_glyphs: mut premeasured_missing_glyphs,
     } = if spec.show_values {
         premeasure_horizontal_bar_labels(
             spec.x_lim,
+            0.0,
             total_labels,
             resolved_vp,
             theme,
@@ -1819,6 +1794,7 @@ pub fn render_football_field(
                             };
                             PremeasureHorizontalLabelEntry {
                                 text,
+                                anchor_val: range.low,
                                 placement,
                                 weight: VALUE_LABEL_WEIGHT,
                             }
@@ -1829,6 +1805,7 @@ pub fn render_football_field(
                                 .map_err(ChartError::from)
                                 .map(|text| PremeasureHorizontalLabelEntry {
                                     text,
+                                    anchor_val: range.high,
                                     placement: HorizontalLabelPlacement::Right,
                                     weight: VALUE_LABEL_WEIGHT,
                                 }),
@@ -1961,7 +1938,11 @@ pub fn render_football_field(
                         },
                         &mut series_obstacles,
                     )?;
-                    let dot_r_pt = resolve_dumbbell_dot_radius(ctx.resolved_viewport, bar_h)?;
+                    let dot_r_pt = resolve_stem_dot_radius(
+                        ctx.resolved_viewport,
+                        bar_h,
+                        "dumbbell.dot_radius",
+                    )?;
                     emit_dumbbell_dots(
                         ctx,
                         &prepared_ranges,

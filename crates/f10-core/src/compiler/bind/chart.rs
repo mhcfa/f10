@@ -218,6 +218,7 @@ pub(super) fn bind_chart(
             ChartRenderSpec::TimelineBars(TimelineBarsInput {
                 categories: tb.categories,
                 values: tb.values,
+                style: tb.style,
                 forecast_start: tb.forecast_start,
                 actual_color,
                 forecast_color,
@@ -440,6 +441,7 @@ pub(super) fn bind_chart(
             ChartRenderSpec::HorizontalBars(HorizontalBarsInput {
                 categories: hb.categories,
                 values: hb.values,
+                style: hb.style,
                 color_mode: hb.color_mode,
                 highlight_index: hb.highlight_index,
                 bar_color,

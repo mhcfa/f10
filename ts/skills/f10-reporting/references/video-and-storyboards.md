@@ -155,7 +155,8 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
   - Auto-mark late-fade: Whole-chart `revealChart` hides and late-fades unowned `mark` overlays in the final 40% of its last item duration without extending beat length; marks with explicit entrances (`draw`/`reveal`) yield without `DUPLICATE_ENTRANCE`. Sub-target `revealChart` never owns marks.
   - `sankeyPath` hop cadence: Each unentered hop runs sequentially over `durationSec`, decoupled from `staggerSec`, so `targets: [pathA, pathB]` with `staggerSec: 0` fans out concurrently without collapsing link wipes to `0s`.
   - Per-preset defaults `(durationSec, staggerSec)` and choreography:
-    - `timelineBars`, `horizontalBars`, `groupedBars`, `groupedHorizontalBars`, `stackedTimelineBars`, `stackedHorizontalBars` `(0.40, 0.06)`: Baseline scale + late-faded labels (stacked totals wait for final series).
+    - `timelineBars`, `horizontalBars` `(0.40, 0.06)`: Baseline scale + lollipop dot pop-in (`ChartPart::Marker` over `0.35..1.0`, no-op on `"bar"` style) + late-faded labels.
+    - `groupedBars`, `groupedHorizontalBars`, `stackedTimelineBars`, `stackedHorizontalBars` `(0.40, 0.06)`: Baseline scale + late-faded labels (stacked totals wait for final series).
     - `varianceBridge` `(0.45, 0.08)`: Connector stroke reveal, then baseline bar growth + late-faded labels.
     - `multiScenarioLines`, `xyLines` `(0.55, 0.10)`: Arc-length stroke reveal with markers along stroke + late-faded labels.
     - `stackedArea` `(0.60, 0.00)`: Synchronized left-to-right plot-box wipe across all series + end labels.

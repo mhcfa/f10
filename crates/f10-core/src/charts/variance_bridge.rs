@@ -402,6 +402,7 @@ pub fn render_variance_bridge(
                     auto_domain_values: &frame_spec.domain_values,
                     mark_domain_values: &mark_domain_values,
                     bottom_tick_mark_len,
+                    anchor_pad_pt: 0.0,
                     has_multiline_overrides,
                     capacity: accumulated.steps.len(),
                     resolved_vp,
@@ -799,6 +800,7 @@ pub fn render_variance_bridge(
                             anchor_val,
                             placement,
                             measured.block,
+                            0.0,
                             "value_label.y",
                         )?;
                         let label_color = match step.kind {
@@ -887,6 +889,7 @@ pub fn render_variance_bridge(
                             step.start,
                             flipped,
                             entry.measured.block,
+                            0.0,
                             "value_label.y",
                         )?;
                         let cand = Aabb::from_rect(cand_rect);
@@ -991,6 +994,7 @@ pub fn render_variance_bridge(
                                     placement,
                                     weight: entry.weight,
                                     color,
+                                    extra_offset_pt: 0.0,
                                     y_field: "value_label.y",
                                     measured: entry.measured,
                                     target,

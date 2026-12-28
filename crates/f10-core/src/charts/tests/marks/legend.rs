@@ -171,6 +171,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
     // 1. ShowWhenNonEmpty: timelineBars with omitted legendLoc -> renders Top legend with clipped marks
     //    and reserves top margin vs no-legend chart; no inline label emitted.
     let tb_base = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         values: vec![40.0, 60.0],
         forecast_start: Some(1),
@@ -464,6 +465,7 @@ fn c05_scenario_7_mark_legend_placement_swatches_and_all_eight_preset_defaults()
 
     let hb_out = render_horizontal_bars(
         &HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![20.0, 40.0],
             color_mode: crate::charts::BarColorMode::Uniform,

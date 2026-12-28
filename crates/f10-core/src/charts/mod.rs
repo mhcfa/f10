@@ -33,12 +33,13 @@ use crate::text::FontMeasurer;
 
 #[cfg(test)]
 pub(crate) use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle, CategoryLinePosition,
-    ChartVisibility, EndLabelMode, FootballFieldStyle, LineGapMode, LineInterpolation,
-    MarkLabelPlacement, MarkerPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode,
-    SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
-    TickUnitMode, TreemapLabelMode, TreemapLegendLoc, TreemapPercentBase, TreemapSort,
-    TreemapTiling, XAxisPosition, XyAxis, XyGridlinesMode, XyTickMarksMode, XyZeroBaselineMode,
+    BarColorMode, BarStyle, BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle,
+    CategoryLinePosition, ChartVisibility, EndLabelMode, FootballFieldStyle, LineGapMode,
+    LineInterpolation, MarkLabelPlacement, MarkerPlacement, PieLegendLoc, SankeyLinkColorMode,
+    SankeyNodeLabelMode, SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode,
+    SliceLabelPlacement, StackMode, TickUnitMode, TreemapLabelMode, TreemapLegendLoc,
+    TreemapPercentBase, TreemapSort, TreemapTiling, XAxisPosition, XyAxis, XyGridlinesMode,
+    XyTickMarksMode, XyZeroBaselineMode,
 };
 pub(crate) use bars::{BarSeriesInput, ValueLabelMode};
 #[cfg(test)]

@@ -15,6 +15,7 @@ import type {
   BarColorMode,
   BarHighlightSpec,
   BarSeriesSpec,
+  BarStyle,
   BoxSpec,
   BubblePointSpec,
   BubbleSeriesSpec,
@@ -294,6 +295,7 @@ export interface LineSeriesOptions {
 export interface TimelineBarsOptions extends CartesianChromeOptions {
   readonly categories: readonly string[];
   readonly values: readonly number[];
+  readonly style?: BarStyle;
   readonly forecastStart?: number;
   readonly actualColor?: string;
   readonly forecastColor?: string;
@@ -398,6 +400,7 @@ export interface VarianceBridgeOptions extends CartesianChromeOptions {
 export interface HorizontalBarsOptions extends HorizontalCartesianChromeOptions {
   readonly categories: readonly string[];
   readonly values: readonly number[];
+  readonly style?: BarStyle;
   readonly colorMode?: BarColorMode;
   readonly highlightIndex?: number;
   readonly barColor?: string;

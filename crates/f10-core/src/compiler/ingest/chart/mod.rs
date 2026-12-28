@@ -33,13 +33,14 @@ use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle, CalloutLeaderStyle,
-    CalloutPointer, CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartMarkerShape,
-    ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId, FootballFieldStyle,
-    GrowthArrowStyle, LineGapMode, LineInterpolation, MarkLabelPlacement, MarkerPlacement,
-    NumericScaleKind, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StrokeStyle,
-    TreemapLabelMode, TreemapLegendLoc, TreemapPercentBase, TreemapSort, TreemapTiling, XyAxis,
+    BarColorMode, BarStyle, BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle,
+    CalloutLeaderStyle, CalloutPointer, CalloutStyle, CategoryLinePosition, ChartLegendLoc,
+    ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId,
+    FootballFieldStyle, GrowthArrowStyle, LineGapMode, LineInterpolation, MarkLabelPlacement,
+    MarkerPlacement, NumericScaleKind, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode,
+    SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
+    StrokeStyle, TreemapLabelMode, TreemapLegendLoc, TreemapPercentBase, TreemapSort,
+    TreemapTiling, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -234,6 +235,7 @@ pub(crate) struct ValidatedBarHighlight {
 pub(crate) struct ValidatedTimelineBars {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    pub style: BarStyle,
     pub forecast_start: Option<usize>,
     pub actual_color: Option<ColorSpec>,
     pub forecast_color: Option<ColorSpec>,
@@ -363,6 +365,7 @@ pub(crate) struct ValidatedVarianceBridge {
 pub(crate) struct ValidatedHorizontalBars {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    pub style: BarStyle,
     pub color_mode: BarColorMode,
     pub highlight_index: Option<usize>,
     pub bar_color: Option<ColorSpec>,

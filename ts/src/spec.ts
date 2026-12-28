@@ -49,6 +49,8 @@ export type LineInterpolation = "linear" | "smooth";
 
 export type BarColorMode = "uniform" | "bySign";
 
+export type BarStyle = "bar" | "lollipop";
+
 export type FootballFieldColorMode = "uniform" | "diverging";
 
 export type FootballFieldStyle = "bar" | "dumbbell";
@@ -541,6 +543,7 @@ export interface TimelineBarsSpec extends CartesianChromeOptions {
   readonly type: "timelineBars";
   readonly categories: readonly string[];
   readonly values: readonly number[];
+  readonly style?: BarStyle;
   readonly forecastStart?: number;
   readonly actualColor?: string;
   readonly forecastColor?: string;
@@ -651,6 +654,7 @@ export interface HorizontalBarsSpec extends HorizontalCartesianChromeOptions {
   readonly type: "horizontalBars";
   readonly categories: readonly string[];
   readonly values: readonly number[];
+  readonly style?: BarStyle;
   readonly colorMode?: BarColorMode;
   readonly highlightIndex?: number;
   readonly barColor?: string;

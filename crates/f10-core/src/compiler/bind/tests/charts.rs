@@ -3266,3 +3266,125 @@ fn editorial_2b_pass2_binds_log10_xy_scales() {
     assert_eq!(xl_log.x_scale, NumericScaleKind::Log10);
     assert_eq!(xl_log.y_scale, NumericScaleKind::Log10);
 }
+
+#[test]
+fn lollipop_scenario_1_pass2_binds_bar_style_for_timeline_and_horizontal_bars() {
+    use crate::charts::ChartRenderSpec;
+    use crate::spec::BarStyle;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "lollipop-bind",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2"],
+                                "values": [10.0, 20.0]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "style": "lollipop",
+                                "categories": ["Q1", "Q2"],
+                                "values": [10.0, 20.0]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "horizontalBars",
+                                "categories": ["North", "South"],
+                                "values": [40.0, -10.0]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "horizontalBars",
+                                "style": "lollipop",
+                                "categories": ["North", "South"],
+                                "values": [40.0, -10.0]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let BoundNode::Chart(c1) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected default timelineBars at node 1");
+    };
+    let ChartRenderSpec::TimelineBars(ref tb_bar) = c1.spec else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb_bar.style, BarStyle::Bar);
+
+    let BoundNode::Chart(c2) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected lollipop timelineBars at node 2");
+    };
+    let ChartRenderSpec::TimelineBars(ref tb_lolli) = c2.spec else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb_lolli.style, BarStyle::Lollipop);
+
+    let BoundNode::Chart(c3) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected default horizontalBars at node 3");
+    };
+    let ChartRenderSpec::HorizontalBars(ref hb_bar) = c3.spec else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb_bar.style, BarStyle::Bar);
+
+    let BoundNode::Chart(c4) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected lollipop horizontalBars at node 4");
+    };
+    let ChartRenderSpec::HorizontalBars(ref hb_lolli) = c4.spec else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb_lolli.style, BarStyle::Lollipop);
+}

@@ -8454,4 +8454,258 @@ describe("Configurable Chart Line Widths (WASM E2E parity & Pass 1 validation)",
       );
     }
   });
+
+  it("compiles timelineBars and horizontalBars lollipop charts across light/dark themes, validates invalid combinations, emits deterministic PDF/PPTX/PNG, and reports targets() (Lollipop Scenarios 1 & 5)", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const buildLollipopDoc = () =>
+      document({
+        metadata: { title: "Lollipop Style E2E" },
+        defaultPageSize: pageSize("16:9", "landscape"),
+        themes: { light, dark },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "light-lollipops", fill: "canvas" },
+            box(
+              { padding: 24 },
+              grid({ cols: 2, rows: [{ type: "fr", weight: 1 }], colGap: 18 }, [
+                gridItem(
+                  { col: 0, row: 0 },
+                  chart(
+                    timelineBars({
+                      style: "lollipop",
+                      categories: ["FY22", "FY23", "FY24", "FY25E"],
+                      values: [120, 0, -35, 180],
+                      forecastStart: 3,
+                      axisLabel: "Revenue ($M)",
+                      valueFmt: "${:,.0f}M",
+                      showValues: true,
+                      valueLabelPlacement: "outside",
+                      marks: [
+                        referenceLine(100, { label: "Plan $100M", lineStyle: "dashed" }),
+                        callout({ categoryIndex: 3, value: 180, text: "Peak" }),
+                      ],
+                    }),
+                    { id: "tb-lolli" },
+                  ),
+                ),
+                gridItem(
+                  { col: 1, row: 0 },
+                  chart(
+                    horizontalBars({
+                      style: "lollipop",
+                      colorMode: "bySign",
+                      categories: ["North", "Flat", "South"],
+                      values: [100, 0, -40],
+                      positiveLabel: "Gain",
+                      negativeLabel: "Loss",
+                      axisLabel: "Delta ($M)",
+                      valueFmt: "${:,.0f}M",
+                      showValues: true,
+                      valueLabelPlacement: "outside",
+                    }),
+                    { id: "hb-lolli" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "dark-lollipops", theme: "dark", fill: "canvas" },
+            box(
+              { padding: 24 },
+              grid({ cols: 2, rows: [{ type: "fr", weight: 1 }], colGap: 18 }, [
+                gridItem(
+                  { col: 0, row: 0 },
+                  chart(
+                    timelineBars({
+                      style: "lollipop",
+                      categories: ["Q1", "Q2", "Q3"],
+                      values: [0, 50, 95],
+                      showValues: false,
+                    }),
+                    { id: "tb-dark-lolli" },
+                  ),
+                ),
+                gridItem(
+                  { col: 1, row: 0 },
+                  chart(
+                    horizontalBars({
+                      style: "lollipop",
+                      categories: ["Alpha", "Zero", "Beta"],
+                      values: [80, 0, 40],
+                      xAxisPosition: "top",
+                      showValues: false,
+                    }),
+                    { id: "hb-dark-lolli" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildLollipopDoc());
+    using compiledB = compile(buildLollipopDoc());
+    expect(compiledA.diagnostics()).toEqual([]);
+
+    // Deterministic PDF, debug PDF, PPTX, and PNG outputs.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.compare(Buffer.from(pptxA), Buffer.from(pptxB))).toBe(0);
+    const zipEntries = parseZip(pptxA);
+    const slide2Xml = zipEntries.readText("ppt/slides/slide2.xml");
+    // Slide 2 has 3 vertical dots + 3 horizontal dots (including both val == 0 dots) and no legend = 6 native ellipses.
+    const ellipseMatches = slide2Xml.match(/<a:prstGeom prst="ellipse"/g) ?? [];
+    expect(ellipseMatches.length).toBe(6);
+
+    const png1A = compiledA.emitPng("light-lollipops", { size: { type: "scale", scale: 1 } });
+    const png1B = compiledB.emitPng("light-lollipops", { size: { type: "scale", scale: 1 } });
+    expect(Buffer.compare(Buffer.from(png1A), Buffer.from(png1B))).toBe(0);
+    const png2A = compiledA.emitPng("dark-lollipops", { size: { type: "scale", scale: 1 } });
+    const png2B = compiledB.emitPng("dark-lollipops", { size: { type: "scale", scale: 1 } });
+    expect(Buffer.compare(Buffer.from(png2A), Buffer.from(png2B))).toBe(0);
+
+    // targets() reports hasShape: true and positive dot-matching rect for every in-domain bar including val == 0.
+    const targets = compiledA.targets();
+    for (const [pageIdx, id, zeroIdx] of [
+      [1, "tb-dark-lolli", 0],
+      [1, "hb-dark-lolli", 1],
+    ] as const) {
+      const node = targets.pages[pageIdx]?.nodes.find((n) => n.id === id);
+      expect(node?.detail?.type).toBe("chart");
+      if (node?.detail?.type === "chart") {
+        expect(node.detail.targets).toHaveLength(3);
+        for (const entry of node.detail.targets) {
+          expect(entry.hasShape).toBe(true);
+          expect(entry.rect).toBeDefined();
+          expect(entry.rect?.width ?? 0).toBeGreaterThanOrEqual(8.5);
+          expect(entry.rect?.height ?? 0).toBeGreaterThanOrEqual(8.5);
+        }
+        const zeroEntry = node.detail.targets[zeroIdx];
+        expect(zeroEntry?.hasShape).toBe(true);
+        expect(zeroEntry?.hasLabel).toBe(false);
+        expect(zeroEntry?.rect?.width).toBeCloseTo(8.75, 1);
+        expect(zeroEntry?.rect?.height).toBeCloseTo(8.75, 1);
+      }
+    }
+
+    // Default omitted style vs explicit style: "bar" produce bit-for-bit identical outputs.
+    const barDoc = (explicitBar: boolean) =>
+      document({
+        defaultPageSize: pageSize("16:9", "landscape"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1", fill: "canvas" },
+            box(
+              { padding: 20 },
+              grid({ cols: 2, rows: [{ type: "fr", weight: 1 }], colGap: 16 }, [
+                gridItem(
+                  { col: 0, row: 0 },
+                  chart(
+                    timelineBars({
+                      categories: ["A", "B", "C"],
+                      values: [30, 0, 70],
+                      ...(explicitBar ? { style: "bar" as const } : {}),
+                    }),
+                  ),
+                ),
+                gridItem(
+                  { col: 1, row: 0 },
+                  chart(
+                    horizontalBars({
+                      categories: ["X", "Y", "Z"],
+                      values: [45, 0, 90],
+                      ...(explicitBar ? { style: "bar" as const } : {}),
+                    }),
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+    using barOmitted = compile(barDoc(false));
+    using barExplicit = compile(barDoc(true));
+    expect(
+      Buffer.compare(Buffer.from(barOmitted.emitPdf()), Buffer.from(barExplicit.emitPdf())),
+    ).toBe(0);
+    expect(
+      Buffer.compare(Buffer.from(barOmitted.emitPptx()), Buffer.from(barExplicit.emitPptx())),
+    ).toBe(0);
+
+    // Scenario 1 error checks via WASM Pass 1:
+    // - lollipop + insideCenter / insideEnd -> INVALID_CHART at exact valueLabelPlacement astPath
+    // - showValues: false + valueLabelPlacement: "outside" -> INVALID_CHART at valueLabelPlacement
+    // - invalid runtime `style` string -> INVALID_JSON
+    const wrapSingle = (spec: unknown) => ({
+      defaultPageSize: { width: 480, height: 270 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [{ type: "page", root: { type: "chart", spec } }],
+    });
+
+    for (const preset of ["timelineBars", "horizontalBars"] as const) {
+      for (const badPlacement of ["insideCenter", "insideEnd"] as const) {
+        expectF10Error(
+          () =>
+            Reflect.apply(compile, undefined, [
+              wrapSingle({
+                type: preset,
+                style: "lollipop",
+                categories: ["A", "B"],
+                values: [10, 20],
+                valueLabelPlacement: badPlacement,
+              }),
+            ]),
+          "INVALID_CHART",
+          "pages[0].root.spec.valueLabelPlacement",
+        );
+      }
+
+      expectF10Error(
+        () =>
+          Reflect.apply(compile, undefined, [
+            wrapSingle({
+              type: preset,
+              style: "lollipop",
+              categories: ["A", "B"],
+              values: [10, 20],
+              showValues: false,
+              valueLabelPlacement: "outside",
+            }),
+          ]),
+        "INVALID_CHART",
+        "pages[0].root.spec.valueLabelPlacement",
+      );
+
+      expectF10Error(
+        () =>
+          Reflect.apply(compile, undefined, [
+            wrapSingle({
+              type: preset,
+              style: "dumbbell",
+              categories: ["A", "B"],
+              values: [10, 20],
+            }),
+          ]),
+        "INVALID_JSON",
+      );
+    }
+  });
 });

@@ -301,6 +301,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
 
     for bad_mark in invalid_marks {
         let tb = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,
@@ -514,6 +515,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
 
     for bad in bad_arrows {
         let tb = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,
@@ -637,6 +639,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
     ];
     for bad in invalid_marks {
         let tb = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,

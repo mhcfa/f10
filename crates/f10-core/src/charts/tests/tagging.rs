@@ -176,6 +176,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 1. timelineBars (positive + negative + forecast zone + divider + legend)
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24E", "FY25E"]
             .into_iter()
             .map(str::to_owned)
@@ -221,6 +222,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 2. horizontalBars
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![-15.0, 40.0, 75.0],
         color_mode: BarColorMode::BySign,
@@ -1382,6 +1384,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
     // 6: LineOverlay (primary polyline crossing primary bar label -> deferred PrimaryLabelTable backdrop + relocation)
     // 7: LineOverlay (secondary Y-axis with showValues: true)
     let tb_marks = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -1621,6 +1624,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
 
     // Deferred PrimaryLabelTable backdrop test: polyline crossing bar 1's label tags Bar(1) Backdrop.
     let deferred_tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 50.0, 20.0],
         forecast_start: None,
@@ -2186,6 +2190,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
     // 5. Interleaved marks [band (0), growthArrow (1), referenceLine (2), callout (3)]
     //    preserve original authored mark_index across rendering partition passes.
     let interleaved = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 60.0, 80.0],
         forecast_start: None,
