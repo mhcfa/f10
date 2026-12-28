@@ -81,9 +81,9 @@ Every layout call passes independent horizontal and vertical bounds: `Tight(pt)`
 - **Main-axis sizing & `justify`:** `auto` children measure unbounded on the main axis (emitting horizontal `OVERFLOW` in `row` if too wide). Under `Loose` main-axis bounds, `stack`/`row` expand to fill the bound when any `flex` child or non-`"start"` `justify` exists; `space-between` adds space on top of `gap` for `>= 2` children.
 - **Vertical text alignment in `row`:** `row` aligns children by line-box bounding boxes rather than typographic baselines, so `valign: "end"` drops smaller text below a larger sibling's baseline.
 - **Single-pass cross-axis stretch:**
-  - Under `Loose` or `Unbounded` cross bounds, `row({ valign: "stretch" })`, `stack({ align: "stretch" })`, and `grid` `auto` rows (`valign: "stretch"`) stretch unsized direct child `box`es (honoring `maxWidth`, excluding `box({ aspect })`) and cross-axis `rule`s to the largest sibling extent without re-layout.
+  - Under `Loose` or `Unbounded` cross bounds, `row({ valign: "stretch" })`, `stack({ align: "stretch" })`, and `grid` `auto` rows (`valign: "stretch"`) stretch direct unsized child `box`es (honoring `maxWidth`, excluding `box({ aspect })`) and direct cross-axis `rule`s to the largest sibling extent without re-layout.
   - `row`/`stack` clamp that extent under `Loose`, whereas `grid` `auto` rows measure `Unbounded` vertically and stretch unclamped (emitting `OVERFLOW` if total height exceeds `Loose`).
-  - When the cross axis is `Unbounded` (e.g., an `auto`-height `row` inside `stack`, or a `grid` `auto` row), vertical `flex` or `chart` inside a stretched child still emits `UNBOUNDED_SIZE`.
+  - When the cross axis is `Unbounded` (e.g., an `auto`-height `row` inside `stack`, or a `grid` `auto` row), placing vertical `flex`, `chart`, or a `vRule` inside a wrapper `box` still emits `UNBOUNDED_SIZE`, because `stretch` resizes the outer `box` without re-measuring its child.
 
 ### `grid(options, children?)`
 
@@ -174,7 +174,8 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 
 ### `list(options, items?)`
 
-- Setting `items !== undefined` in both `options` and arg 2 throws `INVALID_VALUE`.
+- **Required options:** `list({ textStyle, marker, indent, subIndent, color?, markerColor?, markerTextStyle?, itemGap?, id?, label?, items? }, items?)`. Setting `items !== undefined` in both `options` and arg 2 throws `INVALID_VALUE`.
+- **`subIndent` on flat lists:** `subIndent` (`>= 0`) is required in both TS `ListOptions` and canonical JSON even when `items` has no nested `children` (pass `subIndent: 0` or a nesting step).
 - **Markers:** `discMarker(size > 0)`, `squareMarker(size > 0)`, `dashMarker(w > 0, t > 0)`, and `numberMarker({ start?, suffix? }?)` (defaults `start: 1`, `suffix: "."`; `start >= 1`, `suffix` may be `""`, restarts per sibling group).
 - **Marker color & validation:** Precedence is `markerColor > markerTextStyle.color > color > textStyle.color`. Pass 1 validates `markerTextStyle` eagerly even for vector markers.
 - **Geometry & overflow:** Markers sit at `depth * subIndent`, body wraps at `depth * subIndent + indent`, and `itemGap` inserts between every consecutive DFS item.
@@ -193,7 +194,8 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 
 - `rule(direction, options)`, `hRule(options)`, `vRule(options)` require `weight > 0`, optional `style` (`"solid"` default), and optional `startArrow`/`endArrow` (`"none"` default | `"triangle"`). `horizontal` runs left -> right; `vertical` runs top -> bottom.
 - Active `"triangle"` caps scale from `base = max(weight, 2.0)` (`length = 3.0 * base`, `width = 2.8 * base`, i.e., `6.0 x 5.6pt` for `weight <= 2.0pt`).
-- Fills its bounded main axis (`UNBOUNDED_SIZE` if unbounded, except under cross-axis stretch) and takes `max(weight, arrowWidth)` on the cross axis (emitting cross-axis `OVERFLOW` if exceeding bounds). Wrap in `box({ width })` or `box({ height })` for fixed-length rules.
+- Fills its bounded main axis (`UNBOUNDED_SIZE` if unbounded, except when placed as a direct cross-axis child under single-pass cross-axis stretch) and takes `max(weight, arrowWidth)` on the cross axis (emitting cross-axis `OVERFLOW` if exceeding bounds).
+- Wrap in `box({ width })` or `box({ height })` for fixed-length rules. Never wrap a stretching `vRule` or `hRule` in an unsized `box` inside an `Unbounded` cross-axis container (`row({ valign: "stretch" })` inside `stack`, or a `grid` `auto` row), because that emits `UNBOUNDED_SIZE`; keep the `rule` as a direct child spaced with `gap`/`hSpacer()`/`vSpacer()`, or use a direct child `box` with `fill` or a side `stroke` when padding is needed.
 
 ## 6. Pass 1 Numeric & Hygiene Rules
 
@@ -219,7 +221,7 @@ All numbers must be finite (`-0` normalizes to `+0`):
 
 ### Control Characters & Blank Strings
 
-- **Control characters (`U+0000..=U+001F`, `U+007F..=U+009F`):** Checked before format rules everywhere (`CONTROL_CHARACTER`). `\n` is allowed only inside inline `{ type: "text", text }` runs.
+- **Control characters (`U+0000..=U+001F`, `U+007F..=U+009F`):** Checked before format rules everywhere (`CONTROL_CHARACTER`). `\n` is allowed inside inline `{ type: "text", text }` runs and multi-line chart-internal display text fields (`references/tables-and-charts.md` Section 2).
 - **Blank-string error codes:**
   - `INVALID_VALUE`: `bookmark`, all chart text strings, and `sankey` node `id` / link `source`/`target`.
   - `INVALID_CHART`: Chart format strings (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`).

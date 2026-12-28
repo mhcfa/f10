@@ -54,7 +54,7 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 - **Treat `box.clip` as paint-time masking only:** `clip: true` masks rendering and PDF link rects without suppressing `OVERFLOW`. Only `image` `fit: "cover"` and explicit chart `yLim`/`xLim` clip without `OVERFLOW`.
 - **Put `diagram` corridor gutters inside `diagram.child`:** `diagram` reserves no extra space and checks connector/label `OVERFLOW` against `child` bounds. Put corridor `padding`, `gap`, `colGap`, or `vSpacer` inside `diagram.child`, not on an outer wrapper `box`.
 - **Know `diagram` vs SVG PPTX behavior:** `diagram` shapes text natively and exports editable PPTX vectors/text, whereas SVGs containing `<text>` rasterize to PNG in PPTX (`references/diagnostics-and-cli.md`).
-- **Rely on WYSIWYG text and strict JSON:** Core preserves casing and non-breaking spaces verbatim, rejects unknown JSON fields (`INVALID_JSON`), and rejects control characters everywhere except `\n` in inline text runs.
+- **Rely on WYSIWYG text and strict JSON:** Core preserves casing and non-breaking spaces verbatim, rejects unknown JSON fields (`INVALID_JSON`), and rejects control characters everywhere except `\n` in inline text runs and multi-line chart display text (`references/tables-and-charts.md`).
 - **Track 1-based vs 0-based indices:** Page APIs (`Diagnostic.page`, `PageSummary.page`, `PageTargets.page`, `PageSelector`, `--page`) are 1-based. `astPath`, `nodeId`, `grid` `col`/`row`, `connectorLabel.segment`, `TABLE_FILL_CONFLICT`, and all chart/mark indices are 0-based.
 
 ## Reference Index
