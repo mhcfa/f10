@@ -4008,3 +4008,139 @@ fn scenarios_1_2_4_5_stacked_area_percent_float_roundtrip_tick_collision_and_xti
         "UNBOUNDED_SIZE must omit | xTicks:: {unbounded_line}"
     );
 }
+
+#[test]
+fn editorial_2b_scenario_5_log10_xy_markdown_telemetry_and_linear_compat() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#10b981", "#f59e0b"],
+        "actualColor": "#1e3a8a",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "#64748b",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#0f172a",
+        "mutedLabelColor": "#475569",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#475569",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let page_for = |id: &str, label: &str, spec: Value| -> Value {
+        json!({
+            "type": "page",
+            "id": id,
+            "root": {
+                "type": "chart",
+                "label": label,
+                "spec": spec
+            }
+        })
+    };
+
+    let doc = json!({
+        "metadata": { "title": "Log10 XY Telemetry" },
+        "defaultPageSize": { "width": 440.0, "height": 260.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            page_for("p-lin-omit", "xy-lin-omit", json!({
+                "type": "scatter",
+                "xLim": { "min": 1.0, "max": 100.0 },
+                "yLim": { "min": 1.0, "max": 100.0 },
+                "series": [{ "name": "S", "points": [{ "x": 10.0, "y": 20.0 }] }]
+            })),
+            page_for("p-lin-exp", "xy-lin-exp", json!({
+                "type": "scatter",
+                "xScale": "linear",
+                "yScale": "linear",
+                "xLim": { "min": 1.0, "max": 100.0 },
+                "yLim": { "min": 1.0, "max": 100.0 },
+                "series": [{ "name": "S", "points": [{ "x": 10.0, "y": 20.0 }] }]
+            })),
+            page_for("p-semi-x", "xy-semi-x", json!({
+                "type": "scatter",
+                "xScale": "log10",
+                "xLim": { "min": 1.0, "max": 1000.0 },
+                "yLim": { "min": -20.0, "max": 80.0 },
+                "series": [{ "name": "S", "points": [{ "x": 10.0, "y": 20.0 }] }]
+            })),
+            page_for("p-semi-y", "xy-semi-y", json!({
+                "type": "bubble",
+                "yScale": "log10",
+                "xLim": { "min": -10.0, "max": 50.0 },
+                "yLim": { "min": 1.0, "max": 1000.0 },
+                "series": [{ "name": "B", "points": [{ "x": 10.0, "y": 20.0, "size": 25.0 }] }]
+            })),
+            page_for("p-log-log", "xy-log-log", json!({
+                "type": "xyLines",
+                "xScale": "log10",
+                "yScale": "log10",
+                "xLim": { "min": 1.0, "max": 1000.0 },
+                "yLim": { "min": 10.0, "max": 10000.0 },
+                "series": [{ "name": "L", "points": [{ "x": 1.0, "y": 10.0 }, { "x": 100.0, "y": 1000.0 }] }]
+            }))
+        ]
+    });
+
+    let compiled = compile_value(&doc, &fonts, &images);
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "{:?}",
+        compiled.diagnostics()
+    );
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+
+    let line_for = |label: &str| -> &str {
+        let needle = format!("(`{label}`)");
+        md.lines()
+            .find(|l| l.contains(&needle))
+            .unwrap_or_else(|| panic!("missing line for {label} in:\n{md}"))
+    };
+
+    let lin_omit = line_for("xy-lin-omit");
+    let lin_exp = line_for("xy-lin-exp");
+    assert!(
+        lin_omit.contains("| x: [1, 100] | y: [1, 100]") && !lin_omit.contains("log10"),
+        "default linear chart must emit plain `| x: [...] | y: [...]`, got: {lin_omit}"
+    );
+    assert_eq!(
+        lin_omit.replace("xy-lin-omit", "LABEL"),
+        lin_exp.replace("xy-lin-exp", "LABEL"),
+        "explicit linear must produce byte-identical layout markdown to omitted scale"
+    );
+
+    let semi_x = line_for("xy-semi-x");
+    assert!(
+        semi_x.contains("| x(log10): [1, 1000] | y: [-20, 80]"),
+        "semi-log X mismatch: {semi_x}"
+    );
+
+    let semi_y = line_for("xy-semi-y");
+    assert!(
+        semi_y.contains("| x: [-10, 50] | y(log10): [1, 1000]"),
+        "semi-log Y mismatch: {semi_y}"
+    );
+
+    let log_log = line_for("xy-log-log");
+    assert!(
+        log_log.contains("| x(log10): [1, 1000] | y(log10): [10, 10000]"),
+        "log-log mismatch: {log_log}"
+    );
+}

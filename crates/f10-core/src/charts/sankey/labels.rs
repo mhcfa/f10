@@ -6,8 +6,10 @@ use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, sol
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartDiagnostic, ChartError, ChartPrimitive, ChartSankeyDisplacedStats, ChartStroke, ChartText,
-    ChartTextAnchor, ChartTextBaseline, ChartViewport, CollisionDetailList, TextBoxMetrics,
-    chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
+    ChartTextAnchor, ChartTextBaseline, ChartTextRenderStyle, ChartViewport, CollisionDetailList,
+    MeasuredMultilineText, TextBlockMetrics, TextBoxMetrics, chart_text_aabb,
+    layout_multiline_text, measure_multiline_text, point_from_f64, pt_from_f64,
+    pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ChartTypographyScale, ResolvedChartViewport};
@@ -28,11 +30,10 @@ const CONNECTOR_STROKE_WIDTH_PT: f64 = 0.6;
 const BACKDROP_ALPHA_SCALE: f32 = 0.85;
 const PAV_QUANT_MARGIN_PT: f64 = 0.01;
 
-/// Pre-measured optional stage header string and exact `CapCenter` extents.
+/// Pre-measured optional single- or multi-line stage header and exact `CapCenter` extents.
 #[derive(Debug, Clone)]
 pub(super) struct PreparedStageHeader {
-    pub(super) text: String,
-    pub(super) metrics: TextBoxMetrics,
+    pub(super) measured: MeasuredMultilineText,
 }
 
 /// Aggregated stage header measurements across all columns.
@@ -49,23 +50,34 @@ impl PreparedStageHeaders {
         self.headers
             .get(stage_idx)
             .and_then(|opt| opt.as_ref())
-            .map_or(0.0, |h| f64::from(h.metrics.width.get()))
+            .map_or(0.0, |h| f64::from(h.measured.block.width.get()))
     }
 }
 
-/// Single measured line inside a Sankey node label.
+fn block_cap_center_offsets(block: TextBlockMetrics) -> (f64, f64) {
+    if block.line_count >= 2 {
+        let half = 0.5 * f64::from(block.height.get());
+        (half, half)
+    } else {
+        cap_center_offsets(block.single_line_box())
+    }
+}
+
+/// Single measured metric line inside a Sankey node label.
 #[derive(Debug, Clone)]
 pub(super) struct PreparedLabelLine {
     pub(super) text: String,
     pub(super) metrics: TextBoxMetrics,
     pub(super) top_offset: f64,
-    pub(super) bottom_offset: f64,
 }
 
-/// Pre-measured single-line or stacked two-line node label with exact union vertical extents.
+/// Pre-measured single- or multi-line node name paired with optional metric line and exact union
+/// vertical extents.
 #[derive(Debug, Clone)]
 pub(super) struct PreparedNodeLabel {
-    pub(super) line1: PreparedLabelLine,
+    pub(super) name: MeasuredMultilineText,
+    pub(super) name_top_offset: f64,
+    pub(super) name_bottom_offset: f64,
     pub(super) line2: Option<PreparedLabelLine>,
     pub(super) width: f64,
     pub(super) top_offset: f64,
@@ -79,7 +91,7 @@ pub(super) fn measure_stage_headers(
     typo: ChartTypographyScale,
     fonts: &dyn FontMeasurer,
     missing_glyphs: &mut Vec<MissingGlyph>,
-) -> PreparedStageHeaders {
+) -> Result<PreparedStageHeaders, ChartError> {
     let header_style = TextMeasureStyle {
         families: family_refs,
         size: typo.axis_label_size,
@@ -98,22 +110,17 @@ pub(super) fn measure_stage_headers(
         match stage.label.as_deref() {
             Some(text) => {
                 has_any = true;
-                let measured = fonts.measure_text(text, &header_style);
-                let metrics = TextBoxMetrics::from_measured(&measured);
-                let (top_off, bot_off) = cap_center_offsets(metrics);
+                let measured = measure_multiline_text(text, &header_style, fonts, missing_glyphs)?;
+                let (top_off, bot_off) = block_cap_center_offsets(measured.block);
                 max_top_offset = max_top_offset.max(top_off);
                 max_bot_offset = max_bot_offset.max(bot_off);
-                missing_glyphs.extend(measured.missing_glyphs);
-                headers.push(Some(PreparedStageHeader {
-                    text: text.to_owned(),
-                    metrics,
-                }));
+                headers.push(Some(PreparedStageHeader { measured }));
             }
             None => headers.push(None),
         }
     }
 
-    PreparedStageHeaders {
+    Ok(PreparedStageHeaders {
         headers,
         has_any,
         max_top_offset,
@@ -122,7 +129,7 @@ pub(super) fn measure_stage_headers(
         } else {
             0.0
         },
-    }
+    })
 }
 
 /// Formats and pre-measures all enabled node labels before any `CHART_TOO_SMALL` exit for
@@ -184,16 +191,9 @@ pub(super) fn format_and_measure_node_labels(
             };
             global_idx += 1;
 
-            let m1_raw = fonts.measure_text(&node_in.label, &name_style);
-            let m1 = TextBoxMetrics::from_measured(&m1_raw);
-            let (t1, b1) = cap_center_offsets(m1);
-            missing_glyphs.extend(m1_raw.missing_glyphs);
-            let line1 = PreparedLabelLine {
-                text: node_in.label.clone(),
-                metrics: m1,
-                top_offset: t1,
-                bottom_offset: b1,
-            };
+            let name = measure_multiline_text(&node_in.label, &name_style, fonts, missing_glyphs)?;
+            let (t1, b1) = block_cap_center_offsets(name.block);
+            let name_w = f64::from(name.block.width.get());
 
             let metric_text = match mode {
                 SankeyNodeLabelMode::Name => None,
@@ -224,16 +224,17 @@ pub(super) fn format_and_measure_node_labels(
                     let m2 = TextBoxMetrics::from_measured(&m2_raw);
                     let (t2, b2) = cap_center_offsets(m2);
                     missing_glyphs.extend(m2_raw.missing_glyphs);
-                    let width = f64::from(m1.width.get()).max(f64::from(m2.width.get()));
+                    let width = name_w.max(f64::from(m2.width.get()));
                     let total_h = (t1 + b1) + density.label_line_gap + (t2 + b2);
                     let half_h = 0.5 * total_h;
                     PreparedNodeLabel {
-                        line1,
+                        name,
+                        name_top_offset: t1,
+                        name_bottom_offset: b1,
                         line2: Some(PreparedLabelLine {
                             text: m_text,
                             metrics: m2,
                             top_offset: t2,
-                            bottom_offset: b2,
                         }),
                         width,
                         top_offset: half_h,
@@ -241,9 +242,11 @@ pub(super) fn format_and_measure_node_labels(
                     }
                 }
                 None => PreparedNodeLabel {
-                    line1,
+                    name,
+                    name_top_offset: t1,
+                    name_bottom_offset: b1,
                     line2: None,
-                    width: f64::from(m1.width.get()),
+                    width: name_w,
                     top_offset: t1,
                     bottom_offset: b1,
                 },
@@ -334,23 +337,25 @@ pub(super) fn emit_sankey_headers_and_labels(
             };
 
             let pos = point_from_f64("sankey.stage_header", hx, header_y)?;
-            let rect = chart_text_aabb(pos, anchor, ChartTextBaseline::CapCenter, hdr.metrics)?;
+            let (leaves, rect) = layout_multiline_text(
+                &hdr.measured,
+                pos,
+                anchor,
+                ChartTextBaseline::CapCenter,
+                ChartTextRenderStyle {
+                    size: typo.axis_label_size,
+                    weight: STAGE_HEADER_WEIGHT,
+                    italic: false,
+                    tnum: false,
+                    color: env.theme.muted_label_color,
+                },
+            )?;
             header_boxes.push(SankeyLabeledBox {
-                text: hdr.text.clone(),
+                text: hdr.measured.text.clone(),
                 stage_idx: c,
                 aabb: Aabb::from_rect(rect),
             });
-            header_primitives.push(ChartPrimitive::Text(ChartText {
-                content: hdr.text.clone(),
-                position: pos,
-                anchor,
-                baseline: ChartTextBaseline::CapCenter,
-                size: typo.axis_label_size,
-                weight: STAGE_HEADER_WEIGHT,
-                italic: false,
-                tnum: false,
-                color: env.theme.muted_label_color,
-            }));
+            header_primitives.extend(leaves);
         }
     }
 
@@ -493,7 +498,7 @@ pub(super) fn emit_sankey_headers_and_labels(
             }
 
             node_label_boxes.push(SankeyLabeledBox {
-                text: lbl.line1.text.clone(),
+                text: lbl.name.text.clone(),
                 stage_idx: c,
                 aabb: effective_aabb,
             });
@@ -546,54 +551,45 @@ fn emit_node_label_lines(
 ) -> Result<Aabb, ChartError> {
     let typo = env.resolved.typography;
     let label_tag = ChartTag::target(target, ChartPart::Label, None);
+    let name_render_style = ChartTextRenderStyle {
+        size: typo.tick_size,
+        weight: NODE_NAME_WEIGHT,
+        italic: false,
+        tnum: false,
+        color: env.theme.label_color,
+    };
     match lbl.line2.as_ref() {
         Some(line2) => {
             let union_top = label_cy - lbl.top_offset;
-            let y1 = normalize_f64_zero(union_top + lbl.line1.top_offset);
+            let y1 = normalize_f64_zero(union_top + lbl.name_top_offset);
             let y2 = normalize_f64_zero(
                 union_top
-                    + (lbl.line1.top_offset + lbl.line1.bottom_offset)
+                    + (lbl.name_top_offset + lbl.name_bottom_offset)
                     + env.density.label_line_gap
                     + line2.top_offset,
             );
             let pos1 = point_from_f64("sankey.label.line1", label_x, y1)?;
             let pos2 = point_from_f64("sankey.label.line2", label_x, y2)?;
-            let rect1 = chart_text_aabb(
+            let (mut leaves, rect1) = layout_multiline_text(
+                &lbl.name,
                 pos1,
                 anchor,
                 ChartTextBaseline::CapCenter,
-                lbl.line1.metrics,
+                name_render_style,
             )?;
             let rect2 = chart_text_aabb(pos2, anchor, ChartTextBaseline::CapCenter, line2.metrics)?;
-
-            ChartPrimitive::push_tagged(
-                text_primitives,
-                label_tag,
-                vec![
-                    ChartPrimitive::Text(ChartText {
-                        content: lbl.line1.text.clone(),
-                        position: pos1,
-                        anchor,
-                        baseline: ChartTextBaseline::CapCenter,
-                        size: typo.tick_size,
-                        weight: NODE_NAME_WEIGHT,
-                        italic: false,
-                        tnum: false,
-                        color: env.theme.label_color,
-                    }),
-                    ChartPrimitive::Text(ChartText {
-                        content: line2.text.clone(),
-                        position: pos2,
-                        anchor,
-                        baseline: ChartTextBaseline::CapCenter,
-                        size: typo.value_size,
-                        weight: NODE_METRIC_WEIGHT,
-                        italic: false,
-                        tnum: true,
-                        color: env.theme.muted_label_color,
-                    }),
-                ],
-            );
+            leaves.push(ChartPrimitive::Text(ChartText {
+                content: line2.text.clone(),
+                position: pos2,
+                anchor,
+                baseline: ChartTextBaseline::CapCenter,
+                size: typo.value_size,
+                weight: NODE_METRIC_WEIGHT,
+                italic: false,
+                tnum: true,
+                color: env.theme.muted_label_color,
+            }));
+            ChartPrimitive::push_tagged(text_primitives, label_tag, leaves);
 
             let a1 = Aabb::from_rect(rect1);
             let a2 = Aabb::from_rect(rect2);
@@ -606,26 +602,14 @@ fn emit_node_label_lines(
         }
         None => {
             let pos1 = point_from_f64("sankey.label.line1", label_x, label_cy)?;
-            let rect1 = chart_text_aabb(
+            let (leaves, rect1) = layout_multiline_text(
+                &lbl.name,
                 pos1,
                 anchor,
                 ChartTextBaseline::CapCenter,
-                lbl.line1.metrics,
+                name_render_style,
             )?;
-            text_primitives.push(ChartPrimitive::tagged_one(
-                label_tag,
-                ChartPrimitive::Text(ChartText {
-                    content: lbl.line1.text.clone(),
-                    position: pos1,
-                    anchor,
-                    baseline: ChartTextBaseline::CapCenter,
-                    size: typo.tick_size,
-                    weight: NODE_NAME_WEIGHT,
-                    italic: false,
-                    tnum: false,
-                    color: env.theme.label_color,
-                }),
-            ));
+            ChartPrimitive::push_tagged(text_primitives, label_tag, leaves);
             Ok(Aabb::from_rect(rect1))
         }
     }

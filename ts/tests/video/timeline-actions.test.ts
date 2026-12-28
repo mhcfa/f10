@@ -213,6 +213,26 @@ describe("scene-entry visibility, 6-action FrameState emission, unified draw & r
             type: "chart",
             id: "vbars",
             target: { kind: "mark", markIndex: 1 },
+            part: "backdrop",
+          }),
+        )?.opacity,
+      ).toBe(0);
+      expect(
+        map5.get(
+          frameTargetKey({
+            type: "chart",
+            id: "vbars",
+            target: { kind: "mark", markIndex: 1 },
+            part: "arrowhead",
+          }),
+        )?.opacity,
+      ).toBe(0);
+      expect(
+        map5.get(
+          frameTargetKey({
+            type: "chart",
+            id: "vbars",
+            target: { kind: "mark", markIndex: 1 },
             part: "label",
           }),
         )?.opacity,
@@ -264,6 +284,26 @@ describe("scene-entry visibility, 6-action FrameState emission, unified draw & r
       );
       expect(calloutLabel?.opacity).toBeGreaterThan(0);
       expect(calloutLabel?.opacity).toBeLessThan(1);
+      expect(
+        map9.get(
+          frameTargetKey({
+            type: "chart",
+            id: "vbars",
+            target: { kind: "mark", markIndex: 1 },
+            part: "backdrop",
+          }),
+        )?.opacity,
+      ).toBeCloseTo(calloutLabel?.opacity ?? -1, 10);
+      expect(
+        map9.get(
+          frameTargetKey({
+            type: "chart",
+            id: "vbars",
+            target: { kind: "mark", markIndex: 1 },
+            part: "arrowhead",
+          }),
+        )?.opacity,
+      ).toBeCloseTo(calloutLabel?.opacity ?? -1, 10);
 
       const edgeLbl = map9.get(frameTargetKey({ type: "node", id: "lbl-edge" }));
       expect(edgeLbl?.opacity).toBeGreaterThan(0);

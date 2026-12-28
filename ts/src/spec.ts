@@ -39,11 +39,70 @@ export type SeriesMarker = "auto" | "none" | ChartMarkerShape;
 
 export type ValueDomainMode = "zeroAnchored" | "autoFit";
 
+export type NumericScaleKind = "linear" | "log10";
+
 export type EndLabelMode = "nameAndValue" | "name" | "none";
+
+export type LineGapMode = "break" | "connect";
+
+export type LineInterpolation = "linear" | "smooth";
 
 export type BarColorMode = "uniform" | "bySign";
 
+export type BarStyle = "bar" | "lollipop";
+
+export type FootballFieldColorMode = "uniform" | "diverging";
+
+export type FootballFieldStyle = "bar" | "dumbbell";
+
 export type SegmentLabelMode = "none" | "fit";
+
+export type ChartVisibility = "visible" | "hidden";
+
+export type XyGridlinesMode = "both" | "horizontal" | "vertical" | "none";
+
+export type XyZeroBaselineMode = "both" | "horizontal" | "vertical" | "none";
+
+export type XyTickMarksMode = "both" | "x" | "y" | "none";
+
+export type XAxisPosition = "bottom" | "top";
+
+export type TickUnitMode = "all" | "topOnly";
+
+export type SeriesEmphasis = "primary" | "secondary" | "muted";
+
+export type MarkerPlacement = "all" | "last" | "endpoints";
+
+export interface BarHighlightSpec {
+  readonly indices: readonly number[];
+  readonly color: string;
+  readonly label?: string;
+}
+
+export interface CartesianChromeOptions {
+  readonly valueAxis?: ChartVisibility;
+  readonly gridlines?: ChartVisibility;
+  readonly axisSpine?: ChartVisibility;
+  readonly zeroBaseline?: ChartVisibility;
+  readonly tickMarks?: ChartVisibility;
+  readonly tickUnits?: TickUnitMode;
+}
+
+export interface HorizontalCartesianChromeOptions extends CartesianChromeOptions {
+  readonly xAxisPosition?: XAxisPosition;
+}
+
+export interface XyChromeOptions {
+  readonly xAxis?: ChartVisibility;
+  readonly yAxis?: ChartVisibility;
+  readonly gridlines?: XyGridlinesMode;
+  readonly xSpine?: ChartVisibility;
+  readonly ySpine?: ChartVisibility;
+  readonly zeroBaseline?: XyZeroBaselineMode;
+  readonly tickMarks?: XyTickMarksMode;
+  readonly xAxisPosition?: XAxisPosition;
+  readonly tickUnits?: TickUnitMode;
+}
 
 export interface GradientPointSpec {
   readonly x: number;
@@ -374,12 +433,25 @@ export interface PointMarkerMarkSpec {
   readonly color?: string;
 }
 
+export type ValueLabelPlacement = "outside" | "insideCenter" | "insideEnd";
+
+export type CalloutStyle = "card" | "plain";
+
+export type CalloutLeaderStyle = "straight" | "curved";
+
+export type CalloutPointer = "none" | "anchor" | "label";
+
+export type GrowthArrowStyle = "pill" | "plain";
+
 export interface CalloutMarkSpec {
   readonly type: "callout";
   readonly categoryIndex: number;
   readonly value: number;
   readonly text: string;
   readonly color?: string;
+  readonly style?: CalloutStyle;
+  readonly leaderStyle?: CalloutLeaderStyle;
+  readonly pointer?: CalloutPointer;
 }
 
 export interface GrowthArrowMarkSpec {
@@ -392,6 +464,7 @@ export interface GrowthArrowMarkSpec {
   readonly endValue: number;
   readonly label: string;
   readonly color?: string;
+  readonly style?: GrowthArrowStyle;
 }
 
 export interface PrimaryLineOverlayAxisSpec {
@@ -415,7 +488,10 @@ export interface LineOverlayMarkSpec {
   readonly label?: string;
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
+  readonly interpolation?: LineInterpolation;
   readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
   readonly showValues?: boolean;
 }
 
@@ -434,15 +510,22 @@ export interface VarianceBridgeStepSpec {
   readonly label: string;
   readonly kind: BridgeStepKind;
   readonly value: number;
+  readonly color?: string;
+  readonly valueLabel?: string;
 }
 
 export interface BarSeriesSpec {
   readonly name: string;
   readonly values: readonly number[];
   readonly color?: string;
+  readonly valueLabels?: readonly (string | null)[];
 }
 
-export type AreaSeriesSpec = BarSeriesSpec;
+export interface AreaSeriesSpec {
+  readonly name: string;
+  readonly values: readonly number[];
+  readonly color?: string;
+}
 
 export type StackMode = "absolute" | "percent";
 
@@ -452,28 +535,34 @@ export interface LineSeriesSpec {
   readonly color?: string;
   readonly lineStyle?: StrokeStyle;
   readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
 }
 
-export interface TimelineBarsSpec {
+export interface TimelineBarsSpec extends CartesianChromeOptions {
   readonly type: "timelineBars";
   readonly categories: readonly string[];
   readonly values: readonly number[];
+  readonly style?: BarStyle;
   readonly forecastStart?: number;
   readonly actualColor?: string;
   readonly forecastColor?: string;
   readonly actualLabel?: string;
   readonly forecastLabel?: string;
+  readonly highlights?: readonly BarHighlightSpec[];
   readonly axisLabel?: string;
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
+  readonly valueLabels?: readonly (string | null)[];
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface StackedTimelineBarsSpec {
+export interface StackedTimelineBarsSpec extends CartesianChromeOptions {
   readonly type: "stackedTimelineBars";
   readonly categories: readonly string[];
   readonly series: readonly BarSeriesSpec[];
@@ -482,14 +571,16 @@ export interface StackedTimelineBarsSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showTotals?: boolean;
+  readonly totalLabels?: readonly (string | null)[];
   readonly segmentLabels?: SegmentLabelMode;
+  readonly endLabels?: EndLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface GroupedBarsSpec {
+export interface GroupedBarsSpec extends CartesianChromeOptions {
   readonly type: "groupedBars";
   readonly categories: readonly string[];
   readonly series: readonly BarSeriesSpec[];
@@ -497,13 +588,14 @@ export interface GroupedBarsSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface MultiScenarioLinesSpec {
+export interface MultiScenarioLinesSpec extends CartesianChromeOptions {
   readonly type: "multiScenarioLines";
   readonly categories: readonly string[];
   readonly series: readonly LineSeriesSpec[];
@@ -512,6 +604,8 @@ export interface MultiScenarioLinesSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly domainMode?: ValueDomainMode;
+  readonly gapMode?: LineGapMode;
+  readonly interpolation?: LineInterpolation;
   readonly endLabels?: EndLabelMode;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
@@ -519,7 +613,7 @@ export interface MultiScenarioLinesSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface StackedAreaSpec {
+export interface StackedAreaSpec extends CartesianChromeOptions {
   readonly type: "stackedArea";
   readonly categories: readonly string[];
   readonly series: readonly AreaSeriesSpec[];
@@ -536,7 +630,7 @@ export interface StackedAreaSpec {
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface VarianceBridgeSpec {
+export interface VarianceBridgeSpec extends CartesianChromeOptions {
   readonly type: "varianceBridge";
   readonly steps: readonly VarianceBridgeStepSpec[];
   readonly totalColor?: string;
@@ -549,16 +643,18 @@ export interface VarianceBridgeSpec {
   readonly valueFmt?: string;
   readonly yLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
   readonly categoryTickStep?: number;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface HorizontalBarsSpec {
+export interface HorizontalBarsSpec extends HorizontalCartesianChromeOptions {
   readonly type: "horizontalBars";
   readonly categories: readonly string[];
   readonly values: readonly number[];
+  readonly style?: BarStyle;
   readonly colorMode?: BarColorMode;
   readonly highlightIndex?: number;
   readonly barColor?: string;
@@ -573,12 +669,14 @@ export interface HorizontalBarsSpec {
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
+  readonly valueLabels?: readonly (string | null)[];
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface GroupedHorizontalBarsSpec {
+export interface GroupedHorizontalBarsSpec extends HorizontalCartesianChromeOptions {
   readonly type: "groupedHorizontalBars";
   readonly categories: readonly string[];
   readonly series: readonly BarSeriesSpec[];
@@ -586,12 +684,13 @@ export interface GroupedHorizontalBarsSpec {
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsSpec;
   readonly showValues?: boolean;
+  readonly valueLabelPlacement?: ValueLabelPlacement;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly ChartMarkSpec[];
 }
 
-export interface StackedHorizontalBarsSpec {
+export interface StackedHorizontalBarsSpec extends HorizontalCartesianChromeOptions {
   readonly type: "stackedHorizontalBars";
   readonly categories: readonly string[];
   readonly series: readonly BarSeriesSpec[];
@@ -599,6 +698,7 @@ export interface StackedHorizontalBarsSpec {
   readonly valueFmt?: string;
   readonly xLim?: AxisLimitsSpec;
   readonly showTotals?: boolean;
+  readonly totalLabels?: readonly (string | null)[];
   readonly segmentLabels?: SegmentLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
@@ -611,14 +711,22 @@ export interface FootballFieldRangeSpec {
   readonly high: number;
   readonly midpoint?: number;
   readonly color?: string;
+  readonly lowColor?: string;
+  readonly highColor?: string;
 }
 
-export interface FootballFieldSpec {
+export interface FootballFieldSpec extends HorizontalCartesianChromeOptions {
   readonly type: "footballField";
   readonly ranges: readonly FootballFieldRangeSpec[];
+  readonly style?: FootballFieldStyle;
+  readonly colorMode?: FootballFieldColorMode;
   readonly barColor?: string;
+  readonly lowColor?: string;
+  readonly highColor?: string;
   readonly midpointColor?: string;
   readonly rangeLabel?: string;
+  readonly lowLabel?: string;
+  readonly highLabel?: string;
   readonly midpointLabel?: string;
   readonly axisLabel?: string;
   readonly valueFmt?: string;
@@ -682,6 +790,9 @@ export interface XyCalloutMarkSpec {
   readonly y: number;
   readonly text: string;
   readonly color?: string;
+  readonly style?: CalloutStyle;
+  readonly leaderStyle?: CalloutLeaderStyle;
+  readonly pointer?: CalloutPointer;
 }
 
 export type XyChartMarkSpec =
@@ -691,6 +802,8 @@ export type XyChartMarkSpec =
   | XyCalloutMarkSpec;
 
 export type BubbleSizeLegendLoc = "bottom" | "top" | "none";
+
+export type BubbleSizeLegendStyle = "inline" | "nested";
 
 export interface ScatterPointSpec {
   readonly x: number;
@@ -705,7 +818,7 @@ export interface ScatterSeriesSpec {
   readonly shape?: ChartMarkerShape;
 }
 
-export interface ScatterSpec {
+export interface ScatterSpec extends XyChromeOptions {
   readonly type: "scatter";
   readonly series: readonly ScatterSeriesSpec[];
   readonly xAxisLabel?: string;
@@ -716,6 +829,8 @@ export interface ScatterSpec {
   readonly yLim?: AxisLimitsSpec;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly XyChartMarkSpec[];
@@ -734,7 +849,7 @@ export interface BubbleSeriesSpec {
   readonly color?: string;
 }
 
-export interface BubbleSpec {
+export interface BubbleSpec extends XyChromeOptions {
   readonly type: "bubble";
   readonly series: readonly BubbleSeriesSpec[];
   readonly xAxisLabel?: string;
@@ -745,11 +860,49 @@ export interface BubbleSpec {
   readonly yLim?: AxisLimitsSpec;
   readonly xDomainMode?: ValueDomainMode;
   readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
   readonly sizeLabel?: string;
   readonly sizeFmt?: string;
   readonly sizeMax?: number;
   readonly sizeLegendLoc?: BubbleSizeLegendLoc;
+  readonly sizeLegendStyle?: BubbleSizeLegendStyle;
   readonly fillOpacity?: number;
+  readonly legendLoc?: ChartLegendLoc;
+  readonly legendNcol?: number;
+  readonly marks?: readonly XyChartMarkSpec[];
+}
+
+export interface XyLinePointSpec {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface XyLineSeriesSpec {
+  readonly name: string;
+  readonly points: readonly XyLinePointSpec[];
+  readonly color?: string;
+  readonly lineStyle?: StrokeStyle;
+  readonly marker?: SeriesMarker;
+  readonly emphasis?: SeriesEmphasis;
+  readonly markerPlacement?: MarkerPlacement;
+}
+
+export interface XyLinesSpec extends XyChromeOptions {
+  readonly type: "xyLines";
+  readonly series: readonly XyLineSeriesSpec[];
+  readonly xAxisLabel?: string;
+  readonly yAxisLabel?: string;
+  readonly xValueFmt?: string;
+  readonly yValueFmt?: string;
+  readonly xLim?: AxisLimitsSpec;
+  readonly yLim?: AxisLimitsSpec;
+  readonly xDomainMode?: ValueDomainMode;
+  readonly yDomainMode?: ValueDomainMode;
+  readonly xScale?: NumericScaleKind;
+  readonly yScale?: NumericScaleKind;
+  readonly interpolation?: LineInterpolation;
+  readonly endLabels?: EndLabelMode;
   readonly legendLoc?: ChartLegendLoc;
   readonly legendNcol?: number;
   readonly marks?: readonly XyChartMarkSpec[];
@@ -833,6 +986,10 @@ export interface SankeySpec {
 
 export type TreemapSort = "descending" | "none";
 
+export type TreemapTiling = "squarified" | "columns";
+
+export type TreemapPercentBase = "total" | "group";
+
 export type TreemapLabelMode =
   | "nameAndPercent"
   | "nameAndValue"
@@ -868,11 +1025,14 @@ export interface TreemapSpec {
 export interface GroupedTreemapSpec {
   readonly type: "groupedTreemap";
   readonly groups: readonly TreemapGroupSpec[];
+  readonly tiling?: TreemapTiling;
   readonly sort?: TreemapSort;
   readonly valueFmt?: string;
   readonly percentFmt?: string;
   readonly tileLabels?: TreemapLabelMode;
+  readonly tilePercentBase?: TreemapPercentBase;
   readonly groupLabels?: TreemapLabelMode;
+  readonly showGroupTotals?: boolean;
   readonly legendLoc?: TreemapLegendLoc;
   readonly legendNcol?: number;
 }
@@ -890,6 +1050,7 @@ export type ChartSpec =
   | FootballFieldSpec
   | ScatterSpec
   | BubbleSpec
+  | XyLinesSpec
   | PieSpec
   | DonutSpec
   | SankeySpec
@@ -1065,6 +1226,17 @@ export interface ChartTypographySpec {
   readonly compact: ChartTypographyScaleSpec;
 }
 
+export interface ChartLineWidthScaleSpec {
+  readonly primary: number;
+  readonly secondary: number;
+  readonly muted: number;
+}
+
+export interface ChartLineWidthsSpec {
+  readonly regular: ChartLineWidthScaleSpec;
+  readonly compact: ChartLineWidthScaleSpec;
+}
+
 export interface ChartThemeSpec {
   readonly fontRole: string;
   readonly series: readonly string[];
@@ -1086,6 +1258,7 @@ export interface ChartThemeSpec {
   readonly compactThresholds: ChartCompactThresholdsSpec;
   readonly minPlotSize: ChartMinPlotSizeSpec;
   readonly typography: ChartTypographySpec;
+  readonly lineWidths?: ChartLineWidthsSpec;
 }
 
 export interface ThemeSpec {

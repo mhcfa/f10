@@ -82,6 +82,7 @@ export const DEFAULT_REVEAL_CHART_TIMING: Readonly<
   footballField: Object.freeze({ durationSec: 0.4, staggerSec: 0.07 }),
   scatter: Object.freeze({ durationSec: 0.35, staggerSec: 0.08 }),
   bubble: Object.freeze({ durationSec: 0.35, staggerSec: 0.08 }),
+  xyLines: Object.freeze({ durationSec: 0.55, staggerSec: 0.1 }),
   pie: Object.freeze({ durationSec: 0.35, staggerSec: 0.06 }),
   donut: Object.freeze({ durationSec: 0.35, staggerSec: 0.06 }),
   treemap: Object.freeze({ durationSec: 0.35, staggerSec: 0.05 }),

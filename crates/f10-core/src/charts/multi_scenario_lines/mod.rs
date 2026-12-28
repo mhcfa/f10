@@ -8,15 +8,15 @@ pub(crate) mod series;
 use std::num::NonZeroUsize;
 
 use crate::charts::cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
-    validate_forecast_start,
+    CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
+    LegendEntry, LegendLineStroke, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
+    render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
-    AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault,
-    PrimaryOverlayContext, apply_growth_arrow_frame_pads, collect_mark_domain_values,
-    extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, has_secondary_line_overlay,
-    resolve_chart_legend, validate_marks,
+    AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PlotCanvas,
+    PresetLegendDefault, PrimaryOverlayContext, apply_growth_arrow_frame_pads,
+    collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
+    has_secondary_line_overlay, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
@@ -25,17 +25,24 @@ use crate::charts::scene::{
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{ValueFormatSpec, format_number};
 use crate::geometry::Pt;
-use crate::spec::{EndLabelMode, Rgba, SeriesMarker, StrokeStyle};
+use crate::spec::{
+    EndLabelMode, LineGapMode, LineInterpolation, MarkerPlacement, Rgba, SeriesEmphasis,
+    SeriesMarker, StrokeStyle,
+};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
-use self::labels::{EarlyEndLabelParams, emit_early_ending_labels, partition_end_labels};
+use self::labels::partition_end_labels;
 pub(crate) use self::labels::{
-    PavLabelInput, RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak,
-    cap_center_offsets, emit_right_edge_end_labels, solve_pav_1d,
+    EarlyEndLabelGroup, EarlyEndLabelItem, EarlyEndLabelParams, PavLabelInput,
+    RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak, cap_center_offsets,
+    emit_early_ending_labels, emit_right_edge_end_labels, solve_pav_1d,
 };
 #[cfg(test)]
 pub(crate) use self::series::clip_segment_to_value_slab;
-use self::series::{emit_polylines_and_markers, line_marker_radius_pt};
+use self::series::{
+    emit_polylines_and_markers, emphasis_color, emphasis_label_weight,
+    validate_series_marker_placement,
+};
 
 pub(crate) const END_LABEL_WEIGHT: u16 = 500;
 const END_LABEL_GAP_REGULAR_PT: f64 = 8.0;
@@ -67,6 +74,8 @@ pub struct LineSeriesInput {
     pub color: Option<Rgba>,
     pub line_style: Option<StrokeStyle>,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
 }
 
 /// Bound, theme-token-free input for the `multiScenarioLines` chart preset.
@@ -79,10 +88,13 @@ pub struct MultiScenarioLinesInput {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub domain_mode: Option<ValueDomainMode>,
+    pub gap_mode: LineGapMode,
+    pub interpolation: LineInterpolation,
     pub end_labels: EndLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -93,6 +105,9 @@ pub(super) struct PreparedSeries {
     pub(super) color: Rgba,
     pub(super) line_style: StrokeStyle,
     pub(super) marker: Option<ChartMarkerShape>,
+    pub(super) emphasis: SeriesEmphasis,
+    pub(super) marker_placement: MarkerPlacement,
+    pub(super) first_idx: usize,
     pub(super) last_idx: usize,
     pub(super) last_val: f64,
     pub(super) end_label: Option<PreparedEndLabel>,
@@ -172,6 +187,7 @@ pub fn render_multi_scenario_lines(
             swatch: LegendSwatch::Line {
                 style: s.line_style,
                 marker: s.marker,
+                stroke: LegendLineStroke::Emphasis(s.emphasis),
             },
         })
         .collect();
@@ -201,6 +217,7 @@ pub fn render_multi_scenario_lines(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: prepared.top_pad,
         bottom_pad: Pt::ZERO,
         right_pad: prepared.right_pad,
@@ -226,7 +243,6 @@ pub fn render_multi_scenario_lines(
         &mut prepared.premeasured_missing_glyphs,
     )?;
 
-    let marker_radius_f64 = line_marker_radius_pt(is_compact);
     let min_gap = end_label_min_gap_pt(is_compact);
     let mut end_label_stats = None;
 
@@ -240,38 +256,45 @@ pub fn render_multi_scenario_lines(
         |ctx| {
             // 1-2. Sparse polylines with exact f64 vertical slab clipping + typed markers.
             let limit_kind = AxisLimitKind::from_explicit(spec.y_lim);
-            let series_obstacles =
-                emit_polylines_and_markers(ctx, &prepared.series, limit_kind, marker_radius_f64)?;
+            let series_obstacles = emit_polylines_and_markers(
+                ctx,
+                &prepared.series,
+                spec.gap_mode,
+                spec.interpolation,
+                limit_kind,
+            )?;
 
             // 3. Endpoint labels (right-edge 1D PAV + connectors, and early-ending labels).
-            let mut partitioned =
-                partition_end_labels(ctx, &prepared.series, last_cat_idx, marker_radius_f64)?;
+            let mut partitioned = partition_end_labels(ctx, &prepared.series, last_cat_idx)?;
+            let last_cat_x_f64 = f64::from(category_center(ctx, last_cat_idx)?.get());
             let mut primary_labels = Vec::new();
-            end_label_stats = emit_right_edge_end_labels(
-                ctx,
-                &mut partitioned.right_edge,
-                RightEdgeLabelParams {
-                    last_cat_idx,
-                    end_label_gap: prepared.end_label_gap,
-                    min_gap,
-                    max_right_top_offset: prepared.max_right_top_offset,
-                    max_right_bot_offset: prepared.max_right_bot_offset,
-                    end_label_tnum,
-                    tie_break: RightEdgeTieBreak::SeriesIndexAscending,
-                },
-                &mut primary_labels,
-            )?;
-            emit_early_ending_labels(
-                ctx,
-                partitioned.early_groups,
-                &series_obstacles,
-                EarlyEndLabelParams {
-                    min_gap,
-                    marker_radius_f64,
-                    end_label_tnum,
-                },
-                &mut primary_labels,
-            )?;
+            {
+                let mut canvas = PlotCanvas::from_cartesian(ctx);
+                end_label_stats = emit_right_edge_end_labels(
+                    &mut canvas,
+                    &mut partitioned.right_edge,
+                    RightEdgeLabelParams {
+                        anchor_x_f64: last_cat_x_f64,
+                        end_label_gap: prepared.end_label_gap,
+                        min_gap,
+                        max_right_top_offset: prepared.max_right_top_offset,
+                        max_right_bot_offset: prepared.max_right_bot_offset,
+                        end_label_tnum,
+                        tie_break: RightEdgeTieBreak::SeriesIndexAscending,
+                    },
+                    &mut primary_labels,
+                )?;
+                emit_early_ending_labels(
+                    &mut canvas,
+                    partitioned.early_groups,
+                    &series_obstacles,
+                    EarlyEndLabelParams {
+                        min_gap,
+                        end_label_tnum,
+                    },
+                    &mut primary_labels,
+                )?;
+            }
 
             // 4. Shared overlay marks (`band`, `lineOverlay`, `referenceLine`, `pointMarker`,
             //    `growthArrow`, `callout`) & unified collision diagnostics.
@@ -304,14 +327,6 @@ fn prepare_line_series(
         EndLabelMode::Name | EndLabelMode::None => false,
     };
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
-    let end_label_style = TextMeasureStyle {
-        families: &family_refs,
-        size: resolved_vp.typography.value_size,
-        weight: END_LABEL_WEIGHT,
-        italic: false,
-        letter_spacing: Pt::ZERO,
-        tnum: end_label_tnum,
-    };
 
     let last_cat_idx = spec.categories.len() - 1;
     let mut prepared_series = Vec::with_capacity(spec.series.len());
@@ -324,6 +339,12 @@ fn prepare_line_series(
 
     for (s_idx, s) in spec.series.iter().enumerate() {
         validate_series_name(&s.name, s_idx)?;
+        validate_series_marker_placement(
+            "series",
+            &format!("series[{s_idx}]"),
+            s.marker,
+            s.marker_placement,
+        )?;
         if s.values.len() != spec.categories.len() {
             return Err(ChartError::InvalidInput {
                 field: "series",
@@ -336,6 +357,7 @@ fn prepare_line_series(
         }
 
         let mut normalized = Vec::with_capacity(s.values.len());
+        let mut first_idx: Option<usize> = None;
         let mut terminal: Option<(usize, f64)> = None;
         for (v_idx, opt_val) in s.values.iter().enumerate() {
             match opt_val {
@@ -351,13 +373,16 @@ fn prepare_line_series(
                     let val = normalize_f64_zero(*raw);
                     normalized.push(Some(val));
                     domain_values.push(val);
+                    if first_idx.is_none() {
+                        first_idx = Some(v_idx);
+                    }
                     terminal = Some((v_idx, val));
                 }
                 None => normalized.push(None),
             }
         }
 
-        let Some((last_idx, last_val)) = terminal else {
+        let (Some(first_idx), Some((last_idx, last_val))) = (first_idx, terminal) else {
             return Err(ChartError::InvalidInput {
                 field: "series",
                 message: format!("series[{s_idx}].values must contain at least one non-null value"),
@@ -369,9 +394,10 @@ fn prepare_line_series(
             .get(s_idx % theme.series.len())
             .copied()
             .unwrap_or(theme.label_color);
-        let color = s.color.unwrap_or(palette_color);
+        let color = emphasis_color(s.color.unwrap_or(palette_color), s.emphasis);
         let line_style = s.line_style.unwrap_or(StrokeStyle::Solid);
         let marker = s.marker.resolve(s_idx);
+        let marker_placement = s.marker_placement.unwrap_or(MarkerPlacement::All);
 
         let end_label_text = match spec.end_labels {
             EndLabelMode::None => None,
@@ -380,6 +406,14 @@ fn prepare_line_series(
                 let formatted = format_number(last_val, spec.value_fmt.as_ref())?;
                 Some(format!("{} {formatted}", s.name))
             }
+        };
+        let end_label_style = TextMeasureStyle {
+            families: &family_refs,
+            size: resolved_vp.typography.value_size,
+            weight: emphasis_label_weight(s.emphasis),
+            italic: false,
+            letter_spacing: Pt::ZERO,
+            tnum: end_label_tnum,
         };
         let end_label = end_label_text.map(|text| {
             let measured = fonts.measure_text(&text, &end_label_style);
@@ -407,6 +441,9 @@ fn prepare_line_series(
             color,
             line_style,
             marker,
+            emphasis: s.emphasis,
+            marker_placement,
+            first_idx,
             last_idx,
             last_val,
             end_label,

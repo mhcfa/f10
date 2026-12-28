@@ -9720,3 +9720,774 @@ fn regression_table_colspan_flanking_vertical_rule_uses_spanning_cell_effective_
         "vertical divider flanking a visible colSpan=2 cell must stay visible when col 1 and col 2 are hidden"
     );
 }
+
+#[cfg(feature = "raster")]
+#[test]
+fn multi_scenario_lines_gap_mode_connect_stroke_reveal_and_along_stroke() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let make_doc = |gap_mode: &str| {
+        json!({
+            "defaultPageSize": { "width": 360.0, "height": 200.0 },
+            "themes": chart_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "id": "lines",
+                        "spec": {
+                            "type": "multiScenarioLines",
+                            "categories": ["C0", "C1", "C2", "C3", "C4"],
+                            "series": [
+                                {
+                                    "name": "DashedBridged",
+                                    "values": [10.0, 20.0, null, 30.0, 40.0],
+                                    "color": "#2563eb",
+                                    "lineStyle": "dashed",
+                                    "marker": "circle"
+                                }
+                            ],
+                            "yLim": { "min": 0.0, "max": 50.0 },
+                            "gapMode": gap_mode,
+                            "endLabels": "none",
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            }]
+        })
+    };
+
+    let compiled_break = compile(&make_doc("break").to_string(), &fonts, &images).unwrap();
+    let compiled_connect = compile(&make_doc("connect").to_string(), &fonts, &images).unwrap();
+    assert!(
+        !compiled_break.has_errors(),
+        "{:?}",
+        compiled_break.diagnostics()
+    );
+    assert!(
+        !compiled_connect.has_errors(),
+        "{:?}",
+        compiled_connect.diagnostics()
+    );
+
+    let targets = compiled_connect.targets();
+    let chart_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "lines")
+        .unwrap();
+    let crate::targets::TargetNodeDetail::Chart(chart_targets) =
+        chart_node.detail.as_ref().unwrap()
+    else {
+        panic!("expected ChartTargets");
+    };
+    let series_rect = chart_targets
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::Series { series_index: 0 })
+        .and_then(|e| e.rect)
+        .expect("expected series 0 bbox");
+
+    let sx0 = series_rect.x().get().floor().max(0.0) as u32;
+    let sy0 = series_rect.y().get().floor().max(0.0) as u32;
+    let sx1 = (series_rect.x().get() + series_rect.width().get()).ceil() as u32;
+    let sy1 = (series_rect.y().get() + series_rect.height().get()).ceil() as u32;
+    let sw = sx1 - sx0;
+    let gap_x0 = sx0 + (sw * 38) / 100;
+    let gap_x1 = sx0 + (sw * 62) / 100;
+    let left_x1 = sx0 + (sw * 42) / 100;
+    let right_x0 = sx0 + (sw * 72) / 100;
+
+    let is_blue = |p: [u8; 4]| p[2] > 180 && p[0] < 100;
+
+    let mut break_session = compiled_break
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let break_resting = break_session.render_frame(&p1(), None).unwrap();
+    assert_eq!(
+        count_color_in_rect(&break_resting, gap_x0, sy0, gap_x1, sy1, is_blue),
+        0,
+        "Break resting frame must have 0 ink across interior null gap"
+    );
+
+    let mut session = compiled_connect
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let resting = session.render_frame(&p1(), None).unwrap();
+    assert!(
+        count_color_in_rect(&resting, gap_x0, sy0, gap_x1, sy1, is_blue) > 15,
+        "Connect resting frame must bridge dashed ink continuously across interior null gap"
+    );
+
+    let mut render_at = |progress: f32| {
+        session
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        stroke_reveal: Some(stroke_rev(progress)),
+                        ..ov(FrameTarget::Chart {
+                            id: "lines".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap()
+    };
+
+    let p_0 = render_at(0.0);
+    let p_50 = render_at(0.50);
+    let p_75 = render_at(0.75);
+    let p_100 = render_at(1.0);
+
+    assert_eq!(
+        count_color_in_rect(&p_0, sx0, sy0, sx1, sy1, is_blue),
+        0,
+        "p=0.0 must emit 0 ink"
+    );
+    assert_eq!(
+        p_100, resting,
+        "p=1.0 must equal resting frame byte-for-byte"
+    );
+
+    // At p=0.50, the single 4-vertex path has progressed halfway across the interior null gap,
+    // revealing bridged dashes in the gap while leaving the far right (C3..C4) blank.
+    assert!(
+        count_color_in_rect(&p_50, gap_x0, sy0, gap_x1, sy1, is_blue) > 5,
+        "p=0.50 must reveal bridged dashes inside the interior null gap"
+    );
+    assert_eq!(
+        count_color_in_rect(&p_50, right_x0, sy0, sx1, sy1, is_blue),
+        0,
+        "p=0.50 must leave unreached right tail blank"
+    );
+
+    // AlongStroke reveals reached left-half markers (C0, C1) at p=0.50 (proven vs hiding ChartPart::Marker).
+    let p_50_no_markers = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![
+                    TargetOverride {
+                        stroke_reveal: Some(stroke_rev(0.50)),
+                        ..ov(FrameTarget::Chart {
+                            id: "lines".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: None,
+                        })
+                    },
+                    TargetOverride {
+                        opacity: Some(0.0),
+                        ..ov(FrameTarget::Chart {
+                            id: "lines".to_owned(),
+                            target: ChartTarget::Series { series_index: 0 },
+                            part: Some(ChartPart::Marker),
+                        })
+                    },
+                ],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert!(
+        count_color_in_rect(&p_50, sx0, sy0, left_x1, sy1, is_blue)
+            > count_color_in_rect(&p_50_no_markers, sx0, sy0, left_x1, sy1, is_blue),
+        "AlongStroke must reveal reached left-half markers along the bridged 4-vertex path"
+    );
+
+    // At p=0.75, more total ink is revealed with 0 px dash drift on the already-revealed left prefix.
+    assert!(
+        count_color_in_rect(&p_75, sx0, sy0, sx1, sy1, is_blue)
+            > count_color_in_rect(&p_50, sx0, sy0, sx1, sy1, is_blue),
+        "p=0.75 must reveal more ink than p=0.50"
+    );
+    assert!(
+        rect_pixels_equal(&p_50, &p_75, sx0, sy0, left_x1, sy1),
+        "dashed bridged series must exhibit 0 px dash drift across progressive reveal"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn football_field_diverging_pdf_pptx_targets_and_raster_animation_seam() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let doc = json!({
+        "defaultPageSize": { "width": 480.0, "height": 260.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-div",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "id": "ff-div",
+                        "spec": {
+                            "type": "footballField",
+                            "colorMode": "diverging",
+                            "ranges": [
+                                { "label": "Asymmetric", "low": 10.0, "high": 90.0, "midpoint": 30.0 },
+                                { "label": "DownOnly", "low": 15.0, "high": 45.0, "midpoint": 45.0 },
+                                { "label": "Point", "low": 60.0, "high": 60.0, "midpoint": 60.0 }
+                            ],
+                            "lowColor": "#dc2626",
+                            "highColor": "#16a34a",
+                            "lowLabel": "Downside",
+                            "highLabel": "Upside",
+                            "midpointLabel": "Base",
+                            "xLim": { "min": 0.0, "max": 100.0 }
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-uni",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "id": "ff-uni",
+                        "spec": {
+                            "type": "footballField",
+                            "ranges": [
+                                { "label": "Uniform", "low": 10.0, "high": 90.0, "midpoint": 30.0 }
+                            ],
+                            "barColor": "#2563eb",
+                            "xLim": { "min": 0.0, "max": 100.0 }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled_a = compile(&serde_json::to_string(&doc).unwrap(), &fonts, &images).unwrap();
+    let compiled_b = compile(&serde_json::to_string(&doc).unwrap(), &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "{:?}",
+        compiled_a.diagnostics()
+    );
+
+    // Deterministic PDF, PPTX, and PNG outputs.
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b);
+    assert!(pdf_a.starts_with(b"%PDF-"));
+
+    #[cfg(feature = "pptx")]
+    {
+        let pptx_a = compiled_a
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap();
+        let pptx_b = compiled_b
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap();
+        assert_eq!(pptx_a, pptx_b);
+        assert!(pptx_a.starts_with(b"PK\x03\x04"));
+    }
+
+    let png_a = compiled_a
+        .emit_png(&p1(), &RasterOptions::default())
+        .unwrap();
+    let png_b = compiled_b
+        .emit_png(&p1(), &RasterOptions::default())
+        .unwrap();
+    assert_eq!(png_a, png_b);
+    assert!(png_a.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // `targets()` reports combined range bbox spanning both diverging halves.
+    let targets = compiled_a.targets();
+    let div_chart = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "ff-div")
+        .expect("expected ff-div node");
+    let Some(crate::targets::TargetNodeDetail::Chart(ref chart_targets)) = div_chart.detail else {
+        panic!("expected Chart detail");
+    };
+    let range0_entry = chart_targets
+        .targets
+        .iter()
+        .find(|t| t.target == ChartTarget::Range { range_index: 0 })
+        .expect("expected Range 0 target entry");
+    assert!(range0_entry.has_shape && range0_entry.has_label);
+    let range0_rect = range0_entry
+        .rect
+        .expect("expected positive combined rect for Range 0");
+
+    // Rasterize at scale 2.0 and probe Row 0's upper bar interior (strictly above midpoint diamond).
+    let scale = 2.0_f32;
+    let mut session = compiled_a
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale },
+        })
+        .unwrap();
+    let resting = session.render_frame(&p1(), None).unwrap();
+    assert_all_opaque(&resting);
+
+    let is_red = |p: [u8; 4]| p[0] > 180 && p[1] < 90 && p[2] < 90;
+    let is_green = |p: [u8; 4]| p[1] > 130 && p[0] < 90 && p[2] < 110;
+    let is_white = |p: [u8; 4]| p[0] > 245 && p[1] > 245 && p[2] > 245;
+
+    let rx0 = (range0_rect.x().get() * scale).floor().max(0.0) as u32;
+    let rx1 = ((range0_rect.x().get() + range0_rect.width().get()) * scale)
+        .ceil()
+        .min(resting.width() as f32) as u32;
+    let ry0 = (range0_rect.y().get() * scale).floor().max(0.0) as u32;
+    let ry1 = ((range0_rect.y().get() + range0_rect.height().get()) * scale)
+        .ceil()
+        .min(resting.height() as f32) as u32;
+
+    // Locate exact bar top/bottom Y rows in resting frame using red pixels, then sample `y_probe = bar_top + 2`
+    // (guaranteed inside bar height and above midpoint diamond half-height <= 45% of bar height).
+    let mut bar_top = None;
+    let mut bar_bot = 0_u32;
+    for y in ry0..ry1 {
+        let red_on_row = (rx0..rx1).filter(|&x| is_red(px(&resting, x, y))).count();
+        if red_on_row > 20 {
+            bar_top.get_or_insert(y);
+            bar_bot = y;
+        }
+    }
+    let bar_top = bar_top.expect("expected red bar pixels for Row 0");
+    assert!(
+        bar_bot >= bar_top + 10,
+        "expected tall enough bar ({bar_top}..={bar_bot}) to probe cleanly above diamond"
+    );
+    let y_probe = bar_top + 2;
+
+    let scan_red_green = |frame: &RasterFrame| -> (u32, u32, u32, u32) {
+        let mut r_min = u32::MAX;
+        let mut r_max = 0_u32;
+        let mut g_min = u32::MAX;
+        let mut g_max = 0_u32;
+        for x in rx0..rx1 {
+            let p = px(frame, x, y_probe);
+            if is_red(p) {
+                r_min = r_min.min(x);
+                r_max = r_max.max(x);
+            }
+            if is_green(p) {
+                g_min = g_min.min(x);
+                g_max = g_max.max(x);
+            }
+        }
+        assert!(
+            r_min <= r_max && g_min <= g_max,
+            "expected both red and green halves on y_probe"
+        );
+        // Zero white background pixels between left red edge and right green edge!
+        for x in r_min..=g_max {
+            assert!(
+                !is_white(px(frame, x, y_probe)),
+                "unexpected white gap at x={x}, y={y_probe} (red={r_min}..={r_max}, green={g_min}..={g_max})"
+            );
+        }
+        (r_min, r_max, g_min, g_max)
+    };
+
+    let (rest_r_min, rest_r_max, rest_g_min, rest_g_max) = scan_red_green(&resting);
+    // Verify `targets()` rect width encompasses both painted halves.
+    assert!(
+        rest_r_min >= rx0 && rest_g_max <= rx1,
+        "targets() rect [{rx0}, {rx1}] must span both painted halves [{rest_r_min}, {rest_g_max}]"
+    );
+    let rest_seam = 0.5 * f64::from(rest_r_max + rest_g_min);
+
+    // 1. TransformAnchor::Center at scaleX=0.5: halves stay contiguous with zero gap,
+    //    and asymmetric seam shifts rightward toward combined bbox center!
+    let center_frame = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    transform: Some(Transform2D {
+                        scale_x: 0.5,
+                        anchor: TransformAnchor::Center {},
+                        ..Default::default()
+                    }),
+                    ..ov(FrameTarget::Chart {
+                        id: "ff-div".to_owned(),
+                        target: ChartTarget::Range { range_index: 0 },
+                        part: Some(ChartPart::Shape),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let (_, c_r_max, c_g_min, _) = scan_red_green(&center_frame);
+    let center_seam = 0.5 * f64::from(c_r_max + c_g_min);
+
+    // 2. TransformAnchor::Baseline at scaleX=0.5 (used by revealChart): halves stay contiguous
+    //    with zero gap AND seam stays pinned directly at resting midpoint x_mid!
+    let baseline_frame = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    transform: Some(Transform2D {
+                        scale_x: 0.5,
+                        anchor: TransformAnchor::Baseline {},
+                        ..Default::default()
+                    }),
+                    ..ov(FrameTarget::Chart {
+                        id: "ff-div".to_owned(),
+                        target: ChartTarget::Range { range_index: 0 },
+                        part: Some(ChartPart::Shape),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let (b_r_min, b_r_max, b_g_min, b_g_max) = scan_red_green(&baseline_frame);
+    let baseline_seam = 0.5 * f64::from(b_r_max + b_g_min);
+    assert!(
+        (baseline_seam - rest_seam).abs() <= 1.0,
+        "Baseline scaling must keep seam pinned at resting x_mid ({rest_seam}), got {baseline_seam}"
+    );
+    assert!(
+        center_seam - baseline_seam > 15.0,
+        "Asymmetric [10, 30, 90] row must pivot distinctly under Center ({center_seam}) vs Baseline ({baseline_seam})"
+    );
+    assert!(
+        b_r_min > rest_r_min + 5 && b_g_max < rest_g_max - 5,
+        "Baseline scaleX=0.5 must contract both halves inward toward seam"
+    );
+
+    // 3. Dimmed opacity=0.35 on Shape: single isolated opacity layer produces uniform dimmed color
+    //    with zero double-paint darkening at the seam.
+    let dimmed_frame = session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    opacity: Some(0.35),
+                    ..ov(FrameTarget::Chart {
+                        id: "ff-div".to_owned(),
+                        target: ChartTarget::Range { range_index: 0 },
+                        part: Some(ChartPart::Shape),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_all_opaque(&dimmed_frame);
+    let dim_low = px(&dimmed_frame, rest_r_min + 4, y_probe);
+    let dim_high = px(&dimmed_frame, rest_g_max - 4, y_probe);
+    // Sanity-check dimmed interior colors against 0.35 over #FFFFFF.
+    assert!((i32::from(dim_low[0]) - 243).abs() <= 2 && (i32::from(dim_low[1]) - 179).abs() <= 2);
+    assert!((i32::from(dim_high[0]) - 173).abs() <= 2 && (i32::from(dim_high[1]) - 223).abs() <= 2);
+    // Across the asymmetric seam, single-layer compositing exhibits zero double-paint darkening
+    // (no pixel darker than `min(sum(dim_low), sum(dim_high))`) and zero white gap.
+    let rgb_sum = |p: [u8; 4]| i32::from(p[0]) + i32::from(p[1]) + i32::from(p[2]);
+    let min_dim_sum = rgb_sum(dim_low).min(rgb_sum(dim_high));
+    let seam_center = rest_seam.round() as u32;
+    for x in (seam_center.saturating_sub(3))..=(seam_center + 3) {
+        let p = px(&dimmed_frame, x, y_probe);
+        let s = rgb_sum(p);
+        assert!(
+            s >= min_dim_sum - 6,
+            "seam pixel x={x} RGB={p:?} (sum={s}) is darker than single-layer dimmed bars ({min_dim_sum}); double-paint overlap!"
+        );
+        assert!(
+            !is_white(p),
+            "unexpected white gap at dimmed seam pixel x={x} RGB={p:?}"
+        );
+    }
+
+    // 3b. Pixel-aligned seam: place midpoint at an exact integer pixel boundary (derived from the
+    //     fixed `xLim: [0, 100]` plot_box) and verify 100% uniform alpha right across the seam
+    //     (every pixel left of seam == dim_low, every pixel at/right of seam == dim_high).
+    let Some(crate::compiler::layout::LaidOutNodeKind::Chart(laid_chart)) = compiled_a
+        .layout()
+        .node(compiled_a.doc().pages[0].node_by_element_id["ff-div"])
+        .map(|n| &n.kind)
+    else {
+        panic!("expected laid-out chart node for ff-div");
+    };
+    let chart_origin_x = f64::from(div_chart.rect.x().get());
+    let plot_x0 = chart_origin_x + f64::from(laid_chart.plot_box.x().get());
+    let plot_w = f64::from(laid_chart.plot_box.width().get());
+    let target_seam_px = ((plot_x0 + 0.30 * plot_w) * f64::from(scale)).round();
+    let aligned_mid = ((target_seam_px / f64::from(scale) - plot_x0) / plot_w) * 100.0;
+    let mut aligned_doc = doc.clone();
+    aligned_doc["pages"][0]["root"]["child"]["spec"]["ranges"][0]["midpoint"] = json!(aligned_mid);
+    let aligned_compiled = compile(
+        &serde_json::to_string(&aligned_doc).unwrap(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut aligned_session = aligned_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale },
+        })
+        .unwrap();
+    let aligned_dimmed = aligned_session
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    opacity: Some(0.35),
+                    ..ov(FrameTarget::Chart {
+                        id: "ff-div".to_owned(),
+                        target: ChartTarget::Range { range_index: 0 },
+                        part: Some(ChartPart::Shape),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let seam_px = target_seam_px as u32;
+    for dx in 1..=3 {
+        assert_eq!(
+            px(&aligned_dimmed, seam_px - dx, y_probe),
+            dim_low,
+            "pixel-aligned left side x={} must match exact dim_low",
+            seam_px - dx
+        );
+    }
+    for dx in 0..=2 {
+        assert_eq!(
+            px(&aligned_dimmed, seam_px + dx, y_probe),
+            dim_high,
+            "pixel-aligned right side x={} must match exact dim_high",
+            seam_px + dx
+        );
+    }
+
+    // 4. Uniform footballField stays byte-for-byte identical between Center and Baseline anchors.
+    let uni_center = session
+        .render_frame(
+            &p2(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    transform: Some(Transform2D {
+                        scale_x: 0.5,
+                        anchor: TransformAnchor::Center {},
+                        ..Default::default()
+                    }),
+                    ..ov(FrameTarget::Chart {
+                        id: "ff-uni".to_owned(),
+                        target: ChartTarget::Range { range_index: 0 },
+                        part: Some(ChartPart::Shape),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let uni_baseline = session
+        .render_frame(
+            &p2(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    transform: Some(Transform2D {
+                        scale_x: 0.5,
+                        anchor: TransformAnchor::Baseline {},
+                        ..Default::default()
+                    }),
+                    ..ov(FrameTarget::Chart {
+                        id: "ff-uni".to_owned(),
+                        target: ChartTarget::Range { range_index: 0 },
+                        part: Some(ChartPart::Shape),
+                    })
+                }],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        uni_center, uni_baseline,
+        "uniform footballField must remain pixel-identical under Baseline vs Center"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn xy_lines_frame_target_validation_and_progressive_stroke_reveal_with_along_stroke_markers() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 220.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p-xy-lines-anim",
+            "root": {
+                "type": "box",
+                "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+                "child": {
+                    "type": "chart",
+                    "id": "xl-chart",
+                    "spec": {
+                        "type": "xyLines",
+                        "series": [
+                            {
+                                "name": "CurveA",
+                                "points": [
+                                    { "x": 0.0, "y": 10.0 },
+                                    { "x": 5.0, "y": 40.0 },
+                                    { "x": 14.0, "y": 65.0 },
+                                    { "x": 19.0, "y": 85.0 }
+                                ],
+                                "color": "#2563eb",
+                                "marker": "circle"
+                            },
+                            {
+                                "name": "CurveB",
+                                "points": [
+                                    { "x": 0.0, "y": 20.0 },
+                                    { "x": 10.0, "y": 50.0 },
+                                    { "x": 19.0, "y": 84.5 }
+                                ],
+                                "color": "#10b981",
+                                "lineStyle": "dashed",
+                                "marker": "square"
+                            }
+                        ],
+                        "xLim": { "min": 0.0, "max": 20.0 },
+                        "yLim": { "min": 0.0, "max": 100.0 },
+                        "endLabels": "name",
+                        "marks": [
+                            { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "Mid" }
+                        ]
+                    }
+                }
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(
+        !compiled.has_errors(),
+        "expected zero diagnostics, got {:?}",
+        compiled.diagnostics()
+    );
+
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Frame validation rejects incompatible ChartTargets (XyPoint, Bar) and out-of-bounds Series/Mark.
+    for bad_target in [
+        ChartTarget::XyPoint {
+            series_index: 0,
+            point_index: 0,
+        },
+        ChartTarget::Bar { category_index: 0 },
+        ChartTarget::Series { series_index: 2 },
+        ChartTarget::Mark { mark_index: 1 },
+    ] {
+        let err = session
+            .render_frame(
+                &p1(),
+                Some(&FrameState {
+                    overrides: vec![TargetOverride {
+                        opacity: Some(0.5),
+                        ..ov(FrameTarget::Chart {
+                            id: "xl-chart".to_owned(),
+                            target: bad_target,
+                            part: None,
+                        })
+                    }],
+                    ..Default::default()
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+    }
+
+    // Valid Series and Mark targets animate cleanly: resting == progress 1.0, progress 0.0 hides
+    // plot-box stroke/markers, progress 0.4 reveals left half + reached markers while right half stays blank.
+    let resting = session.render_frame(&p1(), None).unwrap();
+    let is_blue = |p: [u8; 4]| p[2] > 180 && p[0] < 90 && p[1] < 140;
+    let render_s0 =
+        |session: &mut crate::raster::RasterSession, progress: f32, hide_markers: bool| {
+            let mut overrides = vec![TargetOverride {
+                stroke_reveal: Some(stroke_rev(progress)),
+                ..ov(FrameTarget::Chart {
+                    id: "xl-chart".to_owned(),
+                    target: ChartTarget::Series { series_index: 0 },
+                    part: None,
+                })
+            }];
+            if hide_markers {
+                overrides.push(TargetOverride {
+                    opacity: Some(0.0),
+                    ..ov(FrameTarget::Chart {
+                        id: "xl-chart".to_owned(),
+                        target: ChartTarget::Series { series_index: 0 },
+                        part: Some(ChartPart::Marker),
+                    })
+                });
+            }
+            session
+                .render_frame(
+                    &p1(),
+                    Some(&FrameState {
+                        overrides,
+                        ..Default::default()
+                    }),
+                )
+                .unwrap()
+        };
+
+    let f0 = render_s0(&mut session, 0.0, false);
+    let f40 = render_s0(&mut session, 0.4, false);
+    let f40_no_markers = render_s0(&mut session, 0.4, true);
+    let f100 = render_s0(&mut session, 1.0, false);
+    assert_eq!(f100, resting);
+
+    // Plot-box interior roughly x in 35..280, y in 15..185 (excluding right-edge "CurveA" label).
+    assert_eq!(
+        count_color_in_rect(&f0, 35, 15, 280, 185, is_blue),
+        0,
+        "xyLines series 0 at p=0.0 must draw zero plot-box blue pixels"
+    );
+    assert!(
+        count_color_in_rect(&f40, 35, 15, 160, 185, is_blue)
+            > count_color_in_rect(&f40_no_markers, 35, 15, 160, 185, is_blue),
+        "xyLines AlongStroke must reveal reached markers at p=0.4"
+    );
+    assert_eq!(
+        count_color_in_rect(&f40, 220, 15, 280, 185, is_blue),
+        0,
+        "xyLines right segment beyond p=0.4 must remain unrevealed"
+    );
+    assert!(
+        count_color_in_rect(&f100, 220, 15, 280, 185, is_blue) > 20,
+        "xyLines right segment at p=1.0 must be fully revealed"
+    );
+}

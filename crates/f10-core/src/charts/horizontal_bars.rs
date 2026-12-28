@@ -3,31 +3,38 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::bars::{
-    HorizontalBarAnchor, HorizontalBarLabel, HorizontalBarRect, HorizontalLabelPads,
-    HorizontalPlotBounds, PremeasureHorizontalLabelEntry, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT,
-    ValueLabelHeadroom, compute_bar_label_headroom, emit_horizontal_bar_label,
-    horizontal_label_placement, premeasure_horizontal_bar_labels, prepare_single_series_values,
-    resolve_bar_label,
+    DOT_STROKE_WIDTH_PT, HorizontalBarAnchor, HorizontalBarLabel, HorizontalBarRect,
+    HorizontalLabelPads, HorizontalPlotBounds, InsideBarFallbackProbe, InsideBarLabelPlacement,
+    InsideBarProbeSide, InsideBarValueLabel, PremeasureHorizontalLabelEntry, PremeasureInsideEntry,
+    TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, ValueLabelMode,
+    compute_bar_label_headroom, emit_horizontal_bar_label, horizontal_label_placement,
+    max_stem_dot_outer_radius_pt, premeasure_horizontal_bar_labels, premeasure_inside_bar_labels,
+    prepare_single_series_values, resolve_bar_label, resolve_override_or_format,
+    resolve_stem_dot_radius, stem_width_pt, try_emit_inside_bar_value_label,
+    validate_bar_style_value_label_mode, validate_optional_label_overrides,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
-    ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
+    CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry,
+    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
     validate_optional_category_index,
 };
 use crate::charts::marks::{
-    AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
+    Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, PresetLegendDefault, PrimaryBarLabelHost,
-    PrimaryOverlayContext, SeriesObstacles, apply_growth_arrow_frame_pads,
-    collect_mark_domain_values, finalize_overlay_marks_and_collisions, resolve_chart_legend,
-    validate_marks,
+    PrimaryOverlayContext, Segment2D, SeriesObstacles, apply_growth_arrow_frame_pads,
+    collect_fixed_mark_marker_obstacles, collect_mark_domain_values,
+    finalize_overlay_marks_and_collisions, resolve_chart_legend, validate_marks,
 };
 use crate::charts::scales::{validate_categories, validate_optional_chart_text};
-use crate::charts::scene::{ChartClipState, ChartError, ChartOutput, ChartViewport};
-use crate::charts::tag::ChartTarget;
+use crate::charts::scene::{
+    ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
+    ChartValueLabelStats, ChartViewport, pt_non_neg_from_f64,
+};
+use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::Pt;
-use crate::spec::{BarColorMode, Rgba};
+use crate::geometry::{Point, Pt};
+use crate::spec::{BarColorMode, BarStyle, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
 /// Categorical band padding fraction (`bar_height = step * (1 - 0.34)`).
@@ -38,6 +45,7 @@ pub const HORIZONTAL_BARS_BAND_PADDING: f64 = 0.34;
 pub struct HorizontalBarsInput {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    pub style: BarStyle,
     pub color_mode: BarColorMode,
     pub highlight_index: Option<usize>,
     pub bar_color: Option<Rgba>,
@@ -51,9 +59,11 @@ pub struct HorizontalBarsInput {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
+    pub value_labels: Option<Vec<Option<String>>>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -66,6 +76,7 @@ enum ResolvedBarColors {
     BySign {
         positive_color: Rgba,
         negative_color: Rgba,
+        zero_color: Rgba,
         highlight_color: Rgba,
     },
 }
@@ -86,12 +97,15 @@ impl ResolvedBarColors {
             Self::BySign {
                 positive_color,
                 negative_color,
+                zero_color,
                 highlight_color,
             } => {
                 if is_highlighted {
                     highlight_color
                 } else if val < 0.0 {
                     negative_color
+                } else if val == 0.0 {
+                    zero_color
                 } else {
                     positive_color
                 }
@@ -165,6 +179,15 @@ pub fn render_horizontal_bars(
     validate_optional_chart_text("positive_label", spec.positive_label.as_deref())?;
     validate_optional_chart_text("negative_label", spec.negative_label.as_deref())?;
     validate_optional_chart_text("highlight_label", spec.highlight_label.as_deref())?;
+    validate_bar_style_value_label_mode(spec.style, spec.value_label_mode)?;
+    validate_optional_label_overrides(
+        "value_labels",
+        "value_labels",
+        spec.value_labels.as_deref(),
+        spec.categories.len(),
+        spec.value_label_mode.is_enabled(),
+        "value_labels cannot be set when show_values is false",
+    )?;
     validate_marks(
         &spec.marks,
         spec.categories.len(),
@@ -172,51 +195,19 @@ pub fn render_horizontal_bars(
         None,
     )?;
 
+    let headroom = match spec.style {
+        BarStyle::Bar => ValueLabelHeadroom::Disabled,
+        BarStyle::Lollipop => ValueLabelHeadroom::Enabled,
+    };
     let extra_domain_values = if spec.x_lim.is_some() {
         Vec::new()
     } else {
-        let mut extra =
-            compute_bar_label_headroom(&normalized_values, ValueLabelHeadroom::Disabled, "values")?;
+        let mut extra = compute_bar_label_headroom(&normalized_values, headroom, "values")?;
         extra.extend(collect_mark_domain_values(&spec.marks)?);
         extra
     };
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
-    let HorizontalLabelPads {
-        left_pad,
-        right_pad,
-        labels: premeasured_labels,
-        missing_glyphs: mut premeasured_missing_glyphs,
-    } = if spec.show_values {
-        premeasure_horizontal_bar_labels(
-            spec.x_lim,
-            normalized_values.len(),
-            resolved_vp,
-            theme,
-            fonts,
-            |baseline_val| {
-                let value_fmt = spec.value_fmt.as_ref();
-                let highlight_index = spec.highlight_index;
-                normalized_values
-                    .iter()
-                    .enumerate()
-                    .map(move |(idx, &val)| {
-                        let weight = if highlight_index == Some(idx) {
-                            TOTAL_LABEL_WEIGHT
-                        } else {
-                            VALUE_LABEL_WEIGHT
-                        };
-                        Ok(PremeasureHorizontalLabelEntry {
-                            text: format_number(val, value_fmt)?,
-                            placement: horizontal_label_placement(val, baseline_val),
-                            weight,
-                        })
-                    })
-            },
-        )?
-    } else {
-        HorizontalLabelPads::default()
-    };
 
     let resolved_colors = match spec.color_mode {
         BarColorMode::Uniform => {
@@ -247,11 +238,13 @@ pub fn render_horizontal_bars(
             ResolvedBarColors::BySign {
                 positive_color,
                 negative_color,
+                zero_color: theme.muted_bar_color,
                 highlight_color,
             }
         }
     };
-    let preset_legend_entries = build_legend_entries(spec, &normalized_values, resolved_colors);
+    let preset_legend_entries =
+        build_legend_entries(spec, &normalized_values, resolved_colors, theme);
     let (legend_entries, legend_loc) = resolve_chart_legend(
         preset_legend_entries,
         &spec.marks,
@@ -277,25 +270,170 @@ pub fn render_horizontal_bars(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: Pt::ZERO,
         bottom_pad: Pt::ZERO,
-        right_pad,
-        left_pad,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
     };
-    apply_growth_arrow_frame_pads(
-        &mut frame_spec,
-        &spec.marks,
-        GrowthArrowPadOptions {
-            primary_labels: GrowthArrowPrimaryLabels::ReservedOrAbsent,
-            clustered_series_count: None,
-        },
-        resolved_vp,
-        theme,
-        fonts,
-        &mut premeasured_missing_glyphs,
-    )?;
 
-    render_cartesian_frame_with_premeasured(
+    let (premeasured_labels, premeasured_missing_glyphs) = match spec.value_label_mode {
+        ValueLabelMode::None => {
+            let mut missing_glyphs = Vec::new();
+            apply_growth_arrow_frame_pads(
+                &mut frame_spec,
+                &spec.marks,
+                GrowthArrowPadOptions {
+                    primary_labels: GrowthArrowPrimaryLabels::ReservedOrAbsent,
+                    clustered_series_count: None,
+                },
+                resolved_vp,
+                theme,
+                fonts,
+                &mut missing_glyphs,
+            )?;
+            (Vec::new(), missing_glyphs)
+        }
+        ValueLabelMode::Outside => {
+            let anchor_pad_pt = match spec.style {
+                BarStyle::Bar => 0.0,
+                BarStyle::Lollipop => max_stem_dot_outer_radius_pt(resolved_vp.is_compact),
+            };
+            let HorizontalLabelPads {
+                left_pad,
+                right_pad,
+                labels,
+                demands,
+                mut missing_glyphs,
+            } = premeasure_horizontal_bar_labels(
+                spec.x_lim,
+                anchor_pad_pt,
+                normalized_values.len(),
+                resolved_vp,
+                theme,
+                fonts,
+                |baseline_val| {
+                    let value_fmt = spec.value_fmt.as_ref();
+                    let overrides = spec.value_labels.as_deref();
+                    let highlight_index = spec.highlight_index;
+                    normalized_values
+                        .iter()
+                        .enumerate()
+                        .map(move |(idx, &val)| {
+                            let weight = if highlight_index == Some(idx) {
+                                TOTAL_LABEL_WEIGHT
+                            } else {
+                                VALUE_LABEL_WEIGHT
+                            };
+                            Ok(PremeasureHorizontalLabelEntry {
+                                text: resolve_override_or_format(overrides, idx, || {
+                                    Ok(format_number(val, value_fmt)?)
+                                })?,
+                                anchor_val: val,
+                                placement: horizontal_label_placement(val, baseline_val),
+                                weight,
+                            })
+                        })
+                },
+            )?;
+            match spec.style {
+                BarStyle::Bar => {
+                    frame_spec.left_pad = left_pad;
+                    frame_spec.right_pad = right_pad;
+                    apply_growth_arrow_frame_pads(
+                        &mut frame_spec,
+                        &spec.marks,
+                        GrowthArrowPadOptions {
+                            primary_labels: GrowthArrowPrimaryLabels::ReservedOrAbsent,
+                            clustered_series_count: None,
+                        },
+                        resolved_vp,
+                        theme,
+                        fonts,
+                        &mut missing_glyphs,
+                    )?;
+                }
+                BarStyle::Lollipop => {
+                    apply_growth_arrow_frame_pads(
+                        &mut frame_spec,
+                        &spec.marks,
+                        GrowthArrowPadOptions {
+                            primary_labels: GrowthArrowPrimaryLabels::HorizontalBarDemands(
+                                &demands,
+                            ),
+                            clustered_series_count: None,
+                        },
+                        resolved_vp,
+                        theme,
+                        fonts,
+                        &mut missing_glyphs,
+                    )?;
+                }
+            }
+            (labels, missing_glyphs)
+        }
+        ValueLabelMode::InsideCenter | ValueLabelMode::InsideEnd => {
+            let mut inside_pre = premeasure_inside_bar_labels(
+                spec.x_lim,
+                normalized_values.len(),
+                resolved_vp,
+                theme,
+                fonts,
+                |baseline_val| {
+                    let value_fmt = spec.value_fmt.as_ref();
+                    let overrides = spec.value_labels.as_deref();
+                    let highlight_index = spec.highlight_index;
+                    normalized_values
+                        .iter()
+                        .enumerate()
+                        .map(move |(idx, &val)| {
+                            let weight = if highlight_index == Some(idx) {
+                                TOTAL_LABEL_WEIGHT
+                            } else {
+                                VALUE_LABEL_WEIGHT
+                            };
+                            Ok(PremeasureInsideEntry {
+                                category_index: idx,
+                                series_index: None,
+                                span: (val != 0.0).then_some((val.min(0.0), val.max(0.0))),
+                                text: resolve_override_or_format(overrides, idx, || {
+                                    Ok(format_number(val, value_fmt)?)
+                                })?,
+                                anchor_val: val,
+                                side: InsideBarProbeSide::Horizontal(horizontal_label_placement(
+                                    val,
+                                    baseline_val,
+                                )),
+                                weight,
+                            })
+                        })
+                },
+            )?;
+            apply_growth_arrow_frame_pads(
+                &mut frame_spec,
+                &spec.marks,
+                GrowthArrowPadOptions {
+                    primary_labels: GrowthArrowPrimaryLabels::InsideBarFallback(
+                        InsideBarFallbackProbe {
+                            mode: spec.value_label_mode,
+                            entries: &inside_pre.probe_entries,
+                            clustered_inner_fill_ratio: None,
+                            bottom_tick_mark_len: 0.0,
+                        },
+                    ),
+                    clustered_series_count: None,
+                },
+                resolved_vp,
+                theme,
+                fonts,
+                &mut inside_pre.missing_glyphs,
+            )?;
+            (inside_pre.labels, inside_pre.missing_glyphs)
+        }
+    };
+
+    let mut value_label_stats: Option<ChartValueLabelStats> = None;
+    let mut output = render_cartesian_frame_with_premeasured(
         &frame_spec,
         viewport,
         theme,
@@ -309,8 +447,35 @@ pub fn render_horizontal_bars(
                 ctx.clip_state = ChartClipState::Clipped;
             }
             let baseline_val = 0.0_f64.clamp(bounds.d_min, bounds.d_max);
-            let x_zero_anchor = HorizontalBarAnchor::BaselineX(ctx.value_scale.map(baseline_val)?);
+            let x_zero = ctx.value_scale.map(baseline_val)?;
+            let x_zero_anchor = HorizontalBarAnchor::BaselineX(x_zero);
+            let x_zero_geom_anchor = ChartGeometryAnchor::BaselineX(x_zero);
             let bar_h = ctx.category_scale.band_width();
+            let lollipop_geom = match spec.style {
+                BarStyle::Bar => None,
+                BarStyle::Lollipop => {
+                    let stem_w_pt = stem_width_pt(ctx.resolved_viewport);
+                    let dot_r_pt = resolve_stem_dot_radius(
+                        ctx.resolved_viewport,
+                        bar_h,
+                        "lollipop.dot_radius",
+                    )?;
+                    let halo_stroke = ChartStroke {
+                        color: ctx.theme.marker_halo_color,
+                        width: pt_non_neg_from_f64(
+                            "lollipop.dot_stroke_width",
+                            DOT_STROKE_WIDTH_PT,
+                        )?,
+                        style: StrokeStyle::Solid,
+                    };
+                    let dot_outer_r = if dot_r_pt.is_positive() {
+                        f64::from(dot_r_pt.get()) + 0.5 * DOT_STROKE_WIDTH_PT
+                    } else {
+                        0.0
+                    };
+                    Some((stem_w_pt, dot_r_pt, halo_stroke, dot_outer_r))
+                }
+            };
 
             let family_refs: Vec<&str> =
                 ctx.theme.font_families.iter().map(String::as_str).collect();
@@ -327,9 +492,22 @@ pub fn render_horizontal_bars(
                 ..value_label_style
             };
 
+            let mut inside_occluders = if spec.value_label_mode.is_inside() {
+                collect_fixed_mark_marker_obstacles(ctx, &spec.marks)?
+            } else {
+                Vec::new()
+            };
+            if spec.value_label_mode.is_inside()
+                && let Some(legend_card) = ctx.legend_card_box
+            {
+                inside_occluders.push(Aabb::from_rect(legend_card));
+            }
+
             let mut label_boxes = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
             let mut series_obstacles = SeriesObstacles::default();
+            let mut inside_count = 0_usize;
+            let mut outside_count = 0_usize;
 
             for (idx, &val) in normalized_values.iter().enumerate() {
                 let bar_y =
@@ -358,68 +536,200 @@ pub fn render_horizontal_bars(
                 let target = ChartTarget::Bar {
                     category_index: idx,
                 };
-                let drawn_bar = if val != 0.0 {
-                    bounds.emit_bar_rect(
-                        ctx,
-                        HorizontalBarRect {
-                            y: bar_y,
-                            height: bar_h,
-                            lo: val.min(0.0),
-                            hi: val.max(0.0),
-                            color,
-                            target: target.clone(),
-                            anchor: x_zero_anchor,
-                        },
-                        &mut series_obstacles,
-                    )?
-                } else {
-                    None
+                let (drawn_bar, label_extra_offset_pt) = match lollipop_geom {
+                    None => {
+                        let drawn = if val != 0.0 {
+                            bounds.emit_bar_rect(
+                                ctx,
+                                HorizontalBarRect {
+                                    y: bar_y,
+                                    height: bar_h,
+                                    lo: val.min(0.0),
+                                    hi: val.max(0.0),
+                                    color,
+                                    target: target.clone(),
+                                    anchor: x_zero_anchor,
+                                },
+                                &mut series_obstacles,
+                            )?
+                        } else {
+                            None
+                        };
+                        (drawn, 0.0)
+                    }
+                    Some((stem_w_pt, dot_r_pt, halo_stroke, dot_outer_r)) => {
+                        if val != 0.0 {
+                            let vis_lo = val.min(0.0).clamp(bounds.d_min, bounds.d_max);
+                            let vis_hi = val.max(0.0).clamp(bounds.d_min, bounds.d_max);
+                            if vis_hi > vis_lo {
+                                let x0 = ctx.value_scale.map(baseline_val)?;
+                                let x1 =
+                                    ctx.value_scale.map(val.clamp(bounds.d_min, bounds.d_max))?;
+                                if x0 != x1 {
+                                    ctx.clipped_primitives.push(ChartPrimitive::tagged_one(
+                                        ChartTag::target(
+                                            target.clone(),
+                                            ChartPart::Shape,
+                                            Some(x_zero_geom_anchor),
+                                        ),
+                                        ChartPrimitive::Line {
+                                            start: Point { x: x0, y: bar_cy },
+                                            end: Point { x: x1, y: bar_cy },
+                                            stroke: ChartStroke {
+                                                color,
+                                                width: stem_w_pt,
+                                                style: StrokeStyle::Solid,
+                                            },
+                                        },
+                                    ));
+                                    let cy_f64 = f64::from(bar_cy.get());
+                                    series_obstacles.segments.push(Segment2D {
+                                        x1: f64::from(x0.get()),
+                                        y1: cy_f64,
+                                        x2: f64::from(x1.get()),
+                                        y2: cy_f64,
+                                    });
+                                }
+                            }
+                        }
+                        let dot_emitted =
+                            if dot_r_pt.is_positive() && val >= bounds.d_min && val <= bounds.d_max
+                            {
+                                let cx_pt = ctx.value_scale.map(val)?;
+                                let center = Point {
+                                    x: cx_pt,
+                                    y: bar_cy,
+                                };
+                                ctx.series_unclipped_primitives
+                                    .push(ChartPrimitive::tagged_one(
+                                        ChartTag::target(
+                                            target.clone(),
+                                            ChartPart::Marker,
+                                            Some(ChartGeometryAnchor::Center(center)),
+                                        ),
+                                        ChartPrimitive::Circle {
+                                            center,
+                                            radius: dot_r_pt,
+                                            fill: Some(color),
+                                            stroke: Some(halo_stroke),
+                                        },
+                                    ));
+                                let cx = f64::from(cx_pt.get());
+                                let cy = f64::from(bar_cy.get());
+                                series_obstacles.rects.push(Aabb::from_ltrb(
+                                    cx - dot_outer_r,
+                                    cy - dot_outer_r,
+                                    cx + dot_outer_r,
+                                    cy + dot_outer_r,
+                                ));
+                                true
+                            } else {
+                                false
+                            };
+                        (None, if dot_emitted { dot_outer_r } else { 0.0 })
+                    }
                 };
                 let own_rects = BarObstacleSpan::new(obs_start, series_obstacles.rects.len());
 
-                if spec.show_values {
+                if spec.value_label_mode.is_enabled() {
                     let (label_weight, label_style) = if is_highlighted {
                         (TOTAL_LABEL_WEIGHT, &highlight_label_style)
                     } else {
                         (VALUE_LABEL_WEIGHT, &value_label_style)
                     };
-                    let (text, metrics) = resolve_bar_label(
+                    let measured = resolve_bar_label(
                         premeasured_labels.get(idx),
-                        || Ok(format_number(val, spec.value_fmt.as_ref())?),
+                        || {
+                            resolve_override_or_format(spec.value_labels.as_deref(), idx, || {
+                                Ok(format_number(val, spec.value_fmt.as_ref())?)
+                            })
+                        },
                         ctx,
                         label_style,
                     )?;
                     let placement = horizontal_label_placement(val, baseline_val);
-                    label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
-                        bar_rect: BarHostRect::from_option(drawn_bar),
-                        own_rects,
-                        bar_color: color,
-                        placement: BarLabelPlacement::Horizontal {
-                            placement,
-                            y: bar_cy,
-                            inner_obstacle_x: None,
-                        },
-                        metrics,
-                        color: ctx.theme.label_color,
-                    }));
-                    emit_horizontal_bar_label(
-                        ctx,
-                        HorizontalBarLabel {
-                            y: bar_cy,
-                            anchor_val: val,
-                            placement,
-                            weight: label_weight,
-                            x_field: "value_label.x",
-                            text,
-                            metrics,
-                            target,
-                        },
-                        &mut label_boxes,
-                    )?;
+                    let placed_inside = match (spec.value_label_mode, drawn_bar) {
+                        (ValueLabelMode::InsideCenter, Some(bar_aabb)) => {
+                            try_emit_inside_bar_value_label(
+                                ctx,
+                                InsideBarValueLabel {
+                                    vis_aabb: bar_aabb,
+                                    own_rects,
+                                    bar_color: color,
+                                    weight: label_weight,
+                                    placement: InsideBarLabelPlacement::Center,
+                                    measured: &measured,
+                                    occluders: &inside_occluders,
+                                    target: target.clone(),
+                                },
+                                &mut label_boxes,
+                                &mut label_hosts,
+                            )?
+                        }
+                        (ValueLabelMode::InsideEnd, Some(bar_aabb)) => {
+                            try_emit_inside_bar_value_label(
+                                ctx,
+                                InsideBarValueLabel {
+                                    vis_aabb: bar_aabb,
+                                    own_rects,
+                                    bar_color: color,
+                                    weight: label_weight,
+                                    placement: InsideBarLabelPlacement::HorizontalEnd(placement),
+                                    measured: &measured,
+                                    occluders: &inside_occluders,
+                                    target: target.clone(),
+                                },
+                                &mut label_boxes,
+                                &mut label_hosts,
+                            )?
+                        }
+                        (
+                            ValueLabelMode::None
+                            | ValueLabelMode::Outside
+                            | ValueLabelMode::InsideCenter
+                            | ValueLabelMode::InsideEnd,
+                            _,
+                        ) => false,
+                    };
+                    if placed_inside {
+                        inside_count += 1;
+                    } else {
+                        outside_count += 1;
+                        label_hosts.push(PrimaryBarLabelHost::Relocatable(BarLabelHost {
+                            bar_rect: BarHostRect::from_option(drawn_bar),
+                            own_rects,
+                            bar_color: color,
+                            placement: BarLabelPlacement::Horizontal {
+                                placement,
+                                y: bar_cy,
+                                inner_obstacle_x: None,
+                            },
+                            metrics: measured.block,
+                            color: ctx.theme.label_color,
+                        }));
+                        emit_horizontal_bar_label(
+                            ctx,
+                            HorizontalBarLabel {
+                                y: bar_cy,
+                                anchor_val: val,
+                                placement,
+                                weight: label_weight,
+                                extra_offset_pt: label_extra_offset_pt,
+                                x_field: "value_label.x",
+                                measured,
+                                target,
+                            },
+                            &mut label_boxes,
+                        )?;
+                    }
                 }
             }
 
-            let collision_prefix = if spec.show_values {
+            if spec.value_label_mode.is_inside() && inside_count + outside_count > 0 {
+                value_label_stats = Some(ChartValueLabelStats::new(inside_count, outside_count)?);
+            }
+
+            let collision_prefix = if spec.value_label_mode.is_enabled() {
                 "chart value labels overlap"
             } else {
                 "chart labels overlap"
@@ -432,19 +742,32 @@ pub fn render_horizontal_bars(
                 &mut label_boxes,
                 &series_obstacles,
                 PrimaryOverlayContext {
-                    bar_label_hosts: spec.show_values.then_some(label_hosts.as_slice()),
+                    bar_label_hosts: spec
+                        .value_label_mode
+                        .is_enabled()
+                        .then_some(label_hosts.as_slice()),
                     ..PrimaryOverlayContext::default()
                 },
             )
         },
-    )
+    )?;
+    output.scene.value_labels = value_label_stats;
+    Ok(output)
 }
 
 fn build_legend_entries(
     spec: &HorizontalBarsInput,
     values: &[f64],
     colors: ResolvedBarColors,
+    theme: &ChartTheme,
 ) -> Vec<LegendEntry> {
+    let swatch = match spec.style {
+        BarStyle::Bar => LegendSwatch::Box,
+        BarStyle::Lollipop => LegendSwatch::Marker {
+            shape: ChartMarkerShape::Circle,
+            stroke: Some(theme.marker_halo_color),
+        },
+    };
     let mut entries = Vec::new();
     match colors {
         ResolvedBarColors::Uniform {
@@ -457,20 +780,21 @@ fn build_legend_entries(
                 entries.push(LegendEntry {
                     label: highlight_label.clone(),
                     color: highlight_color,
-                    swatch: LegendSwatch::Box,
+                    swatch,
                 });
             }
             if let Some(bar_label) = &spec.bar_label {
                 entries.push(LegendEntry {
                     label: bar_label.clone(),
                     color: bar_color,
-                    swatch: LegendSwatch::Box,
+                    swatch,
                 });
             }
         }
         ResolvedBarColors::BySign {
             positive_color,
             negative_color,
+            zero_color: _,
             highlight_color,
         } => {
             if spec.highlight_index.is_some()
@@ -479,7 +803,7 @@ fn build_legend_entries(
                 entries.push(LegendEntry {
                     label: highlight_label.clone(),
                     color: highlight_color,
-                    swatch: LegendSwatch::Box,
+                    swatch,
                 });
             }
             let has_positive = values.iter().any(|&v| v > 0.0);
@@ -488,14 +812,14 @@ fn build_legend_entries(
                 entries.push(LegendEntry {
                     label: positive_label.clone(),
                     color: positive_color,
-                    swatch: LegendSwatch::Box,
+                    swatch,
                 });
             }
             if has_negative && let Some(negative_label) = &spec.negative_label {
                 entries.push(LegendEntry {
                     label: negative_label.clone(),
                     color: negative_color,
-                    swatch: LegendSwatch::Box,
+                    swatch,
                 });
             }
         }

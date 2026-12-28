@@ -3,10 +3,10 @@ use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::{
     CalloutMark, ChartClipState, ChartLegendLoc, ChartMark, ChartPrimitive, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, EndLabelMode, HorizontalBarsInput, LineSeriesInput,
-    MultiScenarioLinesInput, ReferenceLineMark, SeriesMarker, TimelineBarsInput, ValueDomainMode,
-    collect_mark_domain_values, render_horizontal_bars, render_multi_scenario_lines,
-    render_timeline_bars,
+    ChartTextBaseline, ChartViewport, EndLabelMode, HorizontalBarsInput, LineGapMode,
+    LineSeriesInput, MultiScenarioLinesInput, ReferenceLineMark, SeriesMarker, TimelineBarsInput,
+    ValueDomainMode, collect_mark_domain_values, render_horizontal_bars,
+    render_multi_scenario_lines, render_timeline_bars,
 };
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt};
@@ -33,6 +33,9 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
             value: 260.0,
             text: "Stretch".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ];
     assert_eq!(
@@ -42,6 +45,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
 
     // 1. `timelineBars`: marks exceeding primary bar max (140 -> 300) expand auto-domain cleanly.
     let tb_input = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24"]
             .into_iter()
             .map(str::to_owned)
@@ -55,11 +59,14 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: marks_high.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_tb = render_timeline_bars(&tb_input, vp, &theme, &shaper).unwrap();
     assert!(
@@ -108,6 +115,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
     // and default referenceLine uses Dashed + theme.reference_line_color (`0.75pt` in compact viewport).
     let compact_vp = ChartViewport::new(pt(280.0), pt(175.0)).unwrap();
     let msl_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Core".to_owned(),
@@ -115,12 +123,15 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         domain_mode: Some(ValueDomainMode::AutoFit),
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -132,6 +143,7 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_msl = render_multi_scenario_lines(&msl_input, compact_vp, &theme, &shaper).unwrap();
     assert!(
@@ -181,6 +193,9 @@ fn s21_scenario_5_mark_auto_domain_extents_reference_line_and_ylim_clipping() {
                 value: -1e308,
                 text: "Ghost Low".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
         ..tb_input
@@ -219,6 +234,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
     // `UpperRight` `legend_card_box` shifts to open `LeftAbove` (`Start`, `Alphabetic`), and flips
     // to `RightBelow` (`End`, `Hanging`) when `LeftAbove` is also obstructed by series geometry.
     let base_ref_flip = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Series Alpha".to_owned(),
@@ -226,12 +242,15 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperRight),
@@ -243,6 +262,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_flip = render_multi_scenario_lines(&base_ref_flip, vp, &theme, &shaper).unwrap();
     assert!(
@@ -302,6 +322,8 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
         color: None,
         line_style: None,
         marker: SeriesMarker::Circle,
+        emphasis: crate::spec::SeriesEmphasis::Secondary,
+        marker_placement: None,
     }];
     let out_below = render_multi_scenario_lines(&both_top_blocked, vp, &theme, &shaper).unwrap();
     assert!(out_below.diagnostics.is_empty());
@@ -341,6 +363,7 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
 
     // (b) `multiScenarioLines` explicit `domain_mode: Some(ValueDomainMode::ZeroAnchored)` vs default `AutoFit`.
     let autofit_spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY23", "FY24", "FY25"]
             .into_iter()
             .map(str::to_owned)
@@ -351,17 +374,21 @@ fn s21_secondary_paths_ref_line_legend_card_flip_and_zero_anchored_domain_mode()
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         domain_mode: None, // defaults to AutoFit
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut zero_anchored_spec = autofit_spec.clone();
     zero_anchored_spec.domain_mode = Some(ValueDomainMode::ZeroAnchored);
@@ -415,6 +442,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
     // 1. Ascending timelineBars: right side of y=500 overlaps FY26E/FY27E bars and `$518M` label;
     // left side above FY21..FY24 is open -> chooses LeftAbove with 0 diagnostics.
     let ascending_bars = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E"]
             .into_iter()
             .map(str::to_owned)
@@ -428,7 +456,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         y_lim: Some((0.0, 740.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -439,6 +468,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_bars = render_timeline_bars(&ascending_bars, vp, &theme, &shaper).unwrap();
     assert!(
@@ -453,6 +484,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
     // 2. Ascending multiScenarioLines: right side of y=700 crosses Bull/Base polylines;
     // left side is open -> chooses LeftAbove.
     let ascending_lines = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -472,6 +504,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
                 color: None,
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::TriangleUp,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Base".to_owned(),
@@ -487,6 +521,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
                 color: None,
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(3),
@@ -494,6 +530,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         y_lim: None,
         domain_mode: Some(ValueDomainMode::ZeroAnchored),
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -505,6 +542,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_lines = render_multi_scenario_lines(&ascending_lines, vp, &theme, &shaper).unwrap();
     assert!(out_lines.diagnostics.is_empty());
@@ -515,6 +553,7 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
     // 3. Two unobstructed reference lines at the same value: first takes RightAbove,
     // second dodges first placed ref label into LeftAbove with 0 diagnostics.
     let dual_refs = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -528,7 +567,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -548,6 +588,8 @@ fn reference_line_four_slot_auto_scoring_avoids_bars_lines_legends_and_prior_lab
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_dual = render_timeline_bars(&dual_refs, vp, &theme, &shaper).unwrap();
     assert!(
@@ -621,6 +663,7 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
 
     // Case A: Mid-height reference line across tall bars (reproduces portrait appendix exhibit).
     let occluded = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["2026E", "2027E", "2028E", "2029E", "2030E", "2031E"]
             .into_iter()
             .map(str::to_owned)
@@ -634,7 +677,8 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -645,6 +689,8 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp_wide_short = ChartViewport::new(pt(552.0), pt(120.0)).unwrap();
     let out_occ = render_timeline_bars(&occluded, vp_wide_short, &theme, &shaper).unwrap();
@@ -726,6 +772,7 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
 
     // Case B: Open-air reference line label must NOT emit a backdrop Rect.
     let open_air = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24", "FY25"]
             .into_iter()
             .map(str::to_owned)
@@ -739,7 +786,8 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: Some((0.0, 500.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -750,6 +798,8 @@ fn reference_line_label_emits_callout_fill_backdrop_only_when_overlapping_series
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp_reg = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
     let out_open = render_timeline_bars(&open_air, vp_reg, &theme, &shaper).unwrap();
@@ -780,6 +830,7 @@ fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
 
     // Reproduces 4:5 revenue chart where y=750 reference line passes directly through `$718`.
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -793,7 +844,8 @@ fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: Some((0.0, 1000.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -813,6 +865,8 @@ fn reference_line_stroke_breaks_around_intersecting_bar_value_labels() {
                 line_style: Some(StrokeStyle::Dotted),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let vp = ChartViewport::new(pt(468.0), pt(260.0)).unwrap();
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -908,6 +962,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let ref_mid_color = rgb(220, 38, 38);
     let ref_edge_color = rgb(16, 185, 129);
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Alpha", "Beta", "Gamma"]
             .into_iter()
             .map(str::to_owned)
@@ -926,7 +981,8 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -952,6 +1008,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
@@ -1033,6 +1090,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     let break_color = rgb(185, 28, 28);
     let prior_color = rgb(37, 99, 235);
     let hb_break = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Top", "Middle", "Bottom"]
             .into_iter()
             .map(str::to_owned)
@@ -1051,7 +1109,8 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1072,6 +1131,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
                 line_style: Some(StrokeStyle::Solid),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_break = render_horizontal_bars(&hb_break, vp, &theme, &shaper).unwrap();
     let break_plot = out_break.scene.plot_box;
@@ -1142,6 +1202,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     // 3. When all 4 slots overlap wide bars, emits opaque callout_fill backdrop pill (`radius = 1.5pt`).
     //    Also covers fallback to BottomRight when top half is occupied by full-width bars.
     let hb_bottom_clear = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["TopFull", "BotShort"]
             .into_iter()
             .map(str::to_owned)
@@ -1160,7 +1221,8 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1170,6 +1232,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let bot_vp = ChartViewport::new(pt(460.0), pt(105.0)).unwrap();
     let out_bot = render_horizontal_bars(&hb_bottom_clear, bot_vp, &theme, &shaper).unwrap();
@@ -1187,6 +1250,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     // All-full dense bars force series_overlap_score > 0 across all 4 slots -> backdrop pill emitted.
     let tight_vp = ChartViewport::new(pt(420.0), pt(105.0)).unwrap();
     let hb_all_full = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["R1", "R2", "R3", "R4", "R5"]
             .into_iter()
             .map(str::to_owned)
@@ -1205,7 +1269,8 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1215,6 +1280,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_full = render_horizontal_bars(&hb_all_full, tight_vp, &theme, &shaper).unwrap();
     let has_backdrop =
@@ -1237,6 +1303,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     //    and a full-width top bar eliminates TopLeft (series_overlap > 0), leaving BottomLeft clear.
     let reg_bl_vp = ChartViewport::new(pt(460.0), pt(220.0)).unwrap();
     let hb_bl = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["R0", "R1", "R2", "R3", "R4", "R5"]
             .into_iter()
             .map(str::to_owned)
@@ -1255,7 +1322,8 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1265,6 +1333,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_bl = render_horizontal_bars(&hb_bl, reg_bl_vp, &theme, &shaper).unwrap();
     assert!(out_bl.diagnostics.is_empty(), "{:?}", out_bl.diagnostics);
@@ -1289,6 +1358,7 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
     //    (`3.0`, narrower than `"$3M"`) so inside-bar relocation cannot fit and fallback stroke
     //    gap breaking runs directly.
     let base_pad = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Top", "Mid", "Bot"]
             .into_iter()
             .map(str::to_owned)
@@ -1307,10 +1377,12 @@ fn c03_scenario_2_horizontal_reference_line_geometry_breaking_slots_and_clipping
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_pad_base = render_horizontal_bars(&base_pad, reg_bl_vp, &theme, &shaper).unwrap();
     let pad_plot = out_pad_base.scene.plot_box;
@@ -1402,6 +1474,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     // Place a pointMarker anchored at y=50 on a referenceLine at y=50 so its inline label crosses
     // adjacent reference lines, verifying deferred gap-breaking AND z-order before pointMarker shape.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         series: vec![LineSeriesInput {
             name: "S".to_owned(),
@@ -1409,12 +1482,15 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -1445,6 +1521,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
                 color: Some(pm_color),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(
         &input,
@@ -1545,6 +1622,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     let ref_bot = rgb(160, 70, 20);
     let ref_b = rgb(30, 90, 190);
     let band_ref_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         series: vec![LineSeriesInput {
             name: "S".to_owned(),
@@ -1552,12 +1630,15 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -1597,6 +1678,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
                 edge_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let br_vp = ChartViewport::new(pt(360.0), pt(140.0)).unwrap();
     let out_br = render_multi_scenario_lines(&band_ref_input, br_vp, &theme, &shaper).unwrap();
@@ -1682,6 +1764,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     let h_ref_color = rgb(185, 35, 35);
     let h_pm_color = rgb(20, 120, 90);
     let h_input = crate::charts::HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["R1".to_owned(), "R2".to_owned(), "R3".to_owned()],
         values: vec![10.0, 12.0, 8.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -1697,7 +1780,8 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -1731,6 +1815,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
                 color: Some(h_pm_color),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let h_out = crate::charts::render_horizontal_bars(
         &h_input,
@@ -1793,6 +1878,7 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
     let z_pm = rgb(20, 130, 80);
     let z_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![30.0, 60.0, 45.0],
             forecast_start: None,
@@ -1803,7 +1889,8 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
             axis_label: None,
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -1835,6 +1922,8 @@ fn polish_scenario_10_ref_line_obstacles_and_deferred_gap_breaking() {
                     edge_style: Some(StrokeStyle::Dashed),
                 }),
             ],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         ChartViewport::new(pt(360.0), pt(220.0)).unwrap(),
         &theme,
@@ -1893,6 +1982,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
     //    with inline label `"Comm 6.50%"`: `"6.00%"` relocates inside bar (`End` anchor, weight
     //    600, WCAG contrasting ink), leaving `0.065` 1 unbroken segment and zero collisions.
     let hb_pos = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Buy CHC Ind", "Build Small", "Build Large", "Resi BTR"]
             .into_iter()
             .map(str::to_owned)
@@ -1911,7 +2001,8 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
         axis_label: Some("Net Yield (%)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("{:.2%}").unwrap()),
         x_lim: Some((0.0, 0.080)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1921,6 +2012,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_pos = render_horizontal_bars(&hb_pos, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1977,6 +2069,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
     // 2. Symmetric negative bar (`-6.00%`) crossing vertical `referenceLine(-0.065)` flips inside
     //    with `ChartTextAnchor::Start`, contrasting ink, and unbroken reference line.
     let hb_neg = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Auckland", "Wellington", "Hamilton"]
             .into_iter()
             .map(str::to_owned)
@@ -1995,7 +2088,8 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:+.2%}").unwrap()),
         x_lim: Some((-0.080, 0.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -2005,6 +2099,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_neg = render_horizontal_bars(&hb_neg, vp, &theme, &shaper).unwrap();
     assert!(out_neg.diagnostics.is_empty(), "{:?}", out_neg.diagnostics);
@@ -2030,17 +2125,19 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
                 name: "FY25".to_owned(),
                 values: vec![60.0, 30.0],
                 color: Some(rgb(30, 58, 138)),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "FY26".to_owned(),
                 values: vec![35.0, 25.0],
                 color: Some(rgb(15, 118, 110)),
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.1f}%").unwrap()),
         x_lim: Some((0.0, 80.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![ChartMark::ReferenceLine(ReferenceLineMark {
@@ -2050,6 +2147,7 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ghb = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
     assert!(out_ghb.diagnostics.is_empty(), "{:?}", out_ghb.diagnostics);
@@ -2117,6 +2215,9 @@ fn fb008_horizontal_bar_labels_relocate_inside_bar_off_vertical_reference_line()
         value: 0.0600,
         text: "Buy stabilized".to_owned(),
         color: Some(rgb(217, 119, 6)),
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     }));
     let out_co = render_horizontal_bars(&hb_with_callout, vp, &theme, &shaper).unwrap();
     assert!(

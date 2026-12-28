@@ -4,6 +4,230 @@ use serde::{Deserialize, Serialize};
 
 use crate::spec::node::StrokeStyle;
 
+/// Binary visibility toggle for Cartesian and XY chart chrome elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartVisibility {
+    Visible,
+    Hidden,
+}
+
+impl ChartVisibility {
+    /// Default value for chrome elements visible by default (`valueAxis`, `gridlines`, spines, `zeroBaseline`).
+    pub const fn default_visible() -> Self {
+        Self::Visible
+    }
+
+    /// Default value for opt-in chrome elements (`tickMarks`).
+    pub const fn default_hidden() -> Self {
+        Self::Hidden
+    }
+
+    /// Returns `true` when this visibility is `Visible`.
+    pub const fn is_visible(&self) -> bool {
+        match self {
+            Self::Visible => true,
+            Self::Hidden => false,
+        }
+    }
+
+    /// Returns `true` when this visibility is `Hidden`.
+    pub const fn is_hidden(&self) -> bool {
+        match self {
+            Self::Visible => false,
+            Self::Hidden => true,
+        }
+    }
+}
+
+/// Interior gridline orientation mode for dual-linear XY charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XyGridlinesMode {
+    #[default]
+    Both,
+    Horizontal,
+    Vertical,
+    None,
+}
+
+impl XyGridlinesMode {
+    /// Returns `true` when this mode is the default `Both`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Horizontal | Self::Vertical | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when horizontal (Y-tick) gridlines are enabled.
+    pub(crate) const fn show_horizontal(self) -> bool {
+        match self {
+            Self::Both | Self::Horizontal => true,
+            Self::Vertical | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when vertical (X-tick) gridlines are enabled.
+    pub(crate) const fn show_vertical(self) -> bool {
+        match self {
+            Self::Both | Self::Vertical => true,
+            Self::Horizontal | Self::None => false,
+        }
+    }
+}
+
+/// Interior zero-baseline orientation mode for dual-linear XY charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XyZeroBaselineMode {
+    #[default]
+    Both,
+    Horizontal,
+    Vertical,
+    None,
+}
+
+impl XyZeroBaselineMode {
+    /// Returns `true` when this mode is the default `Both`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Horizontal | Self::Vertical | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when the horizontal (`y = 0`) zero baseline is enabled.
+    pub(crate) const fn show_horizontal(self) -> bool {
+        match self {
+            Self::Both | Self::Horizontal => true,
+            Self::Vertical | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when the vertical (`x = 0`) zero baseline is enabled.
+    pub(crate) const fn show_vertical(self) -> bool {
+        match self {
+            Self::Both | Self::Vertical => true,
+            Self::Horizontal | Self::None => false,
+        }
+    }
+}
+
+/// Short outward tick-mark orientation mode for dual-linear XY charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XyTickMarksMode {
+    Both,
+    X,
+    Y,
+    #[default]
+    None,
+}
+
+impl XyTickMarksMode {
+    /// Returns `true` when this mode is the default `None`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Both | Self::X | Self::Y => false,
+        }
+    }
+
+    /// Returns `true` when X-axis tick marks are enabled.
+    pub(crate) const fn show_x(self) -> bool {
+        match self {
+            Self::Both | Self::X => true,
+            Self::Y | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when Y-axis tick marks are enabled.
+    pub(crate) const fn show_y(self) -> bool {
+        match self {
+            Self::Both | Self::Y => true,
+            Self::X | Self::None => false,
+        }
+    }
+}
+
+/// Placement edge for horizontal Cartesian and dual-linear XY X-axes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum XAxisPosition {
+    #[default]
+    Bottom,
+    Top,
+}
+
+impl XAxisPosition {
+    /// Returns `true` when this position is the default `Bottom`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Bottom => true,
+            Self::Top => false,
+        }
+    }
+}
+
+/// Unit affix repetition policy on numeric value-axis ticks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TickUnitMode {
+    #[default]
+    All,
+    TopOnly,
+}
+
+impl TickUnitMode {
+    /// Returns `true` when this mode is the default `All`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::TopOnly => false,
+        }
+    }
+}
+
+/// Visual hierarchy tier for line series (`multiScenarioLines`, `xyLines`, and `lineOverlay`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SeriesEmphasis {
+    Primary,
+    #[default]
+    Secondary,
+    Muted,
+}
+
+impl SeriesEmphasis {
+    /// Returns `true` when this emphasis tier is the default `Secondary`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Secondary => true,
+            Self::Primary | Self::Muted => false,
+        }
+    }
+}
+
+/// Which points along a line series receive point markers when `marker != "none"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkerPlacement {
+    All,
+    Last,
+    Endpoints,
+}
+
+/// Per-bar highlight group for `timelineBars` charts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BarHighlightSpec {
+    pub indices: Vec<u32>,
+    pub color: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 /// Placement of the chart legend relative to the plot area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +321,26 @@ pub enum ValueDomainMode {
     AutoFit,
 }
 
+/// Numeric axis scale transformation mode for dual-numeric XY charts (`scatter`, `bubble`,
+/// `xyLines`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NumericScaleKind {
+    #[default]
+    Linear,
+    Log10,
+}
+
+impl NumericScaleKind {
+    /// Returns `true` when this scale kind is the default `Linear`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Linear => true,
+            Self::Log10 => false,
+        }
+    }
+}
+
 /// Direct endpoint label mode for line-series charts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +357,141 @@ impl EndLabelMode {
         match self {
             Self::NameAndValue => true,
             Self::Name | Self::None => false,
+        }
+    }
+
+    /// Returns `true` when this mode is `None`.
+    pub const fn is_none(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::NameAndValue | Self::Name => false,
+        }
+    }
+}
+
+const fn default_end_labels_none() -> EndLabelMode {
+    EndLabelMode::None
+}
+
+/// Visual geometry style for single-series bar charts (`timelineBars`, `horizontalBars`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BarStyle {
+    #[default]
+    Bar,
+    Lollipop,
+}
+
+impl BarStyle {
+    /// Returns `true` when this style is the default `Bar`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Bar => true,
+            Self::Lollipop => false,
+        }
+    }
+}
+
+/// Visual geometry style for `footballField` valuation range charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FootballFieldStyle {
+    #[default]
+    Bar,
+    Dumbbell,
+}
+
+impl FootballFieldStyle {
+    /// Returns `true` when this style is the default `Bar`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Bar => true,
+            Self::Dumbbell => false,
+        }
+    }
+}
+
+/// Partitioning layout mode for `groupedTreemap` charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapTiling {
+    #[default]
+    Squarified,
+    Columns,
+}
+
+impl TreemapTiling {
+    /// Returns `true` when this tiling is the default `Squarified`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Squarified => true,
+            Self::Columns => false,
+        }
+    }
+}
+
+/// Percentage denominator basis for `groupedTreemap` tile labels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TreemapPercentBase {
+    #[default]
+    Total,
+    Group,
+}
+
+impl TreemapPercentBase {
+    /// Returns `true` when this percentage base is the default `Total`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Total => true,
+            Self::Group => false,
+        }
+    }
+}
+
+/// Visual layout style for the 1:1 `bubble` size legend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BubbleSizeLegendStyle {
+    #[default]
+    Inline,
+    Nested,
+}
+
+/// Curve interpolation strategy for `multiScenarioLines`, `xyLines`, and `lineOverlay`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineInterpolation {
+    #[default]
+    Linear,
+    Smooth,
+}
+
+impl LineInterpolation {
+    /// Returns `true` when this interpolation mode is the default `Linear`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Linear => true,
+            Self::Smooth => false,
+        }
+    }
+}
+
+/// Interior `null` gap handling mode for `multiScenarioLines` charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LineGapMode {
+    #[default]
+    Break,
+    Connect,
+}
+
+impl LineGapMode {
+    /// Returns `true` when this mode is the default `Break`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Break => true,
+            Self::Connect => false,
         }
     }
 }
@@ -132,6 +511,25 @@ impl BarColorMode {
         match self {
             Self::Uniform => true,
             Self::BySign => false,
+        }
+    }
+}
+
+/// Bar fill coloring mode for `footballField` range-bar charts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FootballFieldColorMode {
+    #[default]
+    Uniform,
+    Diverging,
+}
+
+impl FootballFieldColorMode {
+    /// Returns `true` when this mode is the default `Uniform`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Uniform => true,
+            Self::Diverging => false,
         }
     }
 }
@@ -198,6 +596,8 @@ pub struct ChartThemeSpec {
     pub compact_thresholds: ChartCompactThresholdsSpec,
     pub min_plot_size: ChartMinPlotSizeSpec,
     pub typography: ChartTypographySpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_widths: Option<ChartLineWidthsSpec>,
 }
 
 /// Viewport width/height thresholds (`<` selects compact chart typography).
@@ -232,6 +632,23 @@ pub struct ChartTypographyScaleSpec {
 pub struct ChartTypographySpec {
     pub regular: ChartTypographyScaleSpec,
     pub compact: ChartTypographyScaleSpec,
+}
+
+/// Line stroke widths in `pt` for one chart density mode across `SeriesEmphasis` tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartLineWidthScaleSpec {
+    pub primary: f32,
+    pub secondary: f32,
+    pub muted: f32,
+}
+
+/// Regular and compact chart line stroke width scales.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartLineWidthsSpec {
+    pub regular: ChartLineWidthScaleSpec,
+    pub compact: ChartLineWidthScaleSpec,
 }
 
 /// Explicit numeric axis domain limits `[min, max]`.
@@ -366,6 +783,93 @@ pub struct PointMarkerMarkSpec {
     pub color: Option<String>,
 }
 
+/// Direct value-label placement for non-stacked bar presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ValueLabelPlacement {
+    #[default]
+    Outside,
+    InsideCenter,
+    InsideEnd,
+}
+
+/// Visual container style for `callout` overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalloutStyle {
+    #[default]
+    Card,
+    Plain,
+}
+
+impl CalloutStyle {
+    /// Returns `true` when this style is the default `Card`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Card => true,
+            Self::Plain => false,
+        }
+    }
+}
+
+/// Leader line geometry style for `callout` overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalloutLeaderStyle {
+    #[default]
+    Straight,
+    Curved,
+}
+
+impl CalloutLeaderStyle {
+    /// Returns `true` when this leader style is the default `Straight`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Straight => true,
+            Self::Curved => false,
+        }
+    }
+}
+
+/// Pointer triangle attachment mode for `callout` overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CalloutPointer {
+    #[default]
+    None,
+    Anchor,
+    Label,
+}
+
+impl CalloutPointer {
+    /// Returns `true` when this pointer mode is the default `None`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::None => true,
+            Self::Anchor | Self::Label => false,
+        }
+    }
+}
+
+/// Visual label container style for `growthArrow` overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GrowthArrowStyle {
+    #[default]
+    Pill,
+    Plain,
+}
+
+impl GrowthArrowStyle {
+    /// Returns `true` when this style is the default `Pill`.
+    pub const fn is_default(&self) -> bool {
+        match self {
+            Self::Pill => true,
+            Self::Plain => false,
+        }
+    }
+}
+
 /// Targeted point callout overlay mark anchored at `(categoryIndex, value)` on vertical charts
 /// and transposed to `(value, categoryIndex)` on horizontal charts.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -376,10 +880,16 @@ pub struct CalloutMarkSpec {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "CalloutStyle::is_default")]
+    pub style: CalloutStyle,
+    #[serde(default, skip_serializing_if = "CalloutLeaderStyle::is_default")]
+    pub leader_style: CalloutLeaderStyle,
+    #[serde(default, skip_serializing_if = "CalloutPointer::is_default")]
+    pub pointer: CalloutPointer,
 }
 
 /// Stepped growth/delta bracket overlay mark spanning `(startIndex, startValue)` to
-/// `(endIndex, endValue)` with an arrowhead terminating at the end anchor and a bordered pill label.
+/// `(endIndex, endValue)` with an arrowhead terminating at the end anchor and a pill or plain label.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GrowthArrowMarkSpec {
@@ -394,6 +904,8 @@ pub struct GrowthArrowMarkSpec {
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "GrowthArrowStyle::is_default")]
+    pub style: GrowthArrowStyle,
 }
 
 /// Tagged axis binding for a `lineOverlay` mark (`primary` or `secondary` right-hand Y-axis).
@@ -428,6 +940,12 @@ pub struct LineOverlayMarkSpec {
     pub line_style: Option<StrokeStyle>,
     #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
     pub marker: SeriesMarker,
+    #[serde(default, skip_serializing_if = "SeriesEmphasis::is_default")]
+    pub emphasis: SeriesEmphasis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_placement: Option<MarkerPlacement>,
+    #[serde(default, skip_serializing_if = "LineInterpolation::is_default")]
+    pub interpolation: LineInterpolation,
     #[serde(default, skip_serializing_if = "is_false")]
     pub show_values: bool,
 }
@@ -460,11 +978,24 @@ pub struct VarianceBridgeStepSpec {
     pub label: String,
     pub kind: BridgeStepKind,
     pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label: Option<String>,
 }
 
-/// Single named dense bar or area series inside `StackedTimelineBarsSpec`,
-/// `StackedHorizontalBarsSpec`, `GroupedBarsSpec`, `GroupedHorizontalBarsSpec`, and
-/// `StackedAreaSpec`.
+/// Single named dense area series inside `StackedAreaSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AreaSeriesSpec {
+    pub name: String,
+    pub values: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// Single named dense bar series inside `StackedTimelineBarsSpec`, `StackedHorizontalBarsSpec`,
+/// `GroupedBarsSpec`, and `GroupedHorizontalBarsSpec`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BarSeriesSpec {
@@ -472,6 +1003,8 @@ pub struct BarSeriesSpec {
     pub values: Vec<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_labels: Option<Vec<Option<String>>>,
 }
 
 /// Single named sparse line series inside `MultiScenarioLinesSpec`.
@@ -486,6 +1019,10 @@ pub struct LineSeriesSpec {
     pub line_style: Option<StrokeStyle>,
     #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
     pub marker: SeriesMarker,
+    #[serde(default, skip_serializing_if = "SeriesEmphasis::is_default")]
+    pub emphasis: SeriesEmphasis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_placement: Option<MarkerPlacement>,
 }
 
 /// Canonical `timelineBars` chart preset specification.
@@ -494,6 +1031,8 @@ pub struct LineSeriesSpec {
 pub struct TimelineBarsSpec {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    #[serde(default, skip_serializing_if = "BarStyle::is_default")]
+    pub style: BarStyle,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast_start: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -504,6 +1043,8 @@ pub struct TimelineBarsSpec {
     pub actual_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<BarHighlightSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub axis_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -513,11 +1054,42 @@ pub struct TimelineBarsSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_labels: Option<Vec<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -538,14 +1110,48 @@ pub struct StackedTimelineBarsSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_totals")]
     pub show_totals: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_labels: Option<Vec<Option<String>>>,
     #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
     pub segment_labels: SegmentLabelMode,
+    #[serde(
+        default = "default_end_labels_none",
+        skip_serializing_if = "EndLabelMode::is_none"
+    )]
+    pub end_labels: EndLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -565,11 +1171,40 @@ pub struct GroupedBarsSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -590,6 +1225,10 @@ pub struct MultiScenarioLinesSpec {
     pub y_lim: Option<AxisLimitsSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "LineGapMode::is_default")]
+    pub gap_mode: LineGapMode,
+    #[serde(default, skip_serializing_if = "LineInterpolation::is_default")]
+    pub interpolation: LineInterpolation,
     #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
     pub end_labels: EndLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -598,6 +1237,33 @@ pub struct MultiScenarioLinesSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -607,7 +1273,7 @@ pub struct MultiScenarioLinesSpec {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StackedAreaSpec {
     pub categories: Vec<String>,
-    pub series: Vec<BarSeriesSpec>,
+    pub series: Vec<AreaSeriesSpec>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast_start: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -628,6 +1294,33 @@ pub struct StackedAreaSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -658,11 +1351,40 @@ pub struct VarianceBridgeSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub category_tick_step: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -673,6 +1395,8 @@ pub struct VarianceBridgeSpec {
 pub struct HorizontalBarsSpec {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    #[serde(default, skip_serializing_if = "BarStyle::is_default")]
+    pub style: BarStyle,
     #[serde(default, skip_serializing_if = "BarColorMode::is_default")]
     pub color_mode: BarColorMode,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -702,9 +1426,42 @@ pub struct HorizontalBarsSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_labels: Option<Vec<Option<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -724,9 +1481,40 @@ pub struct GroupedHorizontalBarsSpec {
     #[serde(default = "default_show_values")]
     pub show_values: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_label_placement: Option<ValueLabelPlacement>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -745,12 +1533,43 @@ pub struct StackedHorizontalBarsSpec {
     pub x_lim: Option<AxisLimitsSpec>,
     #[serde(default = "default_show_totals")]
     pub show_totals: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_labels: Option<Vec<Option<String>>>,
     #[serde(default, skip_serializing_if = "SegmentLabelMode::is_default")]
     pub segment_labels: SegmentLabelMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -766,6 +1585,10 @@ pub struct FootballFieldRangeSpec {
     pub midpoint: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_color: Option<String>,
 }
 
 /// Canonical `footballField` horizontal valuation range-bar chart preset specification.
@@ -773,12 +1596,24 @@ pub struct FootballFieldRangeSpec {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FootballFieldSpec {
     pub ranges: Vec<FootballFieldRangeSpec>,
+    #[serde(default, skip_serializing_if = "FootballFieldStyle::is_default")]
+    pub style: FootballFieldStyle,
+    #[serde(default, skip_serializing_if = "FootballFieldColorMode::is_default")]
+    pub color_mode: FootballFieldColorMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midpoint_color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub range_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub midpoint_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -795,6 +1630,35 @@ pub struct FootballFieldSpec {
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub value_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub gridlines: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub axis_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub zero_baseline: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_hidden",
+        skip_serializing_if = "ChartVisibility::is_hidden"
+    )]
+    pub tick_marks: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ChartMarkSpec>,
 }
@@ -873,6 +1737,12 @@ pub struct XyCalloutMarkSpec {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "CalloutStyle::is_default")]
+    pub style: CalloutStyle,
+    #[serde(default, skip_serializing_if = "CalloutLeaderStyle::is_default")]
+    pub leader_style: CalloutLeaderStyle,
+    #[serde(default, skip_serializing_if = "CalloutPointer::is_default")]
+    pub pointer: CalloutPointer,
 }
 
 /// Tagged dual-linear XY chart overlay mark union.
@@ -937,10 +1807,44 @@ pub struct ScatterSpec {
     pub x_domain_mode: Option<ValueDomainMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub x_scale: NumericScaleKind,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub y_scale: NumericScaleKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_axis: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyGridlinesMode::is_default")]
+    pub gridlines: XyGridlinesMode,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_spine: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyZeroBaselineMode::is_default")]
+    pub zero_baseline: XyZeroBaselineMode,
+    #[serde(default, skip_serializing_if = "XyTickMarksMode::is_default")]
+    pub tick_marks: XyTickMarksMode,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<XyChartMarkSpec>,
 }
@@ -987,6 +1891,10 @@ pub struct BubbleSpec {
     pub x_domain_mode: Option<ValueDomainMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub x_scale: NumericScaleKind,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub y_scale: NumericScaleKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -996,11 +1904,136 @@ pub struct BubbleSpec {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_legend_loc: Option<BubbleSizeLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub size_legend_style: Option<BubbleSizeLegendStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub fill_opacity: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<ChartLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_axis: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyGridlinesMode::is_default")]
+    pub gridlines: XyGridlinesMode,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_spine: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyZeroBaselineMode::is_default")]
+    pub zero_baseline: XyZeroBaselineMode,
+    #[serde(default, skip_serializing_if = "XyTickMarksMode::is_default")]
+    pub tick_marks: XyTickMarksMode,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<XyChartMarkSpec>,
+}
+
+/// Single `(x, y)` datum inside `XyLineSeriesSpec`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyLinePointSpec {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Single named numeric-X line series inside `XyLinesSpec`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyLineSeriesSpec {
+    pub name: String,
+    pub points: Vec<XyLinePointSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_style: Option<StrokeStyle>,
+    #[serde(default, skip_serializing_if = "SeriesMarker::is_auto")]
+    pub marker: SeriesMarker,
+    #[serde(default, skip_serializing_if = "SeriesEmphasis::is_default")]
+    pub emphasis: SeriesEmphasis,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_placement: Option<MarkerPlacement>,
+}
+
+/// Canonical `xyLines` dual-linear numeric-X multi-series line chart preset specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct XyLinesSpec {
+    pub series: Vec<XyLineSeriesSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_axis_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_value_fmt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_lim: Option<AxisLimitsSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x_domain_mode: Option<ValueDomainMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_domain_mode: Option<ValueDomainMode>,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub x_scale: NumericScaleKind,
+    #[serde(default, skip_serializing_if = "NumericScaleKind::is_default")]
+    pub y_scale: NumericScaleKind,
+    #[serde(default, skip_serializing_if = "LineInterpolation::is_default")]
+    pub interpolation: LineInterpolation,
+    #[serde(default, skip_serializing_if = "EndLabelMode::is_default")]
+    pub end_labels: EndLabelMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_loc: Option<ChartLegendLoc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legend_ncol: Option<u32>,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_axis: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_axis: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyGridlinesMode::is_default")]
+    pub gridlines: XyGridlinesMode,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub x_spine: ChartVisibility,
+    #[serde(
+        default = "ChartVisibility::default_visible",
+        skip_serializing_if = "ChartVisibility::is_visible"
+    )]
+    pub y_spine: ChartVisibility,
+    #[serde(default, skip_serializing_if = "XyZeroBaselineMode::is_default")]
+    pub zero_baseline: XyZeroBaselineMode,
+    #[serde(default, skip_serializing_if = "XyTickMarksMode::is_default")]
+    pub tick_marks: XyTickMarksMode,
+    #[serde(default, skip_serializing_if = "XAxisPosition::is_default")]
+    pub x_axis_position: XAxisPosition,
+    #[serde(default, skip_serializing_if = "TickUnitMode::is_default")]
+    pub tick_units: TickUnitMode,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<XyChartMarkSpec>,
 }
@@ -1348,6 +2381,8 @@ pub struct TreemapSpec {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroupedTreemapSpec {
     pub groups: Vec<TreemapGroupSpec>,
+    #[serde(default, skip_serializing_if = "TreemapTiling::is_default")]
+    pub tiling: TreemapTiling,
     #[serde(default, skip_serializing_if = "TreemapSort::is_default")]
     pub sort: TreemapSort,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1359,11 +2394,15 @@ pub struct GroupedTreemapSpec {
         skip_serializing_if = "TreemapLabelMode::is_default_tile_labels"
     )]
     pub tile_labels: TreemapLabelMode,
+    #[serde(default, skip_serializing_if = "TreemapPercentBase::is_default")]
+    pub tile_percent_base: TreemapPercentBase,
     #[serde(
         default = "TreemapLabelMode::default_group_labels",
         skip_serializing_if = "TreemapLabelMode::is_default_group_labels"
     )]
     pub group_labels: TreemapLabelMode,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_group_totals: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub legend_loc: Option<TreemapLegendLoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1386,6 +2425,7 @@ pub enum ChartSpec {
     FootballField(FootballFieldSpec),
     Scatter(ScatterSpec),
     Bubble(BubbleSpec),
+    XyLines(XyLinesSpec),
     Pie(PieSpec),
     Donut(DonutSpec),
     Sankey(SankeySpec),

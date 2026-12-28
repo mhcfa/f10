@@ -433,10 +433,15 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     let ValidatedChartSpec::FootballField(ref ff) = chart.spec else {
         panic!("expected ValidatedChartSpec::FootballField");
     };
-    assert_eq!(ff.ranges[0].low.to_bits(), 0.0_f64.to_bits());
-    assert_eq!(ff.ranges[0].midpoint.unwrap().to_bits(), 0.0_f64.to_bits());
-    assert_eq!(ff.ranges[1].low.to_bits(), 0.0_f64.to_bits());
-    assert_eq!(ff.ranges[1].high.to_bits(), 0.0_f64.to_bits());
+    let crate::compiler::ingest::chart::ValidatedFootballFieldMode::Uniform { ref ranges, .. } =
+        ff.mode
+    else {
+        panic!("expected ValidatedFootballFieldMode::Uniform");
+    };
+    assert_eq!(ranges[0].low.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ranges[0].midpoint.unwrap().to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ranges[1].low.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(ranges[1].high.to_bits(), 0.0_f64.to_bits());
     assert!(matches!(
         ff.marks[0],
         ValidatedChartMark::ReferenceLine(ref rl) if rl.value.to_bits() == 0.0_f64.to_bits()
@@ -465,7 +470,7 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     for (label_field, spec_obj, expected_path) in [
         (
             "ranges[0].label",
-            json!({ "type": "footballField", "ranges": [{ "label": " \n ", "low": 1.0, "high": 2.0 }] }),
+            json!({ "type": "footballField", "ranges": [{ "label": " \r ", "low": 1.0, "high": 2.0 }] }),
             "pages[0].root.spec.ranges[0].label",
         ),
         (
@@ -686,7 +691,7 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
 
     // 12. legendNcol == 0 -> INVALID_VALUE at `...legendNcol`.
-    let mut bad_ncol = base;
+    let mut bad_ncol = base.clone();
     bad_ncol["pages"][0]["root"]["spec"] = json!({
         "type": "footballField",
         "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }],
@@ -695,6 +700,217 @@ fn c04_scenario_2_football_field_pass1_validation_and_ast_paths() {
     let err = ingest_value(&bad_ncol).unwrap_err();
     assert_eq!(err.code(), ErrorCode::InvalidValue);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.legendNcol"));
+
+    // 13. Diverging mode valid baseline: lowers to `ValidatedFootballFieldMode::Diverging`,
+    //     normalizes `-0.0` to `+0.0`, and accepts per-range lowColor / highColor overrides.
+    let mut div_valid = base.clone();
+    div_valid["pages"][0]["root"]["spec"] = json!({
+        "type": "footballField",
+        "colorMode": "diverging",
+        "ranges": [
+            {
+                "label": "Revenue Growth",
+                "low": -0.0,
+                "high": 140.0,
+                "midpoint": -0.0,
+                "lowColor": "accent",
+                "highColor": "#15803d"
+            },
+            {
+                "label": "Spot",
+                "low": 100.0,
+                "high": 100.0,
+                "midpoint": 100.0
+            }
+        ],
+        "lowColor": "#b91c1c",
+        "highColor": "ink",
+        "midpointColor": "accent",
+        "lowLabel": "Downside",
+        "highLabel": "Upside",
+        "midpointLabel": "Base"
+    });
+    let validated_div = ingest_value(&div_valid).unwrap();
+    let ValidatedNode::Chart(ref div_chart) = validated_div.node(NodeId::new(0)).unwrap().kind
+    else {
+        panic!("expected Chart node");
+    };
+    let ValidatedChartSpec::FootballField(ref div_ff) = div_chart.spec else {
+        panic!("expected ValidatedChartSpec::FootballField");
+    };
+    let crate::compiler::ingest::chart::ValidatedFootballFieldMode::Diverging {
+        ranges: ref div_ranges,
+        low_label: ref div_low_label,
+        high_label: ref div_high_label,
+        ..
+    } = div_ff.mode
+    else {
+        panic!("expected ValidatedFootballFieldMode::Diverging");
+    };
+    assert_eq!(div_ranges.len(), 2);
+    assert_eq!(div_ranges[0].low.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(div_ranges[0].midpoint.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(div_low_label.as_deref(), Some("Downside"));
+    assert_eq!(div_high_label.as_deref(), Some("Upside"));
+
+    // 14. Scenario 3: `colorMode: "uniform"` (omitted or explicit) rejects diverging-only fields
+    //     with `INVALID_CHART` at the exact offending `astPath`.
+    for (spec_obj, expected_path) in [
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }], "lowColor": "#b91c1c" }),
+            "pages[0].root.spec.lowColor",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "uniform", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }], "highColor": "#15803d" }),
+            "pages[0].root.spec.highColor",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }], "lowLabel": "Down" }),
+            "pages[0].root.spec.lowLabel",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0 }], "highLabel": "Up" }),
+            "pages[0].root.spec.highLabel",
+        ),
+        (
+            json!({ "type": "footballField", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "lowColor": "#b91c1c" }] }),
+            "pages[0].root.spec.ranges[0].lowColor",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "uniform", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "highColor": "#15803d" }] }),
+            "pages[0].root.spec.ranges[0].highColor",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart, "{expected_path}");
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 15. Scenario 3: `colorMode: "diverging"` rejects uniform-only fields and missing midpoints
+    //     with `INVALID_CHART` at the exact offending `astPath`.
+    for (spec_obj, expected_path) in [
+        (
+            json!({ "type": "footballField", "colorMode": "diverging", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }], "barColor": "accent" }),
+            "pages[0].root.spec.barColor",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "diverging", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }], "rangeLabel": "Range" }),
+            "pages[0].root.spec.rangeLabel",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "diverging", "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0, "color": "accent" }] }),
+            "pages[0].root.spec.ranges[0].color",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [
+                    { "label": "Ok", "low": 10.0, "high": 20.0, "midpoint": 15.0 },
+                    { "label": "MissingMid", "low": 10.0, "high": 20.0 }
+                ]
+            }),
+            "pages[0].root.spec.ranges[1].midpoint",
+        ),
+        (
+            json!({ "type": "footballField", "colorMode": "diverging", "ranges": [{ "label": "OOB", "low": 10.0, "high": 20.0, "midpoint": 25.0 }] }),
+            "pages[0].root.spec.ranges[0].midpoint",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart, "{expected_path}");
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 16. Eager color & label validation in diverging mode (even on degenerate rows or filtered legends).
+    for (spec_obj, expected_code, expected_path) in [
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "Degen", "low": 10.0, "high": 10.0, "midpoint": 10.0, "lowColor": "missingTok" }]
+            }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.spec.ranges[0].lowColor",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "Degen", "low": 10.0, "high": 10.0, "midpoint": 10.0, "highColor": "#zzzzzz" }]
+            }),
+            ErrorCode::InvalidColor,
+            "pages[0].root.spec.ranges[0].highColor",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }],
+                "lowColor": "missingLow"
+            }),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.spec.lowColor",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "A", "low": 10.0, "high": 20.0, "midpoint": 15.0 }],
+                "highColor": "#badhex"
+            }),
+            ErrorCode::InvalidColor,
+            "pages[0].root.spec.highColor",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "DownOnly", "low": 10.0, "high": 20.0, "midpoint": 20.0 }],
+                "highLabel": "   ",
+                "legendLoc": "none"
+            }),
+            ErrorCode::InvalidValue,
+            "pages[0].root.spec.highLabel",
+        ),
+        (
+            json!({
+                "type": "footballField",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "UpOnly", "low": 10.0, "high": 20.0, "midpoint": 10.0 }],
+                "lowLabel": "Bad\nLabel"
+            }),
+            ErrorCode::ControlCharacter,
+            "pages[0].root.spec.lowLabel",
+        ),
+    ] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = spec_obj;
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), expected_code, "{expected_path}");
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // Non-finite midpoint in diverging mode -> INVALID_VALUE at `...ranges[0].midpoint`.
+    let mut div_nan: DocumentSpec = serde_json::from_value(div_valid).unwrap();
+    let PageEntrySpec::Page(page) = &mut div_nan.pages[0];
+    let Some(NodeSpec::Chart(node)) = &mut page.root else {
+        panic!("expected chart");
+    };
+    let ChartSpec::FootballField(ff_mut) = &mut node.spec else {
+        panic!("expected footballField");
+    };
+    ff_mut.ranges[0].midpoint = Some(f64::NAN);
+    let err = validate_document(&div_nan).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidValue);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.ranges[0].midpoint")
+    );
 }
 
 #[test]
@@ -918,4 +1134,212 @@ fn stacked_horizontal_bars_scenario_2_and_3_pass1_validation_ast_paths_and_value
         err.ast_path(),
         Some("pages[0].root.spec.series[0].values[0]")
     );
+}
+
+#[test]
+fn editorial_tier_1a_pass1_horizontal_chrome_validation() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{ChartVisibility, TickUnitMode, XAxisPosition};
+
+    let base = chart_doc_base();
+
+    let templates = [
+        json!({ "type": "horizontalBars", "categories": ["A", "B"], "values": [10.0, 20.0] }),
+        json!({ "type": "groupedHorizontalBars", "categories": ["A", "B"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({ "type": "stackedHorizontalBars", "categories": ["A", "B"], "series": [{ "name": "S", "values": [10.0, 20.0] }] }),
+        json!({ "type": "footballField", "ranges": [{ "label": "DCF", "low": 10.0, "high": 20.0 }] }),
+    ];
+
+    for template in templates {
+        // Valid: top X-axis + tick marks + tickUnits: topOnly.
+        let mut ok_doc = base.clone();
+        let mut ok_spec = template.clone();
+        ok_spec["xAxisPosition"] = json!("top");
+        ok_spec["tickMarks"] = json!("visible");
+        ok_spec["tickUnits"] = json!("topOnly");
+        ok_spec["gridlines"] = json!("hidden");
+        ok_doc["pages"][0]["root"]["spec"] = ok_spec;
+        let validated = ingest_value(&ok_doc).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected Chart");
+        };
+        let chrome = match &chart.spec {
+            ValidatedChartSpec::HorizontalBars(s) => s.chrome,
+            ValidatedChartSpec::GroupedHorizontalBars(s) => s.chrome,
+            ValidatedChartSpec::StackedHorizontalBars(s) => s.chrome,
+            ValidatedChartSpec::FootballField(s) => s.chrome,
+            other => panic!("unexpected preset {other:?}"),
+        };
+        assert_eq!(chrome.x_axis_position, XAxisPosition::Top);
+        assert_eq!(chrome.tick_marks, ChartVisibility::Visible);
+        assert_eq!(chrome.tick_units, TickUnitMode::TopOnly);
+        assert_eq!(chrome.gridlines, ChartVisibility::Hidden);
+
+        // Invalid: valueAxis: hidden + tickMarks: visible rejected at `...spec.tickMarks`.
+        let mut bad_doc = base.clone();
+        let mut bad_spec = template;
+        bad_spec["valueAxis"] = json!("hidden");
+        bad_spec["tickMarks"] = json!("visible");
+        bad_doc["pages"][0]["root"]["spec"] = bad_spec;
+        let err = ingest_value(&bad_doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.tickMarks"));
+    }
+}
+
+#[test]
+fn lollipop_scenario_1_horizontal_bars_serde_pass1_ordering_and_headroom() {
+    use crate::charts::ValueLabelMode;
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{BarStyle, ChartSpec, HorizontalBarsSpec};
+
+    let base = chart_doc_base();
+
+    // 1. Serde default omission and round-trip.
+    let parsed_default: ChartSpec = serde_json::from_value(json!({
+        "type": "horizontalBars",
+        "categories": ["North", "South"],
+        "values": [40.0, 20.0]
+    }))
+    .unwrap();
+    let ChartSpec::HorizontalBars(ref hb_default) = parsed_default else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb_default.style, BarStyle::Bar);
+    assert!(
+        serde_json::to_value(&parsed_default)
+            .unwrap()
+            .get("style")
+            .is_none()
+    );
+
+    let parsed_lollipop: HorizontalBarsSpec = serde_json::from_value(json!({
+        "categories": ["North"],
+        "values": [40.0],
+        "style": "lollipop"
+    }))
+    .unwrap();
+    assert_eq!(parsed_lollipop.style, BarStyle::Lollipop);
+    assert_eq!(
+        serde_json::to_value(&parsed_lollipop).unwrap()["style"],
+        json!("lollipop")
+    );
+
+    // 2. Unknown runtime `style` -> `INVALID_JSON`.
+    let mut bad_style = base.clone();
+    bad_style["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["North"],
+        "values": [40.0],
+        "style": "dot"
+    });
+    let err = ingest_value(&bad_style).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
+
+    // 3. Valid `lollipop` with omitted or explicit `outside` placement; `insideCenter`/`insideEnd` rejected.
+    for placement in [None, Some("outside")] {
+        let mut doc = base.clone();
+        let mut spec = json!({
+            "type": "horizontalBars",
+            "categories": ["North", "South"],
+            "values": [40.0, -10.0],
+            "style": "lollipop",
+            "colorMode": "bySign",
+            "showValues": true
+        });
+        if let Some(p) = placement {
+            spec["valueLabelPlacement"] = json!(p);
+        }
+        doc["pages"][0]["root"]["spec"] = spec;
+        let validated = ingest_value(&doc).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected Chart");
+        };
+        let ValidatedChartSpec::HorizontalBars(ref hb) = chart.spec else {
+            panic!("expected HorizontalBars");
+        };
+        assert_eq!(hb.style, BarStyle::Lollipop);
+        assert_eq!(hb.value_label_mode, ValueLabelMode::Outside);
+    }
+
+    for bad_placement in ["insideCenter", "insideEnd"] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"] = json!({
+            "type": "horizontalBars",
+            "categories": ["North"],
+            "values": [40.0],
+            "style": "lollipop",
+            "valueLabelPlacement": bad_placement
+        });
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.valueLabelPlacement")
+        );
+    }
+
+    // 4. `showValues: false` + `valueLabelPlacement: "outside"` rejected.
+    let mut hidden_outside = base.clone();
+    hidden_outside["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["North"],
+        "values": [40.0],
+        "style": "lollipop",
+        "showValues": false,
+        "valueLabelPlacement": "outside"
+    });
+    let err = ingest_value(&hidden_outside).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.valueLabelPlacement")
+    );
+
+    // 5. Pass 1 ordering parity with `vertical.rs`: `valueLabelPlacement` and `valueLabels`
+    //    are validated BEFORE `xLim`.
+    let mut ordering_placement = base.clone();
+    ordering_placement["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["North"],
+        "values": [40.0],
+        "style": "lollipop",
+        "valueLabelPlacement": "insideEnd",
+        "xLim": { "min": 50.0, "max": 50.0 }
+    });
+    let err = ingest_value(&ordering_placement).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(
+        err.ast_path(),
+        Some("pages[0].root.spec.valueLabelPlacement")
+    );
+
+    let mut ordering_labels = base.clone();
+    ordering_labels["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["North", "South"],
+        "values": [40.0, 20.0],
+        "valueLabels": ["only-one"],
+        "xLim": { "min": 50.0, "max": 50.0 }
+    });
+    let err = ingest_value(&ordering_labels).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.valueLabels"));
+
+    // 6. Auto-domain 12% headroom enabled for `horizontalBars` lollipop even with `showValues: false`,
+    //    while `style: "bar"` keeps `ValueLabelHeadroom::Disabled`.
+    let mut bar_max = base.clone();
+    bar_max["pages"][0]["root"]["spec"] = json!({
+        "type": "horizontalBars",
+        "categories": ["Max"],
+        "values": [1.45e308],
+        "showValues": false
+    });
+    assert!(ingest_value(&bar_max).is_ok());
+
+    let mut lolli_max = bar_max;
+    lolli_max["pages"][0]["root"]["spec"]["style"] = json!("lollipop");
+    let err = ingest_value(&lolli_max).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values"));
 }

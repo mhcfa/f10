@@ -26,6 +26,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     //    2.75pt compact radius, 0.75pt solid markerHaloColor stroke, strictly after series & refLine.
     let explicit_color = rgb(220, 38, 38);
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 60.0, 50.0],
         forecast_start: None,
@@ -36,7 +37,8 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -65,6 +67,8 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
                 color: Some(explicit_color),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&tb, regular_vp, &theme, &shaper).unwrap();
     let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
@@ -110,6 +114,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     // 2. Horizontal transposition: (value, categoryIndex) exact coordinates.
     let cats: Vec<String> = ["R0", "R1", "R2"].into_iter().map(str::to_owned).collect();
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: cats.clone(),
         values: vec![20.0, 40.0, 30.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -125,7 +130,8 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::PointMarker(PointMarkerMark {
@@ -136,6 +142,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
             label_placement: None,
             color: Some(explicit_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let h_out = render_horizontal_bars(&hb, regular_vp, &theme, &shaper).unwrap();
     let h_plot = h_out.scene.plot_box;
@@ -162,6 +169,7 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
     // 3. Obstacle registration: second pointMarker placed directly north of first forces first's
     //    inline label away from N slot, and a callout avoids a nearby pointMarker obstacle.
     let v_obs = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: cats.clone(),
         values: vec![10.0, 10.0, 10.0],
         forecast_start: None,
@@ -172,7 +180,8 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -198,8 +207,13 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
                 value: 35.0,
                 text: "Note".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let obs_out = render_timeline_bars(&v_obs, regular_vp, &theme, &shaper).unwrap();
     let v_plot = obs_out.scene.plot_box;
@@ -239,6 +253,9 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
             value: 40.0,
             text: "Callout".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..v_obs.clone()
     };
@@ -277,6 +294,9 @@ fn c05_scenario_6_point_marker_rendering_shapes_obstacles_and_inline_labels() {
                 value: 40.0,
                 text: "Callout".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
         ..v_obs.clone()
@@ -366,6 +386,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
     //    Bar is too short for crown placement, so `$18` must shift outward above the diamond halo.
     let marker_color = rgb(23, 120, 108);
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -379,7 +400,8 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
         axis_label: Some("USD Millions".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -391,6 +413,8 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
             label_placement: Some(MarkLabelPlacement::Legend),
             color: Some(marker_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
@@ -452,6 +476,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
 
     // 2. Horizontal horizontalBars: pointMarker right at the bar tip shifts value label clear.
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 60.0, 25.0],
         color_mode: BarColorMode::Uniform,
@@ -467,7 +492,8 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::PointMarker(PointMarkerMark {
@@ -478,6 +504,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
             label_placement: None,
             color: Some(marker_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let h_out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     assert!(h_out.diagnostics.is_empty(), "{:?}", h_out.diagnostics);
@@ -545,17 +572,19 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
                 name: "Short".to_owned(),
                 values: vec![980.0, 1094.0, 1181.0, 1320.0, 1450.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Tall".to_owned(),
                 values: vec![1850.0, 1900.0, 1950.0, 1950.0, 1950.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:,.0f}").unwrap()),
         y_lim: Some((0.0, 2000.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -567,6 +596,7 @@ fn point_marker_relocates_bar_value_labels_and_audits_unresolvable_overlaps() {
             label_placement: None,
             color: Some(marker_color),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let tight_vp = ChartViewport::new(pt(255.0), pt(185.0)).unwrap();
     let tight_out = render_grouped_bars(&blocked_grouped, tight_vp, &theme, &shaper).unwrap();

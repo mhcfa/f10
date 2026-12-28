@@ -11,25 +11,32 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use chart::{
-    AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BridgeStepKind, BubbleSizeLegendLoc,
-    BubbleSpec, CategoryLinePosition, ChartLegendLoc, ChartMarkSpec, ChartMarkerShape,
-    ChartNodeSpec, ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, DonutSpec, EndLabelMode,
-    FootballFieldSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, GroupedTreemapSpec,
-    HorizontalBarsSpec, LineOverlayAxisSpec, MarkLabelPlacement, MultiScenarioLinesSpec,
-    PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode, SankeyNodeLabelMode, SankeySpec,
-    ScatterSpec, SegmentLabelMode, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
-    StackedAreaSpec, StackedHorizontalBarsSpec, StackedTimelineBarsSpec, TimelineBarsSpec,
-    TreemapItemSpec, TreemapLabelMode, TreemapLegendLoc, TreemapSort, TreemapSpec, ValueDomainMode,
-    VarianceBridgeSpec, XyAxis, XyBandSpanSpec, XyChartMarkSpec, resolve_marker_cycle,
+    AreaSeriesSpec, AxisLimitsSpec, BandSpanSpec, BarColorMode, BarSeriesSpec, BarStyle,
+    BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle, BubbleSpec, CalloutLeaderStyle,
+    CalloutPointer, CalloutStyle, CategoryLinePosition, ChartLegendLoc, ChartLineWidthScaleSpec,
+    ChartLineWidthsSpec, ChartMarkSpec, ChartMarkerShape, ChartNodeSpec, ChartSpec, ChartThemeSpec,
+    ChartTypographyScaleSpec, ChartVisibility, DonutSpec, EndLabelMode, FootballFieldColorMode,
+    FootballFieldSpec, FootballFieldStyle, GroupedBarsSpec, GroupedHorizontalBarsSpec,
+    GroupedTreemapSpec, GrowthArrowStyle, HorizontalBarsSpec, LineGapMode, LineInterpolation,
+    LineOverlayAxisSpec, MarkLabelPlacement, MarkerPlacement, MultiScenarioLinesSpec,
+    NumericScaleKind, PieLegendLoc, PieSliceSpec, PieSpec, SankeyLinkColorMode,
+    SankeyNodeLabelMode, SankeySpec, ScatterSpec, SegmentLabelMode, SeriesEmphasis, SeriesMarker,
+    SliceLabelMode, SliceLabelPlacement, StackMode, StackedAreaSpec, StackedHorizontalBarsSpec,
+    StackedTimelineBarsSpec, TickUnitMode, TimelineBarsSpec, TreemapItemSpec, TreemapLabelMode,
+    TreemapLegendLoc, TreemapPercentBase, TreemapSort, TreemapSpec, TreemapTiling, ValueDomainMode,
+    ValueLabelPlacement, VarianceBridgeSpec, XAxisPosition, XyAxis, XyBandSpanSpec,
+    XyChartMarkSpec, XyGridlinesMode, XyLinesSpec, XyTickMarksMode, XyZeroBaselineMode,
+    resolve_marker_cycle,
 };
 #[cfg(test)]
 pub(crate) use chart::{
-    BandMarkSpec, BubblePointSpec, BubbleSeriesSpec, CalloutMarkSpec, CategoryLineMarkSpec,
-    ChartCompactThresholdsSpec, ChartMinPlotSizeSpec, ChartTypographySpec, FootballFieldRangeSpec,
-    GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec, MARKER_SHAPE_CYCLE,
-    PointMarkerMarkSpec, ReferenceLineMarkSpec, SankeyLinkSpec, SankeyNodeSpec, SankeyStageSpec,
-    ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec, XyBandMarkSpec,
-    XyCalloutMarkSpec, XyPointMarkerMarkSpec, XyReferenceLineMarkSpec,
+    BandMarkSpec, BarHighlightSpec, BubblePointSpec, BubbleSeriesSpec, CalloutMarkSpec,
+    CategoryLineMarkSpec, ChartCompactThresholdsSpec, ChartMinPlotSizeSpec, ChartTypographySpec,
+    FootballFieldRangeSpec, GrowthArrowMarkSpec, LineOverlayMarkSpec, LineSeriesSpec,
+    MARKER_SHAPE_CYCLE, PointMarkerMarkSpec, ReferenceLineMarkSpec, SankeyLinkSpec, SankeyNodeSpec,
+    SankeyStageSpec, ScatterPointSpec, ScatterSeriesSpec, TreemapGroupSpec, VarianceBridgeStepSpec,
+    XyBandMarkSpec, XyCalloutMarkSpec, XyLinePointSpec, XyLineSeriesSpec, XyPointMarkerMarkSpec,
+    XyReferenceLineMarkSpec,
 };
 pub(crate) use color::{
     ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba, parse_hex_rgba,
@@ -125,23 +132,25 @@ mod tests {
     use serde_json::{Value, json};
 
     use crate::spec::{
-        Align, AnchorId, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec, BarColorMode,
-        BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind, BusBranchSpec, BusConnectorSpec,
-        CalloutMarkSpec, ChartCompactThresholdsSpec, ChartLegendLoc, ChartMarkSpec,
-        ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec, ChartSpec, ChartThemeSpec,
-        ChartTypographyScaleSpec, ChartTypographySpec, ColorId, ConnectorLabelSpec, ConnectorSpec,
-        DiagramSpec, Direction, DocumentMetadata, DocumentSpec, EdgeConnectorSpec, EdgeRouteSpec,
-        EdgesSpec, ElbowBendSpec, EndLabelMode, FillSpec, FlexItemSpec, FontRoleId,
-        FootballFieldRangeSpec, FootballFieldSpec, GradientPointSpec, GradientStopSpec,
-        GridColumnTrackSpec, GridItemSpec, GridRowTrackSpec, GridSpec, GroupedBarsSpec,
-        GroupedHorizontalBarsSpec, HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify,
-        LayerItemSpec, LayerSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
+        Align, AnchorId, AreaSeriesSpec, ArrowDimensions, ArrowHead, AssetKey, AxisLimitsSpec,
+        BarColorMode, BarHighlightSpec, BarSeriesSpec, BoxSpec, BoxStrokeSpec, BridgeStepKind,
+        BusBranchSpec, BusConnectorSpec, CalloutLeaderStyle, CalloutMarkSpec, CalloutPointer,
+        CalloutStyle, ChartCompactThresholdsSpec, ChartLegendLoc, ChartLineWidthScaleSpec,
+        ChartLineWidthsSpec, ChartMarkSpec, ChartMarkerShape, ChartMinPlotSizeSpec, ChartNodeSpec,
+        ChartSpec, ChartThemeSpec, ChartTypographyScaleSpec, ChartTypographySpec, ColorId,
+        ConnectorLabelSpec, ConnectorSpec, DiagramSpec, Direction, DocumentMetadata, DocumentSpec,
+        EdgeConnectorSpec, EdgeRouteSpec, EdgesSpec, ElbowBendSpec, EndLabelMode, FillSpec,
+        FlexItemSpec, FontRoleId, FootballFieldColorMode, FootballFieldRangeSpec,
+        FootballFieldSpec, GradientPointSpec, GradientStopSpec, GridColumnTrackSpec, GridItemSpec,
+        GridRowTrackSpec, GridSpec, GroupedBarsSpec, GroupedHorizontalBarsSpec, GrowthArrowStyle,
+        HorizontalBarsSpec, ImageFit, ImageSpec, InlineSpec, Justify, LayerItemSpec, LayerSpec,
+        LineGapMode, LineOverlayMarkSpec, LineSeriesSpec, ListItemSpec, ListMarkerSpec, ListSpec,
         MultiScenarioLinesSpec, NodeSpec, OffsetSpec, PageEntrySpec, PageId, PageSizeSpec,
         PageSpec, PortSide, PortSpec, ReferenceLineMarkSpec, RowSpec, RuleSpec, SegmentLabelMode,
         SeriesMarker, SlotSizeSpec, SpanStyleSpec, StackMode, StackSpec, StackedHorizontalBarsSpec,
         StackedTimelineBarsSpec, StrokeSideSpec, StrokeStyle, TextAlign, TextSpec, TextStyleId,
-        TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode, VarianceBridgeSpec,
-        VarianceBridgeStepSpec,
+        TextStyleSpec, ThemeId, ThemeSpec, TimelineBarsSpec, ValueDomainMode, ValueLabelPlacement,
+        VarianceBridgeSpec, VarianceBridgeStepSpec,
     };
 
     fn minimal_document_json() -> Value {
@@ -1514,6 +1523,73 @@ mod tests {
             .is_err()
         );
         assert!(
+            serde_json::from_value::<ChartLineWidthScaleSpec>(json!({
+                "primary": 2.0,
+                "secondary": 1.4,
+                "muted": 0.95,
+                "extra": 1
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartLineWidthsSpec>(json!({
+                "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 },
+                "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 },
+                "extra": 1
+            }))
+            .is_err()
+        );
+        // Partial ChartLineWidthsSpec / ChartLineWidthScaleSpec are rejected at serde boundary.
+        assert!(
+            serde_json::from_value::<ChartLineWidthsSpec>(json!({
+                "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 }
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartLineWidthScaleSpec>(json!({
+                "primary": 2.0,
+                "secondary": 1.4
+            }))
+            .is_err()
+        );
+        // Optional `lineWidths` omits cleanly when None and round-trips when present.
+        let omitted_theme: ChartThemeSpec =
+            serde_json::from_value(valid_chart_theme.clone()).unwrap();
+        assert_eq!(omitted_theme.line_widths, None);
+        assert!(
+            !serde_json::to_string(&omitted_theme)
+                .unwrap()
+                .contains("\"lineWidths\"")
+        );
+        let mut with_line_widths = valid_chart_theme.clone();
+        with_line_widths["lineWidths"] = json!({
+            "regular": { "primary": 2.2, "secondary": 1.5, "muted": 0.9 },
+            "compact": { "primary": 1.8, "secondary": 1.2, "muted": 0.75 }
+        });
+        let parsed_with_lw: ChartThemeSpec =
+            serde_json::from_value(with_line_widths.clone()).unwrap();
+        assert_eq!(
+            parsed_with_lw.line_widths,
+            Some(ChartLineWidthsSpec {
+                regular: ChartLineWidthScaleSpec {
+                    primary: 2.2,
+                    secondary: 1.5,
+                    muted: 0.9,
+                },
+                compact: ChartLineWidthScaleSpec {
+                    primary: 1.8,
+                    secondary: 1.2,
+                    muted: 0.75,
+                },
+            })
+        );
+        let lw_json = serde_json::to_string(&parsed_with_lw).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ChartThemeSpec>(&lw_json).unwrap(),
+            parsed_with_lw
+        );
+        assert!(
             serde_json::from_value::<AxisLimitsSpec>(json!({
                 "min": 0.0,
                 "max": 100.0,
@@ -2196,7 +2272,7 @@ mod tests {
         for bad in [
             json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0 }], "extra": true }),
             json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0 }], "forecastStart": 0 }),
-            json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0, "color": "ink" }] }),
+            json!({ "steps": [{ "label": "A", "kind": "total", "value": 1.0, "extraStepField": "ink" }] }),
             json!({ "steps": [{ "label": "A", "kind": "subtotal", "value": 1.0 }] }),
             json!({ "steps": [{ "label": "A", "kind": "total" }] }),
             json!({}),
@@ -2586,15 +2662,23 @@ mod tests {
             panic!("expected FootballField");
         };
         assert!(ff_min.show_values);
+        assert_eq!(ff_min.color_mode, FootballFieldColorMode::Uniform);
+        assert!(ff_min.color_mode.is_default());
+        assert!(!FootballFieldColorMode::Diverging.is_default());
         assert!(ff_min.marks.is_empty());
         let min_json = serde_json::to_string(&min_ff).unwrap();
         assert!(min_json.contains("\"showValues\":true"));
         for omitted in [
+            "\"colorMode\"",
             "\"midpoint\"",
             "\"color\"",
+            "\"lowColor\"",
+            "\"highColor\"",
             "\"barColor\"",
             "\"midpointColor\"",
             "\"rangeLabel\"",
+            "\"lowLabel\"",
+            "\"highLabel\"",
             "\"midpointLabel\"",
             "\"axisLabel\"",
             "\"valueFmt\"",
@@ -2607,7 +2691,53 @@ mod tests {
             assert!(!min_json.contains(omitted), "expected {omitted} omitted");
         }
 
+        // Diverging mode round-trip preserves colorMode, low/high colors & labels, and per-range overrides.
+        let diverging_ff = json!({
+            "type": "footballField",
+            "ranges": [
+                {
+                    "label": "WACC",
+                    "low": 88.0,
+                    "high": 142.0,
+                    "midpoint": 115.0,
+                    "lowColor": "#15803d",
+                    "highColor": "#b91c1c"
+                },
+                {
+                    "label": "Terminal Growth",
+                    "low": 100.0,
+                    "high": 135.0,
+                    "midpoint": 115.0
+                }
+            ],
+            "colorMode": "diverging",
+            "lowColor": "negative",
+            "highColor": "positive",
+            "midpointColor": "#111827",
+            "lowLabel": "Downside",
+            "highLabel": "Upside",
+            "midpointLabel": "Base"
+        });
+        let parsed_div: ChartSpec = serde_json::from_value(diverging_ff).unwrap();
+        let ChartSpec::FootballField(ff_div) = &parsed_div else {
+            panic!("expected ChartSpec::FootballField");
+        };
+        assert_eq!(ff_div.color_mode, FootballFieldColorMode::Diverging);
+        assert_eq!(ff_div.low_color.as_deref(), Some("negative"));
+        assert_eq!(ff_div.high_color.as_deref(), Some("positive"));
+        assert_eq!(ff_div.low_label.as_deref(), Some("Downside"));
+        assert_eq!(ff_div.high_label.as_deref(), Some("Upside"));
+        assert_eq!(ff_div.ranges[0].low_color.as_deref(), Some("#15803d"));
+        assert_eq!(ff_div.ranges[0].high_color.as_deref(), Some("#b91c1c"));
+        let div_ser = serde_json::to_string(&parsed_div).unwrap();
+        assert!(div_ser.contains("\"colorMode\":\"diverging\""));
+        assert_eq!(
+            serde_json::from_str::<ChartSpec>(&div_ser).unwrap(),
+            parsed_div
+        );
+
         for bad_ff in [
+            json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "colorMode": "bySign" }),
             json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "yLim": { "min": 0.0, "max": 5.0 } }),
             json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "forecastStart": 0 }),
             json!({ "ranges": [{ "label": "A", "low": 1.0, "high": 2.0 }], "categories": ["A"] }),
@@ -2832,6 +2962,7 @@ mod tests {
                 end_value: 185.5,
                 label: "+16.7% CAGR".to_owned(),
                 color: Some("accent".to_owned()),
+                style: GrowthArrowStyle::Pill,
             })
         );
         assert_eq!(serde_json::to_value(&parsed).unwrap(), with_color);
@@ -2872,6 +3003,7 @@ mod tests {
                 end_value: 90.0,
                 label: "+50".to_owned(),
                 color: None,
+                style: GrowthArrowStyle::Pill,
             })
         );
         assert_eq!(serde_json::to_value(&parsed_series).unwrap(), with_series);
@@ -2935,6 +3067,7 @@ mod tests {
         assert_eq!(
             parsed_sec,
             ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(0.22), None, Some(0.28), Some(0.31)],
                 axis: LineOverlayAxisSpec::Secondary {
                     axis_label: Some("EBITDA Margin (%)".to_owned()),
@@ -2946,6 +3079,8 @@ mod tests {
                 color: Some("accent".to_owned()),
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::Diamond,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
                 show_values: true,
             })
         );
@@ -2961,12 +3096,15 @@ mod tests {
         assert_eq!(
             min_primary,
             ChartMarkSpec::LineOverlay(LineOverlayMarkSpec {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(10.0), None, Some(30.0)],
                 axis: LineOverlayAxisSpec::Primary {},
                 label: None,
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
                 show_values: false,
             })
         );
@@ -3166,8 +3304,19 @@ mod tests {
                 }),
                 x_domain_mode: Some(ValueDomainMode::AutoFit),
                 y_domain_mode: Some(ValueDomainMode::ZeroAnchored),
+                x_scale: crate::spec::NumericScaleKind::Linear,
+                y_scale: crate::spec::NumericScaleKind::Linear,
                 legend_loc: Some(ChartLegendLoc::Bottom),
                 legend_ncol: Some(2),
+                x_axis: crate::spec::ChartVisibility::Visible,
+                y_axis: crate::spec::ChartVisibility::Visible,
+                gridlines: crate::spec::XyGridlinesMode::Both,
+                x_spine: crate::spec::ChartVisibility::Visible,
+                y_spine: crate::spec::ChartVisibility::Visible,
+                zero_baseline: crate::spec::XyZeroBaselineMode::Both,
+                tick_marks: crate::spec::XyTickMarksMode::None,
+                x_axis_position: crate::spec::XAxisPosition::Bottom,
+                tick_units: crate::spec::TickUnitMode::All,
                 marks: vec![
                     XyChartMarkSpec::ReferenceLine(XyReferenceLineMarkSpec {
                         axis: XyAxis::X,
@@ -3201,6 +3350,9 @@ mod tests {
                         y: 42.5,
                         text: "Outlier".to_owned(),
                         color: Some("ink".to_owned()),
+                        style: CalloutStyle::Card,
+                        leader_style: CalloutLeaderStyle::Straight,
+                        pointer: CalloutPointer::None,
                     }),
                 ],
             }
@@ -3265,6 +3417,7 @@ mod tests {
         assert_eq!(
             bb,
             &BubbleSpec {
+                size_legend_style: None,
                 series: vec![BubbleSeriesSpec {
                     name: "EMEA".to_owned(),
                     points: vec![
@@ -3297,6 +3450,8 @@ mod tests {
                 }),
                 x_domain_mode: Some(ValueDomainMode::ZeroAnchored),
                 y_domain_mode: Some(ValueDomainMode::AutoFit),
+                x_scale: crate::spec::NumericScaleKind::Linear,
+                y_scale: crate::spec::NumericScaleKind::Linear,
                 size_label: Some("Revenue".to_owned()),
                 size_fmt: Some("${:,.0f}M".to_owned()),
                 size_max: Some(200.0),
@@ -3304,6 +3459,15 @@ mod tests {
                 fill_opacity: Some(0.65),
                 legend_loc: Some(ChartLegendLoc::UpperRight),
                 legend_ncol: Some(1),
+                x_axis: crate::spec::ChartVisibility::Visible,
+                y_axis: crate::spec::ChartVisibility::Visible,
+                gridlines: crate::spec::XyGridlinesMode::Both,
+                x_spine: crate::spec::ChartVisibility::Visible,
+                y_spine: crate::spec::ChartVisibility::Visible,
+                zero_baseline: crate::spec::XyZeroBaselineMode::Both,
+                tick_marks: crate::spec::XyTickMarksMode::None,
+                x_axis_position: crate::spec::XAxisPosition::Bottom,
+                tick_units: crate::spec::TickUnitMode::All,
                 marks: vec![
                     XyChartMarkSpec::ReferenceLine(XyReferenceLineMarkSpec {
                         axis: XyAxis::Y,
@@ -3747,12 +3911,12 @@ mod tests {
             ChartSpec::StackedArea(StackedAreaSpec {
                 categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
                 series: vec![
-                    BarSeriesSpec {
+                    AreaSeriesSpec {
                         name: "Core".to_owned(),
                         values: vec![40.0, 45.0, 50.0],
                         color: None,
                     },
-                    BarSeriesSpec {
+                    AreaSeriesSpec {
                         name: "Cloud".to_owned(),
                         values: vec![20.0, 28.0, 35.0],
                         color: None,
@@ -3768,6 +3932,12 @@ mod tests {
                 category_tick_step: None,
                 legend_loc: None,
                 legend_ncol: None,
+                value_axis: crate::spec::ChartVisibility::Visible,
+                gridlines: crate::spec::ChartVisibility::Visible,
+                axis_spine: crate::spec::ChartVisibility::Visible,
+                zero_baseline: crate::spec::ChartVisibility::Visible,
+                tick_marks: crate::spec::ChartVisibility::Hidden,
+                tick_units: crate::spec::TickUnitMode::All,
                 marks: Vec::new(),
             })
         );
@@ -4815,5 +4985,596 @@ mod tests {
         });
         let err = crate::compiler::ingest::ingest_json(&doc_bad.to_string()).unwrap_err();
         assert_eq!(err.code(), crate::ErrorCode::InvalidJson);
+    }
+
+    #[test]
+    fn multi_scenario_lines_gap_mode_serde_defaults_key_order_and_rejections() {
+        assert_eq!(LineGapMode::default(), LineGapMode::Break);
+        assert!(LineGapMode::Break.is_default());
+        assert!(!LineGapMode::Connect.is_default());
+
+        // 1. Omitted `gapMode` defaults to `Break` and omits `"gapMode"` on serialize.
+        let omitted: MultiScenarioLinesSpec = serde_json::from_value(json!({
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [{ "name": "Base", "values": [10.0, null, 30.0] }]
+        }))
+        .unwrap();
+        assert_eq!(omitted.gap_mode, LineGapMode::Break);
+        let omitted_json = serde_json::to_string(&omitted).unwrap();
+        assert!(!omitted_json.contains("\"gapMode\""));
+
+        // 2. Explicit `"gapMode": "break"` deserializes to `Break` and omits `"gapMode"` on re-serialize.
+        let explicit_break: MultiScenarioLinesSpec = serde_json::from_value(json!({
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [{ "name": "Base", "values": [10.0, null, 30.0] }],
+            "gapMode": "break"
+        }))
+        .unwrap();
+        assert_eq!(explicit_break, omitted);
+        let break_json = serde_json::to_string(&explicit_break).unwrap();
+        assert_eq!(break_json, omitted_json);
+        assert!(!break_json.contains("\"gapMode\""));
+
+        // 3. Explicit `"gapMode": "connect"` round-trips and serializes immediately before `"endLabels"`.
+        let connect: MultiScenarioLinesSpec = serde_json::from_value(json!({
+            "categories": ["Q1", "Q2", "Q3"],
+            "series": [{ "name": "Base", "values": [10.0, null, 30.0] }],
+            "domainMode": "autoFit",
+            "gapMode": "connect",
+            "endLabels": "name"
+        }))
+        .unwrap();
+        assert_eq!(connect.gap_mode, LineGapMode::Connect);
+        let connect_json = serde_json::to_string(&connect).unwrap();
+        let reparsed: MultiScenarioLinesSpec = serde_json::from_str(&connect_json).unwrap();
+        assert_eq!(reparsed, connect);
+        let domain_pos = connect_json.find("\"domainMode\"").unwrap();
+        let gap_pos = connect_json.find("\"gapMode\":\"connect\"").unwrap();
+        let end_pos = connect_json.find("\"endLabels\":\"name\"").unwrap();
+        assert!(domain_pos < gap_pos && gap_pos < end_pos);
+
+        // 4. Invalid `gapMode` values, snake_case `gap_mode`, and `lineOverlay.gapMode` are rejected.
+        for bad_spec in [
+            json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0] }],
+                "gapMode": "bridge"
+            }),
+            json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0] }],
+                "gapMode": "Break"
+            }),
+            json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0] }],
+                "gapMode": true
+            }),
+            json!({
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Base", "values": [10.0, 20.0] }],
+                "gap_mode": "connect"
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<MultiScenarioLinesSpec>(bad_spec.clone()).is_err(),
+                "expected rejection for {bad_spec}"
+            );
+        }
+
+        assert!(
+            serde_json::from_value::<LineOverlayMarkSpec>(json!({
+                "values": [10.0, null, 20.0],
+                "axis": { "type": "primary" },
+                "gapMode": "connect"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn xy_lines_serde_roundtrip_defaults_and_strict_rejections() {
+        use super::{
+            XyAxis, XyLinePointSpec, XyLineSeriesSpec, XyLinesSpec, XyReferenceLineMarkSpec,
+        };
+
+        let full = json!({
+            "type": "xyLines",
+            "series": [
+                {
+                    "name": "Cohort A",
+                    "points": [
+                        { "x": 0.0, "y": 1.0 },
+                        { "x": 4.0, "y": 0.72 },
+                        { "x": 13.0, "y": 0.41 },
+                        { "x": 19.0, "y": 0.28 }
+                    ],
+                    "color": "accent",
+                    "lineStyle": "dashed",
+                    "marker": "diamond"
+                }
+            ],
+            "xAxisLabel": "Lag Months",
+            "yAxisLabel": "Retention",
+            "xValueFmt": "{:.0f} mo",
+            "yValueFmt": "{:.1%}",
+            "xLim": { "min": 0.0, "max": 24.0 },
+            "yLim": { "min": 0.0, "max": 1.0 },
+            "xDomainMode": "zeroAnchored",
+            "yDomainMode": "autoFit",
+            "endLabels": "name",
+            "legendLoc": "top",
+            "legendNcol": 2,
+            "marks": [
+                { "type": "referenceLine", "axis": "x", "value": 12.0, "label": "1Y" }
+            ]
+        });
+
+        let parsed: ChartSpec = serde_json::from_value(full.clone()).unwrap();
+        assert_eq!(
+            parsed,
+            ChartSpec::XyLines(XyLinesSpec {
+                interpolation: crate::spec::LineInterpolation::Linear,
+                series: vec![XyLineSeriesSpec {
+                    name: "Cohort A".to_owned(),
+                    points: vec![
+                        XyLinePointSpec { x: 0.0, y: 1.0 },
+                        XyLinePointSpec { x: 4.0, y: 0.72 },
+                        XyLinePointSpec { x: 13.0, y: 0.41 },
+                        XyLinePointSpec { x: 19.0, y: 0.28 },
+                    ],
+                    color: Some("accent".to_owned()),
+                    line_style: Some(StrokeStyle::Dashed),
+                    marker: SeriesMarker::Diamond,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
+                }],
+                x_axis_label: Some("Lag Months".to_owned()),
+                y_axis_label: Some("Retention".to_owned()),
+                x_value_fmt: Some("{:.0f} mo".to_owned()),
+                y_value_fmt: Some("{:.1%}".to_owned()),
+                x_lim: Some(AxisLimitsSpec {
+                    min: 0.0,
+                    max: 24.0
+                }),
+                y_lim: Some(AxisLimitsSpec { min: 0.0, max: 1.0 }),
+                x_domain_mode: Some(ValueDomainMode::ZeroAnchored),
+                y_domain_mode: Some(ValueDomainMode::AutoFit),
+                x_scale: crate::spec::NumericScaleKind::Linear,
+                y_scale: crate::spec::NumericScaleKind::Linear,
+                end_labels: EndLabelMode::Name,
+                legend_loc: Some(ChartLegendLoc::Top),
+                legend_ncol: Some(2),
+                x_axis: crate::spec::ChartVisibility::Visible,
+                y_axis: crate::spec::ChartVisibility::Visible,
+                gridlines: crate::spec::XyGridlinesMode::Both,
+                x_spine: crate::spec::ChartVisibility::Visible,
+                y_spine: crate::spec::ChartVisibility::Visible,
+                zero_baseline: crate::spec::XyZeroBaselineMode::Both,
+                tick_marks: crate::spec::XyTickMarksMode::None,
+                x_axis_position: crate::spec::XAxisPosition::Bottom,
+                tick_units: crate::spec::TickUnitMode::All,
+                marks: vec![super::XyChartMarkSpec::ReferenceLine(
+                    XyReferenceLineMarkSpec {
+                        axis: XyAxis::X,
+                        value: 12.0,
+                        label: Some("1Y".to_owned()),
+                        label_placement: None,
+                        color: None,
+                        line_style: None,
+                    }
+                )],
+            })
+        );
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), full);
+
+        // Minimal spec omits default `marker: "auto"`, `endLabels: "nameAndValue"`, and empty `marks`.
+        let minimal: ChartSpec = serde_json::from_value(json!({
+            "type": "xyLines",
+            "series": [{ "name": "Curve", "points": [{ "x": 0.0, "y": 1.0 }] }]
+        }))
+        .unwrap();
+        let minimal_json = serde_json::to_string(&minimal).unwrap();
+        assert_eq!(
+            minimal_json,
+            r#"{"type":"xyLines","series":[{"name":"Curve","points":[{"x":0.0,"y":1.0}]}]}"#
+        );
+
+        // Strict rejections: unknown keys on spec/series/point, categorical marks on xyLines, snake_case.
+        for bad in [
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }], "extra": 1 }),
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }], "extra": 1 }] }),
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0, "label": "no" }] }] }),
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }], "end_labels": "none" }),
+            json!({ "type": "xyLines", "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }], "gapMode": "connect" }),
+            json!({
+                "type": "xyLines",
+                "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }],
+                "marks": [{ "type": "categoryLine", "categoryIndex": 0 }]
+            }),
+            json!({
+                "type": "xyLines",
+                "series": [{ "name": "A", "points": [{ "x": 0.0, "y": 1.0 }] }],
+                "marks": [{ "type": "referenceLine", "value": 0.5 }]
+            }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn editorial_2b_xy_numeric_scale_serde_roundtrip_omits_linear_and_rejects_invalid() {
+        use crate::spec::NumericScaleKind;
+
+        for (preset, base_series) in [
+            (
+                "scatter",
+                json!([{ "name": "A", "points": [{ "x": 10.0, "y": 100.0 }] }]),
+            ),
+            (
+                "bubble",
+                json!([{ "name": "A", "points": [{ "x": 10.0, "y": 100.0, "size": 5.0 }] }]),
+            ),
+            (
+                "xyLines",
+                json!([{ "name": "A", "points": [{ "x": 10.0, "y": 100.0 }] }]),
+            ),
+        ] {
+            let log_spec: ChartSpec = serde_json::from_value(json!({
+                "type": preset,
+                "series": base_series,
+                "xScale": "log10",
+                "yScale": "log10"
+            }))
+            .unwrap();
+            match &log_spec {
+                ChartSpec::Scatter(s) => {
+                    assert_eq!(s.x_scale, NumericScaleKind::Log10);
+                    assert_eq!(s.y_scale, NumericScaleKind::Log10);
+                }
+                ChartSpec::Bubble(b) => {
+                    assert_eq!(b.x_scale, NumericScaleKind::Log10);
+                    assert_eq!(b.y_scale, NumericScaleKind::Log10);
+                }
+                ChartSpec::XyLines(l) => {
+                    assert_eq!(l.x_scale, NumericScaleKind::Log10);
+                    assert_eq!(l.y_scale, NumericScaleKind::Log10);
+                }
+                _ => panic!("unexpected variant"),
+            }
+            let serialized = serde_json::to_value(&log_spec).unwrap();
+            assert_eq!(serialized["xScale"], json!("log10"));
+            assert_eq!(serialized["yScale"], json!("log10"));
+            assert_eq!(
+                serde_json::from_value::<ChartSpec>(serialized).unwrap(),
+                log_spec
+            );
+
+            // Explicit `"linear"` deserializes cleanly and is omitted on canonical re-serialization.
+            let linear_spec: ChartSpec = serde_json::from_value(json!({
+                "type": preset,
+                "series": base_series,
+                "xScale": "linear",
+                "yScale": "linear"
+            }))
+            .unwrap();
+            let linear_serialized = serde_json::to_value(&linear_spec).unwrap();
+            assert!(linear_serialized.get("xScale").is_none());
+            assert!(linear_serialized.get("yScale").is_none());
+
+            // Unsupported scale strings are rejected strictly.
+            for bad_scale in ["log", "log2", "symlog", "Log10"] {
+                assert!(
+                    serde_json::from_value::<ChartSpec>(json!({
+                        "type": preset,
+                        "series": base_series,
+                        "xScale": bad_scale
+                    }))
+                    .is_err(),
+                    "expected rejection for {preset} xScale={bad_scale}"
+                );
+                assert!(
+                    serde_json::from_value::<ChartSpec>(json!({
+                        "type": preset,
+                        "series": base_series,
+                        "yScale": bad_scale
+                    }))
+                    .is_err(),
+                    "expected rejection for {preset} yScale={bad_scale}"
+                );
+            }
+        }
+
+        // Categorical presets reject `xScale` / `yScale` via deny_unknown_fields.
+        assert!(
+            serde_json::from_value::<ChartSpec>(json!({
+                "type": "timelineBars",
+                "categories": ["Q1"],
+                "values": [10.0],
+                "yScale": "log10"
+            }))
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ChartSpec>(json!({
+                "type": "multiScenarioLines",
+                "categories": ["Q1"],
+                "series": [{ "name": "A", "values": [10.0] }],
+                "yScale": "log10"
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn editorial_tier_1a_fields_round_trip_omit_defaults_and_reject_unknown_keys() {
+        // 1. Vertical timelineBars with chrome + highlights + lineOverlay emphasis/markerPlacement.
+        let tb_full = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2", "Q3"],
+            "values": [10.0, 20.0, 30.0],
+            "highlights": [
+                { "indices": [1], "color": "accent", "label": "Shock" },
+                { "indices": [2], "color": "#2563eb" }
+            ],
+            "showValues": true,
+            "valueAxis": "hidden",
+            "gridlines": "hidden",
+            "axisSpine": "hidden",
+            "zeroBaseline": "hidden",
+            "tickMarks": "visible",
+            "tickUnits": "topOnly",
+            "marks": [
+                {
+                    "type": "lineOverlay",
+                    "values": [12.0, 22.0, 28.0],
+                    "axis": { "type": "primary" },
+                    "emphasis": "primary",
+                    "markerPlacement": "endpoints"
+                }
+            ]
+        });
+        let parsed_tb: ChartSpec = serde_json::from_value(tb_full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_tb).unwrap(), tb_full);
+
+        // Minimal timelineBars omits all default Tier 1a fields.
+        let tb_min: ChartSpec = serde_json::from_value(json!({
+            "type": "timelineBars",
+            "categories": ["Q1"],
+            "values": [10.0]
+        }))
+        .unwrap();
+        let tb_min_str = serde_json::to_string(&tb_min).unwrap();
+        assert!(!tb_min_str.contains("valueAxis"));
+        assert!(!tb_min_str.contains("gridlines"));
+        assert!(!tb_min_str.contains("axisSpine"));
+        assert!(!tb_min_str.contains("zeroBaseline"));
+        assert!(!tb_min_str.contains("tickMarks"));
+        assert!(!tb_min_str.contains("tickUnits"));
+        assert!(!tb_min_str.contains("highlights"));
+
+        // 2. Horizontal bars with xAxisPosition: "top" and all chrome fields.
+        let hb_full = json!({
+            "type": "horizontalBars",
+            "categories": ["A", "B"],
+            "values": [10.0, 20.0],
+            "showValues": true,
+            "valueAxis": "hidden",
+            "gridlines": "hidden",
+            "axisSpine": "hidden",
+            "zeroBaseline": "hidden",
+            "tickMarks": "visible",
+            "xAxisPosition": "top",
+            "tickUnits": "topOnly"
+        });
+        let parsed_hb: ChartSpec = serde_json::from_value(hb_full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_hb).unwrap(), hb_full);
+
+        // 3. XY lines with all XY chrome fields + series emphasis & markerPlacement.
+        let xy_full = json!({
+            "type": "xyLines",
+            "series": [{
+                "name": "Lead",
+                "points": [{ "x": 0.0, "y": 1.0 }, { "x": 1.0, "y": 2.0 }],
+                "emphasis": "primary",
+                "markerPlacement": "last"
+            }, {
+                "name": "Peer",
+                "points": [{ "x": 0.0, "y": 0.5 }, { "x": 1.0, "y": 1.0 }],
+                "emphasis": "muted",
+                "markerPlacement": "all"
+            }],
+            "xAxis": "hidden",
+            "yAxis": "hidden",
+            "gridlines": "horizontal",
+            "xSpine": "hidden",
+            "ySpine": "hidden",
+            "zeroBaseline": "vertical",
+            "tickMarks": "both",
+            "xAxisPosition": "top",
+            "tickUnits": "topOnly"
+        });
+        let parsed_xy: ChartSpec = serde_json::from_value(xy_full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_xy).unwrap(), xy_full);
+
+        // 4. VarianceBridgeStepSpec.color round-trips and omits when None.
+        let vb_full = json!({
+            "type": "varianceBridge",
+            "steps": [
+                { "label": "Start", "kind": "total", "value": 100.0 },
+                { "label": "FX", "kind": "delta", "value": -12.0, "color": "accent" }
+            ],
+            "showValues": true
+        });
+        let parsed_vb: ChartSpec = serde_json::from_value(vb_full.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_vb).unwrap(), vb_full);
+
+        // 5. Reject xAxisPosition on vertical presets, Cartesian/XY keys on non-Cartesian presets,
+        //    and unknown fields on BarHighlightSpec.
+        for bad in [
+            json!({ "type": "timelineBars", "categories": ["Q1"], "values": [10.0], "xAxisPosition": "top" }),
+            json!({ "type": "stackedTimelineBars", "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "xAxisPosition": "top" }),
+            json!({ "type": "groupedBars", "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "xAxisPosition": "top" }),
+            json!({ "type": "varianceBridge", "steps": [{ "label": "S", "kind": "total", "value": 1.0 }], "xAxisPosition": "top" }),
+            json!({ "type": "multiScenarioLines", "categories": ["Q1"], "series": [{ "name": "A", "values": [1.0] }], "xAxisPosition": "top" }),
+            json!({ "type": "stackedArea", "categories": ["Q1", "Q2"], "series": [{ "name": "A", "values": [1.0, 2.0] }], "xAxisPosition": "top" }),
+            json!({ "type": "timelineBars", "categories": ["Q1"], "values": [10.0], "highlights": [{ "indices": [0], "color": "accent", "extra": true }] }),
+            json!({ "type": "pie", "slices": [{ "label": "A", "value": 1.0 }], "gridlines": "hidden" }),
+            json!({ "type": "donut", "slices": [{ "label": "A", "value": 1.0 }], "valueAxis": "hidden" }),
+            json!({ "type": "treemap", "items": [{ "label": "A", "value": 1.0 }], "tickUnits": "topOnly" }),
+            json!({ "type": "groupedTreemap", "groups": [{ "label": "G", "items": [{ "label": "A", "value": 1.0 }] }], "axisSpine": "hidden" }),
+            json!({ "type": "sankey", "stages": [{ "nodes": [{ "id": "a", "label": "A" }] }, { "nodes": [{ "id": "b", "label": "B" }] }], "links": [{ "source": "a", "target": "b", "value": 1.0 }], "gridlines": "hidden" }),
+        ] {
+            assert!(
+                serde_json::from_value::<ChartSpec>(bad.clone()).is_err(),
+                "expected deserialization error for {bad}"
+            );
+        }
+        assert!(
+            serde_json::from_value::<BarHighlightSpec>(json!({
+                "indices": [0, 2],
+                "color": "accent"
+            }))
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<BarHighlightSpec>(json!({
+                "indices": [0],
+                "color": "accent",
+                "extra": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn editorial_1b_default_serialization_omits_new_fields_and_roundtrips_non_defaults() {
+        // 1. Exhaustive default / is_default() checks on every new Increment 2 enum.
+        assert_eq!(ValueLabelPlacement::default(), ValueLabelPlacement::Outside);
+
+        assert!(CalloutStyle::Card.is_default());
+        assert!(!CalloutStyle::Plain.is_default());
+
+        assert!(CalloutLeaderStyle::Straight.is_default());
+        assert!(!CalloutLeaderStyle::Curved.is_default());
+
+        assert!(CalloutPointer::None.is_default());
+        assert!(!CalloutPointer::Anchor.is_default());
+        assert!(!CalloutPointer::Label.is_default());
+
+        assert!(GrowthArrowStyle::Pill.is_default());
+        assert!(!GrowthArrowStyle::Plain.is_default());
+
+        // 2. Minimal default serialization omits all new Increment 2 fields.
+        let min_tb: ChartSpec = serde_json::from_value(json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "marks": [
+                { "type": "callout", "categoryIndex": 0, "value": 10.0, "text": "Note" },
+                { "type": "growthArrow", "startIndex": 0, "endIndex": 1, "startValue": 10.0, "endValue": 20.0, "label": "+100%" }
+            ]
+        }))
+        .unwrap();
+        let min_tb_str = serde_json::to_string(&min_tb).unwrap();
+        for omitted in [
+            "valueLabelPlacement",
+            "valueLabels",
+            "totalLabels",
+            "valueLabel",
+            "\"style\"",
+            "leaderStyle",
+            "pointer",
+        ] {
+            assert!(
+                !min_tb_str.contains(omitted),
+                "default JSON must omit {omitted}, got: {min_tb_str}"
+            );
+        }
+
+        // 3. Non-default fields round-trip cleanly across all specs & marks.
+        let full_tb = json!({
+            "type": "timelineBars",
+            "categories": ["Q1", "Q2"],
+            "values": [10.0, 20.0],
+            "showValues": true,
+            "valueLabelPlacement": "insideEnd",
+            "valueLabels": ["$10M\nBase", null],
+            "marks": [
+                {
+                    "type": "callout",
+                    "categoryIndex": 1,
+                    "value": 20.0,
+                    "text": "Peak\nNote",
+                    "style": "plain",
+                    "leaderStyle": "curved",
+                    "pointer": "anchor"
+                },
+                {
+                    "type": "growthArrow",
+                    "startIndex": 0,
+                    "endIndex": 1,
+                    "startValue": 10.0,
+                    "endValue": 20.0,
+                    "label": "+100%",
+                    "style": "plain"
+                }
+            ]
+        });
+        let parsed_tb: ChartSpec = serde_json::from_value(full_tb.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_tb).unwrap(), full_tb);
+
+        let full_stb = json!({
+            "type": "stackedTimelineBars",
+            "categories": ["Q1", "Q2"],
+            "series": [
+                { "name": "Core", "values": [60.0, 70.0], "valueLabels": ["60\n(60%)", null] }
+            ],
+            "showTotals": true,
+            "totalLabels": ["60\nTot", null]
+        });
+        let parsed_stb: ChartSpec = serde_json::from_value(full_stb.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_stb).unwrap(), full_stb);
+
+        let full_vb = json!({
+            "type": "varianceBridge",
+            "steps": [
+                { "label": "Start", "kind": "total", "value": 100.0, "valueLabel": "$100M" },
+                { "label": "FX", "kind": "delta", "value": -10.0, "valueLabel": "-10\n(FX)" }
+            ],
+            "showValues": true,
+            "valueLabelPlacement": "insideCenter"
+        });
+        let parsed_vb: ChartSpec = serde_json::from_value(full_vb.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_vb).unwrap(), full_vb);
+
+        let full_xy = json!({
+            "type": "scatter",
+            "series": [{ "name": "S", "points": [{ "x": 1.0, "y": 2.0 }] }],
+            "marks": [{
+                "type": "callout",
+                "x": 1.0,
+                "y": 2.0,
+                "text": "Outlier",
+                "style": "plain",
+                "leaderStyle": "curved",
+                "pointer": "label"
+            }]
+        });
+        let parsed_xy: ChartSpec = serde_json::from_value(full_xy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed_xy).unwrap(), full_xy);
+
+        // 4. StackedArea uses AreaSeriesSpec and rejects valueLabels at serde boundary.
+        assert!(
+            serde_json::from_value::<ChartSpec>(json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "A", "values": [1.0, 2.0], "valueLabels": ["1", "2"] }]
+            }))
+            .is_err()
+        );
     }
 }

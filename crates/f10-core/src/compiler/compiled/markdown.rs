@@ -32,7 +32,10 @@ use crate::error::F10Error;
 use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
 use crate::id::NodeId;
 use crate::images::ImageFormat;
-use crate::spec::{Align, ArrowHead, Direction, ImageFit, Justify, PortSide, StrokeStyle, ThemeId};
+use crate::spec::{
+    Align, ArrowHead, Direction, ImageFit, Justify, NumericScaleKind, PortSide, StrokeStyle,
+    ThemeId, TreemapTiling,
+};
 use crate::text::ShapedParagraph;
 
 const MAX_PREVIEW_CHARS: usize = 48;
@@ -550,9 +553,22 @@ impl<'a> RenderContext<'a> {
                             ChartResolvedDomains::Horizontal { x } => {
                                 write_domain_bounds_segment(out, "x", x);
                             }
-                            ChartResolvedDomains::Xy { x, y } => {
-                                write_domain_bounds_segment(out, "x", x);
-                                write_domain_bounds_segment(out, "y", y);
+                            ChartResolvedDomains::Xy {
+                                x,
+                                y,
+                                x_scale,
+                                y_scale,
+                            } => {
+                                let x_label = match x_scale {
+                                    NumericScaleKind::Linear => "x",
+                                    NumericScaleKind::Log10 => "x(log10)",
+                                };
+                                let y_label = match y_scale {
+                                    NumericScaleKind::Linear => "y",
+                                    NumericScaleKind::Log10 => "y(log10)",
+                                };
+                                write_domain_bounds_segment(out, x_label, x);
+                                write_domain_bounds_segment(out, y_label, y);
                             }
                         }
                     }
@@ -561,6 +577,14 @@ impl<'a> RenderContext<'a> {
                     }
                     if let Some(legend) = scene.legend {
                         write_chart_legend_segment(out, legend);
+                    }
+                    if let Some(val_labels) = scene.value_labels {
+                        let _ = write!(
+                            out,
+                            " | valLabels: {}in/{}out",
+                            val_labels.inside(),
+                            val_labels.outside(),
+                        );
                     }
                     if let Some(stats) = scene.segment_labels {
                         let _ = write!(out, " | segLabels: {}/{}", stats.fitted(), stats.drawn());
@@ -623,6 +647,13 @@ impl<'a> RenderContext<'a> {
                         }
                     }
                     if let Some(treemap) = &scene.treemap {
+                        match treemap.tiling() {
+                            TreemapTiling::Squarified => {}
+                            TreemapTiling::Columns => out.push_str(" | tiling: columns"),
+                        }
+                        if let Some((fitted, total)) = treemap.group_totals() {
+                            let _ = write!(out, " | groupTotals: {fitted}/{total}");
+                        }
                         if let (Some(groups), Some(groups_drawn)) =
                             (treemap.groups(), treemap.groups_drawn())
                         {

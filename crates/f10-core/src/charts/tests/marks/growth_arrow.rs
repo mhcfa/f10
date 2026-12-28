@@ -14,13 +14,13 @@ use crate::charts::tests::{bundled_latin_fonts, pt, rgb, sample_theme};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::charts::{
     BarSeriesInput, BridgeStepKind, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
-    EndLabelMode, FootballFieldInput, FootballFieldRangeInput, GroupedBarsInput,
-    GroupedHorizontalBarsInput, HorizontalBarsInput, LineSeriesInput, MarkLabelPlacement,
-    MultiScenarioLinesInput, SeriesMarker, StackedTimelineBarsInput, TimelineBarsInput,
-    ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput, render_football_field,
-    render_grouped_bars, render_grouped_horizontal_bars, render_horizontal_bars,
-    render_multi_scenario_lines, render_stacked_timeline_bars, render_timeline_bars,
-    render_variance_bridge,
+    EndLabelMode, FootballFieldInput, FootballFieldMode, FootballFieldRangeInput, GroupedBarsInput,
+    GroupedHorizontalBarsInput, HorizontalBarsInput, LineGapMode, LineSeriesInput,
+    MarkLabelPlacement, MultiScenarioLinesInput, SeriesMarker, StackedTimelineBarsInput,
+    TimelineBarsInput, ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput,
+    render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
+    render_horizontal_bars, render_multi_scenario_lines, render_stacked_timeline_bars,
+    render_timeline_bars, render_variance_bridge,
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::geometry::{Pt, Rect};
@@ -48,6 +48,7 @@ fn arrow(
         end_value,
         label: label.to_owned(),
         color,
+        style: crate::spec::GrowthArrowStyle::Pill,
     })
 }
 
@@ -59,6 +60,7 @@ fn timeline_spec(
     marks: Vec<ChartMark>,
 ) -> TimelineBarsInput {
     TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: categories.iter().map(|&s| s.to_owned()).collect(),
         values,
         forecast_start: None,
@@ -69,11 +71,18 @@ fn timeline_spec(
         axis_label: None,
         value_fmt: None,
         y_lim,
-        show_values,
+        value_label_mode: if show_values {
+            crate::charts::ValueLabelMode::Outside
+        } else {
+            crate::charts::ValueLabelMode::None
+        },
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     }
 }
 
@@ -85,6 +94,7 @@ fn horizontal_spec(
     marks: Vec<ChartMark>,
 ) -> HorizontalBarsInput {
     HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: categories.iter().map(|&s| s.to_owned()).collect(),
         values,
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -100,10 +110,16 @@ fn horizontal_spec(
         axis_label: None,
         value_fmt: None,
         x_lim,
-        show_values,
+        value_label_mode: if show_values {
+            crate::charts::ValueLabelMode::Outside
+        } else {
+            crate::charts::ValueLabelMode::None
+        },
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 
@@ -615,32 +631,35 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
 
     // FootballField with reverse growthArrow + compact viewport.
     let ff = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 90.0,
-                high: 140.0,
-                midpoint: Some(115.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 100.0,
-                high: 165.0,
-                midpoint: Some(132.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Precedents".to_owned(),
-                low: 110.0,
-                high: 185.0,
-                midpoint: Some(148.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 90.0,
+                    high: 140.0,
+                    midpoint: Some(115.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 100.0,
+                    high: 165.0,
+                    midpoint: Some(132.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Precedents".to_owned(),
+                    low: 110.0,
+                    high: 185.0,
+                    midpoint: Some(148.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: Some("Range".to_owned()),
+        },
         midpoint_color: None,
-        range_label: Some("Range".to_owned()),
         midpoint_label: Some("Mid".to_owned()),
         axis_label: None,
         value_fmt: None,
@@ -650,6 +669,7 @@ fn c06_scenario_5_horizontal_orientation_and_reverse_span_with_compact_viewport(
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(2, 0, 185.0, 140.0, "-24%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let compact_vp = ChartViewport::new(pt(290.0), pt(175.0)).unwrap();
     let resolved_compact = theme.resolve_viewport(compact_vp).unwrap();
@@ -716,25 +736,28 @@ fn c06_scenario_5_football_field_point_range_midpoint_diamond_tip_clearance() {
     let theme = sample_theme();
 
     let ff = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "Spot".to_owned(),
-                low: 120.0,
-                high: 120.0,
-                midpoint: Some(120.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 100.0,
-                high: 160.0,
-                midpoint: Some(130.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "Spot".to_owned(),
+                    low: 120.0,
+                    high: 120.0,
+                    midpoint: Some(120.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 100.0,
+                    high: 160.0,
+                    midpoint: Some(130.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -744,6 +767,7 @@ fn c06_scenario_5_football_field_point_range_midpoint_diamond_tip_clearance() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 1, 120.0, 160.0, "+33%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     for (vp, tip_gap) in [
@@ -1237,6 +1261,9 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
             value: 90.0,
             text: "Note".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ];
 
@@ -1307,6 +1334,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let gap_out = crate::charts::cartesian::render_cartesian_frame_with(
         &gap_frame,
@@ -1419,6 +1447,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let seg_vp = ChartViewport::new(pt(520.0), pt(280.0)).unwrap();
     let render_seg_case = |include_arrow: bool| {
@@ -1445,6 +1474,9 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
                     value: callout_val,
                     text: "Hi".to_owned(),
                     color: None,
+                    style: crate::spec::CalloutStyle::Card,
+                    leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                    pointer: crate::spec::CalloutPointer::None,
                 }));
                 crate::charts::marks::finalize_overlay_marks_and_collisions(
                     ctx,
@@ -1556,6 +1588,7 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let probe_solved =
         crate::charts::cartesian::solve_plot_box(&ah_frame, ah_vp_probe, &theme, &shaper).unwrap();
@@ -1588,6 +1621,9 @@ fn c06_scenario_9_z_order_deferred_ref_line_gap_break_callout_avoidance_and_lege
                     value: callout_val,
                     text: wing_label.to_owned(),
                     color: None,
+                    style: crate::spec::CalloutStyle::Card,
+                    leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                    pointer: crate::spec::CalloutPointer::None,
                 }));
                 crate::charts::marks::finalize_overlay_marks_and_collisions(
                     ctx,
@@ -1730,6 +1766,7 @@ fn c06_scenario_10_chart_too_small_missing_glyph_parity_invalid_lim_and_collisio
             bottom_pad: pt(2.0),
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let mut mg = Vec::new();
         apply_growth_arrow_frame_pads(
@@ -1843,17 +1880,20 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
 
     // 2. stackedTimelineBars
     let stb_yes = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![60.0, 75.0, 90.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![40.0, 55.0, 70.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1866,6 +1906,8 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 2, 100.0, 160.0, "+60%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     assert_preset_clean_and_deterministic("stackedTimelineBars", "+60%", &|| {
         render_stacked_timeline_bars(&stb_yes, vp, &theme, &shaper)
@@ -1879,21 +1921,24 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
                 name: "S1".to_owned(),
                 values: vec![80.0, 100.0, 120.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![90.0, 110.0, 140.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 2, 90.0, 140.0, "+56%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("groupedBars", "+56%", &|| {
         render_grouped_bars(&gb_yes, vp, &theme, &shaper)
@@ -1906,21 +1951,29 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
                 label: "FY24".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 100.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Vol".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 25.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "FX".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -10.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "FY25".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 115.0,
+                color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -1932,11 +1985,12 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 3, 100.0, 115.0, "+15%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("varianceBridge", "+15%", &|| {
         render_variance_bridge(&vb_yes, vp, &theme, &shaper)
@@ -1944,6 +1998,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
 
     // 5. multiScenarioLines
     let msl_yes = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -1956,17 +2011,21 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 3, 100.0, 150.0, "+50%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("multiScenarioLines", "+50%", &|| {
         render_multi_scenario_lines(&msl_yes, vp, &theme, &shaper)
@@ -1992,20 +2051,23 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
                 name: "FY24".to_owned(),
                 values: vec![70.0, 95.0, 120.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "FY25".to_owned(),
                 values: vec![85.0, 110.0, 145.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: None,
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![arrow(0, 2, 85.0, 145.0, "+71%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("groupedHorizontalBars", "+71%", &|| {
         render_grouped_horizontal_bars(&ghb_yes, vp, &theme, &shaper)
@@ -2013,25 +2075,28 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
 
     // 8. footballField
     let ff_yes = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 80.0,
-                high: 130.0,
-                midpoint: Some(105.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 95.0,
-                high: 160.0,
-                midpoint: Some(128.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 80.0,
+                    high: 130.0,
+                    midpoint: Some(105.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 95.0,
+                    high: 160.0,
+                    midpoint: Some(128.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -2041,6 +2106,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 1, 130.0, 160.0, "+23%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_preset_clean_and_deterministic("footballField", "+23%", &|| {
         render_football_field(&ff_yes, vp, &theme, &shaper)
@@ -2069,6 +2135,7 @@ fn c06_scenario_11_all_eight_cartesian_presets_and_arrow_free_regression() {
         bottom_pad: pt(2.5),
         right_pad: pt(3.75),
         left_pad: pt(4.0),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let before = frame.clone();
     let mut mg = Vec::new();
@@ -2105,6 +2172,7 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
     // Positive bars where start slot 0's secondary lineOverlay `show_values` label sits directly
     // on slot 0's upward growthArrow stem.
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24", "FY25", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -2118,13 +2186,15 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
         axis_label: Some("USD Millions".to_owned()),
         value_fmt: Some(crate::format::ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![
             arrow(0, 6, 150.0, 750.0, "+30.8% CAGR", None),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![
                     Some(0.32),
                     Some(0.34),
@@ -2145,8 +2215,12 @@ fn overlay_polish_scenario_1_vertical_stem_breaks_around_inline_line_overlay_lab
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: true,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
 
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -2267,39 +2341,42 @@ fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_a
     let vp = ChartViewport::new(pt(583.0), pt(310.0)).unwrap();
 
     let spec = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "52-Week Trading".to_owned(),
-                low: 52.0,
-                high: 91.0,
-                midpoint: Some(84.5),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "DCF (Perpetuity)".to_owned(),
-                low: 98.0,
-                high: 134.0,
-                midpoint: Some(116.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "EV / EBITDA Comps".to_owned(),
-                low: 90.0,
-                high: 126.0,
-                midpoint: Some(108.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Street Target".to_owned(),
-                low: 102.0,
-                high: 132.0,
-                midpoint: Some(118.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "52-Week Trading".to_owned(),
+                    low: 52.0,
+                    high: 91.0,
+                    midpoint: Some(84.5),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "DCF (Perpetuity)".to_owned(),
+                    low: 98.0,
+                    high: 134.0,
+                    midpoint: Some(116.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "EV / EBITDA Comps".to_owned(),
+                    low: 90.0,
+                    high: 126.0,
+                    midpoint: Some(108.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Street Target".to_owned(),
+                    low: 102.0,
+                    high: 132.0,
+                    midpoint: Some(118.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: Some("Implied Range".to_owned()),
+        },
         midpoint_color: None,
-        range_label: Some("Implied Range".to_owned()),
         midpoint_label: Some("Midpoint".to_owned()),
         axis_label: Some("USD per Share".to_owned()),
         value_fmt: Some(crate::format::ValueFormatSpec::parse("${:,.0f}").unwrap()),
@@ -2309,6 +2386,7 @@ fn overlay_polish_scenario_2_horizontal_football_field_inner_anchor_stays_high_a
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![arrow(0, 3, 84.5, 118.0, "+$33.50 (+39.6%)", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out = render_football_field(&spec, vp, &theme, &shaper).unwrap();
@@ -2417,6 +2495,7 @@ fn overlay_polish_scenario_3_opposite_side_fallback_when_preferred_overflows_vie
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let marks = vec![arrow(0, 2, 98.0, 99.0, "+1%", None)];
     let out = crate::charts::render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
@@ -2558,6 +2637,7 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mutual_marks = vec![
         arrow(1, 3, 0.0, 200.0, "+200", None),
@@ -2649,6 +2729,7 @@ fn overlay_polish_scenario_4_deferred_mutual_gap_break_and_unoccluded_parity() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let giant = Rect::new(pt(0.0), pt(0.0), pt(460.0), pt(260.0)).unwrap();
     let marks = vec![arrow(0, 1, 50.0, 50.0, "0%", None)];
@@ -2789,6 +2870,7 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let mut mg = Vec::new();
         apply_growth_arrow_frame_pads(
@@ -2939,6 +3021,7 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
             vec![
                 arrow(0, 3, 200.0, 260.0, "+30%", None),
                 ChartMark::LineOverlay(LineOverlayMark {
+                    interpolation: crate::spec::LineInterpolation::Linear,
                     values: ov_vals,
                     axis,
                     label: None,
@@ -2946,6 +3029,8 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
                     line_style: Some(StrokeStyle::Solid),
                     marker: SeriesMarker::Circle,
                     show_values: show_ov,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 }),
             ],
         )
@@ -3018,6 +3103,7 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
 
     // (g) `multiScenarioLines` with an early-ending series near peak + High growthArrow.
     let msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Y1", "Y2", "Y3", "Y4"]
             .into_iter()
             .map(str::to_owned)
@@ -3029,6 +3115,8 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Full".to_owned(),
@@ -3036,6 +3124,8 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -3043,11 +3133,13 @@ fn overlay_polish_scenario_7_closed_form_deficit_pad_reservation() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![arrow(0, 3, 40.0, 72.0, "+80%", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let msl_no_labels = MultiScenarioLinesInput {
         end_labels: EndLabelMode::None,
@@ -3107,6 +3199,7 @@ fn overlay_polish_scenario_8_invalid_lim_probe_err_and_too_small_missing_glyph_p
         bottom_pad: pt(4.0),
         right_pad: pt(3.0),
         left_pad: pt(2.0),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut mg = Vec::new();
     let probe_err = apply_growth_arrow_frame_pads(
@@ -3193,6 +3286,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             end_value: ev,
             label: lbl.to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         })
     };
 
@@ -3202,16 +3296,19 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             name: "GP".to_owned(),
             values: vec![100.0, 140.0, 180.0],
             color: None,
+            value_labels: None,
         },
         BarSeriesInput {
             name: "EBITDA".to_owned(),
             values: vec![60.0, 85.0, 120.0],
             color: None,
+            value_labels: None,
         },
         BarSeriesInput {
             name: "FCF".to_owned(),
             values: vec![40.0, 55.0, 80.0],
             color: None,
+            value_labels: None,
         },
     ];
 
@@ -3246,11 +3343,12 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::Top),
             legend_ncol: None,
             marks: vec![mark],
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let out = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
         assert!(out.diagnostics.is_empty(), "{lbl}: {:?}", out.diagnostics);
@@ -3320,7 +3418,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -3328,6 +3426,7 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             series_arrow(1, 1, Some(0), Some(1), 140.0, 85.0, "A1"),
             series_arrow(1, 1, Some(1), Some(2), 85.0, 55.0, "A2"),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let dual_out = render_grouped_bars(&dual_intra, vp, &theme, &shaper).unwrap();
     assert!(
@@ -3371,10 +3470,11 @@ fn growth_arrow_series_anchors_render_and_validate_scenarios_5_and_6() {
             axis_label: None,
             value_fmt: None,
             x_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
             legend_loc: Some(ChartLegendLoc::Top),
             legend_ncol: None,
             marks: vec![mark],
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let out = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
         assert!(out.diagnostics.is_empty(), "{lbl}: {:?}", out.diagnostics);
@@ -3515,6 +3615,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
             vec![
                 arrow(0, 3, 100.0, 160.0, "+60%", None),
                 ChartMark::LineOverlay(LineOverlayMark {
+                    interpolation: crate::spec::LineInterpolation::Linear,
                     values: vec![Some(0.84), Some(0.88), Some(0.86), Some(0.87)],
                     axis: LineOverlayAxis::Secondary {
                         axis_label: Some("Margin".to_owned()),
@@ -3527,6 +3628,8 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
                     line_style: Some(StrokeStyle::Solid),
                     marker: SeriesMarker::Circle,
                     show_values: overlay_show_values,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 }),
             ],
         )
@@ -3586,17 +3689,20 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
     );
 
     let stb_base = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["A".to_owned(), "B".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "S1".to_owned(),
                 values: vec![20.0, 30.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![25.0, 35.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -3609,6 +3715,8 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     assert_eq!(
         render_stacked_timeline_bars(&stb_base, vp, &theme, &shaper)
@@ -3638,21 +3746,24 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
                 name: "S1".to_owned(),
                 values: vec![40.0, 60.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![30.0, 50.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_eq!(
         render_grouped_bars(&gb_base, vp, &theme, &shaper)
@@ -3662,7 +3773,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
             .y(),
         render_grouped_bars(
             &GroupedBarsInput {
-                show_values: false,
+                value_label_mode: crate::charts::ValueLabelMode::None,
                 ..gb_base
             },
             vp,
@@ -3681,11 +3792,15 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
                 label: "Start".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 60.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Up".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 20.0,
+                color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -3697,11 +3812,12 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert_eq!(
         render_variance_bridge(&vb_base, vp, &theme, &shaper)
@@ -3711,7 +3827,7 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
             .y(),
         render_variance_bridge(
             &VarianceBridgeInput {
-                show_values: false,
+                value_label_mode: crate::charts::ValueLabelMode::None,
                 ..vb_base
             },
             vp,
@@ -3810,7 +3926,8 @@ fn scenario_4_straddle_pad_overlay_demand_and_explicit_ylim_deficit() {
 #[test]
 fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
     use crate::charts::{
-        FootballFieldInput, FootballFieldRangeInput, PointMarkerMark, render_football_field,
+        FootballFieldInput, FootballFieldMode, FootballFieldRangeInput, PointMarkerMark,
+        render_football_field,
     };
     use crate::spec::ChartMarkerShape;
 
@@ -3861,6 +3978,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
         Some((0.0, 200.0)),
         vec![
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(85.0), Some(85.0), Some(85.0), Some(85.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -3868,6 +3986,8 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             arrow(0, 3, 30.0, 140.0, "+110", None),
         ],
@@ -3919,6 +4039,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
 
     // 3. multiScenarioLines series marker right on start stem (slot 0, value 85).
     let msl_spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -3930,6 +4051,8 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "High".to_owned(),
@@ -3937,6 +4060,8 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -3944,11 +4069,13 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![arrow(0, 3, 30.0, 140.0, "+110", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let msl_out = render_multi_scenario_lines(&msl_spec, vp, &theme, &shaper).unwrap();
     assert!(msl_out.diagnostics.is_empty(), "{:?}", msl_out.diagnostics);
@@ -3966,25 +4093,28 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
     // 4. Horizontal footballField growthArrow anchored inside a wide range bar rect:
     // stem MUST NOT break against bar rect (single continuous 4-command [MoveTo, LineTo, LineTo, LineTo] path).
     let ff_spec = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 60.0,
-                high: 160.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 70.0,
-                high: 140.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 60.0,
+                    high: 160.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 70.0,
+                    high: 140.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -3994,6 +4124,7 @@ fn scenario_9_growth_arrow_stems_break_around_point_markers_never_bar_rects() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![arrow(0, 1, 90.0, 110.0, "+20", None)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_out = render_football_field(&ff_spec, vp, &theme, &shaper).unwrap();
     assert!(ff_out.diagnostics.is_empty(), "{:?}", ff_out.diagnostics);
@@ -4127,6 +4258,7 @@ fn regression_explicit_ylim_growth_arrow_full_pad_and_bottom_cap_jump() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut mg = Vec::new();
     apply_growth_arrow_frame_pads(
@@ -4279,6 +4411,7 @@ fn regression_explicit_ylim_growth_arrow_full_pad_and_bottom_cap_jump() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     // Find a viewport width where `(0..raw_w)` and `(plot_x..plot_right)` yield distinct f32 center spans.
     let (diff_vp, zero_span, actual_span) = (360..=440)
@@ -4416,11 +4549,13 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
             );
 
             let sb = StackedTimelineBarsInput {
+                end_labels: crate::spec::EndLabelMode::None,
                 categories: cats.clone(),
                 series: vec![BarSeriesInput {
                     name: "S0".to_owned(),
                     values: vec![60.0, 80.0, 95.0, trough],
                     color: None,
+                    value_labels: None,
                 }],
                 forecast_start: None,
                 axis_label: None,
@@ -4432,6 +4567,8 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                 legend_loc: Some(ChartLegendLoc::None),
                 legend_ncol: None,
                 marks: high_marks.clone(),
+                chrome: crate::charts::CartesianChrome::default(),
+                total_labels: None,
             };
             let out_sb = render_stacked_timeline_bars(&sb, vp, &theme, &shaper).unwrap();
             assert!(
@@ -4447,21 +4584,24 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                         name: "S0".to_owned(),
                         values: vec![60.0, 80.0, 95.0, trough],
                         color: None,
+                        value_labels: None,
                     },
                     BarSeriesInput {
                         name: "S1".to_owned(),
                         values: vec![20.0, 30.0, 40.0, -10.0],
                         color: None,
+                        value_labels: None,
                     },
                 ],
                 axis_label: None,
                 value_fmt: None,
                 y_lim: Some((-100.0, 100.0)),
-                show_values: true,
+                value_label_mode: crate::charts::ValueLabelMode::Outside,
                 category_tick_step: None,
                 legend_loc: Some(ChartLegendLoc::None),
                 legend_ncol: None,
                 marks: high_marks.clone(),
+                chrome: crate::charts::CartesianChrome::default(),
             };
             let out_gb = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
             assert!(
@@ -4476,21 +4616,29 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                         label: "FY23".to_owned(),
                         kind: BridgeStepKind::Total,
                         value: 60.0,
+                        color: None,
+                        value_label: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY24".to_owned(),
                         kind: BridgeStepKind::Delta,
                         value: 20.0,
+                        color: None,
+                        value_label: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY25".to_owned(),
                         kind: BridgeStepKind::Delta,
                         value: 15.0,
+                        color: None,
+                        value_label: None,
                     },
                     VarianceBridgeStepInput {
                         label: "FY26E".to_owned(),
                         kind: BridgeStepKind::Total,
                         value: trough,
+                        color: None,
+                        value_label: None,
                     },
                 ],
                 total_color: None,
@@ -4502,11 +4650,12 @@ fn regression_cross_side_explicit_ylim_bar_label_growth_arrow_coupling() {
                 axis_label: None,
                 value_fmt: None,
                 y_lim: Some((-100.0, 100.0)),
-                show_values: true,
+                value_label_mode: crate::charts::ValueLabelMode::Outside,
                 category_tick_step: None,
                 legend_loc: Some(ChartLegendLoc::None),
                 legend_ncol: None,
                 marks: high_marks.clone(),
+                chrome: crate::charts::CartesianChrome::default(),
             };
             let out_vb = render_variance_bridge(&vb, vp, &theme, &shaper).unwrap();
             assert!(
@@ -4692,6 +4841,7 @@ fn growth_arrow_frame_pad_probe_propagates_frame_validation_errors() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let marks = vec![arrow(0, 1, 40.0, 80.0, "+100%", None)];
     let mut missing_glyphs = Vec::new();
@@ -4717,4 +4867,172 @@ fn growth_arrow_frame_pad_probe_propagates_frame_validation_errors() {
         ),
         "expected invalid frame_spec error to propagate immediately, got {res:?}"
     );
+}
+
+#[test]
+fn growth_arrow_overlay_clearance_tracks_custom_theme_line_widths() {
+    use crate::charts::{
+        ChartLineWidthScale, ChartLineWidths, LineOverlayAxis, LineOverlayMark, SeriesEmphasis,
+        SeriesMarker,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let vp = ChartViewport::new(pt(360.0), pt(220.0)).unwrap();
+
+    let mut thin_theme = sample_theme();
+    thin_theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(1.0),
+            secondary: pt(1.0),
+            muted: pt(1.0),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(1.0),
+            secondary: pt(1.0),
+            muted: pt(1.0),
+        },
+    };
+    let mut thick_theme = sample_theme();
+    thick_theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(8.0),
+            secondary: pt(8.0),
+            muted: pt(8.0),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(8.0),
+            secondary: pt(8.0),
+            muted: pt(8.0),
+        },
+    };
+
+    for (show_values, peak) in [(false, 90.0_f64), (true, 82.0_f64)] {
+        let make_frame = || CartesianFrameSpec {
+            orientation: ChartOrientation::Vertical,
+            categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
+            domain_values: vec![0.0, 40.0, 60.0],
+            extra_domain_values: Vec::new(),
+            domain_mode: ValueDomainMode::ZeroAnchored,
+            explicit_lim: Some((0.0, 100.0)),
+            band_padding: 0.25,
+            axis_label: None,
+            value_fmt: None,
+            secondary_axis: None,
+            forecast_start: None,
+            forecast_tick_color: None,
+            category_tick_step: None,
+            legend_entries: Vec::new(),
+            legend_loc: None,
+            legend_ncol: None,
+            top_pad: Pt::ZERO,
+            bottom_pad: Pt::ZERO,
+            right_pad: Pt::ZERO,
+            left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
+        };
+        let marks = vec![
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![Some(peak - 5.0), Some(peak), Some(peak - 5.0)],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: None,
+                interpolation: crate::spec::LineInterpolation::Linear,
+                show_values,
+            }),
+            arrow(0, 2, 40.0, 60.0, "+50%", None),
+        ];
+
+        let mut thin_frame = make_frame();
+        let mut thick_frame = make_frame();
+        let mut missing = Vec::new();
+        crate::charts::marks::apply_growth_arrow_frame_pads(
+            &mut thin_frame,
+            &marks,
+            crate::charts::marks::GrowthArrowPadOptions {
+                clustered_series_count: None,
+                primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            },
+            thin_theme.resolve_viewport(vp).unwrap(),
+            &thin_theme,
+            &shaper,
+            &mut missing,
+        )
+        .unwrap();
+        crate::charts::marks::apply_growth_arrow_frame_pads(
+            &mut thick_frame,
+            &marks,
+            crate::charts::marks::GrowthArrowPadOptions {
+                clustered_series_count: None,
+                primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            },
+            thick_theme.resolve_viewport(vp).unwrap(),
+            &thick_theme,
+            &shaper,
+            &mut missing,
+        )
+        .unwrap();
+        assert!(
+            thick_frame.top_pad > thin_frame.top_pad,
+            "show_values={show_values}: thicker custom lineWidths must reserve strictly more top_pad (thick={}, thin={})",
+            thick_frame.top_pad.get(),
+            thin_frame.top_pad.get()
+        );
+
+        // Marked overlay points (`SeriesMarker::Circle` at `Muted` emphasis: marker extent = 2.625pt)
+        // must also expand top_pad when custom `half_stroke` (`0.5 * 8.0 = 4.0pt`) exceeds marker extent.
+        let marked_marks = vec![
+            ChartMark::LineOverlay(LineOverlayMark {
+                values: vec![Some(peak - 5.0), Some(peak), Some(peak - 5.0)],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Muted,
+                marker_placement: None,
+                interpolation: crate::spec::LineInterpolation::Linear,
+                show_values,
+            }),
+            arrow(0, 2, 40.0, 60.0, "+50%", None),
+        ];
+        let mut marked_thin_frame = make_frame();
+        let mut marked_thick_frame = make_frame();
+        crate::charts::marks::apply_growth_arrow_frame_pads(
+            &mut marked_thin_frame,
+            &marked_marks,
+            crate::charts::marks::GrowthArrowPadOptions {
+                clustered_series_count: None,
+                primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            },
+            thin_theme.resolve_viewport(vp).unwrap(),
+            &thin_theme,
+            &shaper,
+            &mut missing,
+        )
+        .unwrap();
+        crate::charts::marks::apply_growth_arrow_frame_pads(
+            &mut marked_thick_frame,
+            &marked_marks,
+            crate::charts::marks::GrowthArrowPadOptions {
+                clustered_series_count: None,
+                primary_labels: crate::charts::marks::GrowthArrowPrimaryLabels::ReservedOrAbsent,
+            },
+            thick_theme.resolve_viewport(vp).unwrap(),
+            &thick_theme,
+            &shaper,
+            &mut missing,
+        )
+        .unwrap();
+        assert!(
+            marked_thick_frame.top_pad > marked_thin_frame.top_pad,
+            "show_values={show_values}: marked overlay with half_stroke > marker_extent must reserve strictly more top_pad (thick={}, thin={})",
+            marked_thick_frame.top_pad.get(),
+            marked_thin_frame.top_pad.get()
+        );
+    }
 }

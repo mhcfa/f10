@@ -2153,6 +2153,9 @@ mod validated {
             (ChartRenderSpec::Bubble(s), ChartTarget::Mark { mark_index }) => {
                 *mark_index < s.marks.len()
             }
+            (ChartRenderSpec::XyLines(s), ChartTarget::Mark { mark_index }) => {
+                *mark_index < s.marks.len()
+            }
             (
                 ChartRenderSpec::Pie(_)
                 | ChartRenderSpec::Donut(_)
@@ -2234,10 +2237,13 @@ mod validated {
             (ChartRenderSpec::StackedArea(s), ChartTarget::Series { series_index }) => {
                 *series_index < s.series.len()
             }
+            (ChartRenderSpec::XyLines(s), ChartTarget::Series { series_index }) => {
+                *series_index < s.series.len()
+            }
 
             // Football field
             (ChartRenderSpec::FootballField(s), ChartTarget::Range { range_index }) => {
-                *range_index < s.ranges.len()
+                *range_index < s.range_count()
             }
 
             // XY presets
@@ -2387,7 +2393,9 @@ mod validated {
                 | ChartTarget::SankeyLink { .. },
             )
             | (
-                ChartRenderSpec::MultiScenarioLines(_) | ChartRenderSpec::StackedArea(_),
+                ChartRenderSpec::MultiScenarioLines(_)
+                | ChartRenderSpec::StackedArea(_)
+                | ChartRenderSpec::XyLines(_),
                 ChartTarget::Bar { .. }
                 | ChartTarget::GroupedBar { .. }
                 | ChartTarget::StackedSegment { .. }

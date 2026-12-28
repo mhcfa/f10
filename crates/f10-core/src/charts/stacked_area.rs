@@ -5,16 +5,15 @@
 use std::borrow::Cow;
 use std::num::NonZeroUsize;
 
-use crate::charts::bars::{BarSeriesInput, PreparedBarSeries, prepare_bar_series};
 use crate::charts::cartesian::{
-    CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry,
-    LegendSwatch, ValueDomainMode, ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
-    validate_forecast_start,
+    CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
+    LegendEntry, LegendSwatch, ValueDomainMode, ZeroBaselinePolicy,
+    render_cartesian_frame_with_premeasured, validate_forecast_start,
 };
 use crate::charts::marks::{
     AreaTrapezoid, AxisLimitKind, ChartMark, GrowthArrowPadOptions, GrowthArrowPrimaryLabels,
-    MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, PrimaryOverlayContext, Segment2D,
-    SeriesObstacles, apply_growth_arrow_frame_pads, collect_mark_domain_values,
+    MIN_VISIBLE_BAND_SWATCH_OPACITY, PlotCanvas, PresetLegendDefault, PrimaryOverlayContext,
+    Segment2D, SeriesObstacles, apply_growth_arrow_frame_pads, collect_mark_domain_values,
     extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, has_secondary_line_overlay,
     resolve_chart_legend, scale_rgba_alpha, validate_marks,
 };
@@ -26,7 +25,9 @@ use crate::charts::multi_scenario_lines::{
     cap_center_offsets, category_center, emit_right_edge_end_labels, end_label_gap_pt,
     end_label_min_gap_pt,
 };
-use crate::charts::scales::{CompensatedSum, normalize_f64_zero, validate_categories};
+use crate::charts::scales::{
+    CompensatedSum, normalize_f64_zero, validate_categories, validate_series_name,
+};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStackedAreaStats, ChartStroke,
     ChartViewport, TextBoxMetrics, pt_from_f64, pt_non_neg_from_f64,
@@ -35,7 +36,7 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{FormatError, ValueFormatSpec, format_number};
 use crate::geometry::{Point, Pt};
-use crate::spec::{EndLabelMode, Rgba, StackMode, StrokeStyle};
+use crate::spec::{EndLabelMode, Rgba, SeriesEmphasis, StackMode, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 /// Default fill alpha multiplier for `stackedArea` bands when `fill_opacity` is omitted.
@@ -74,11 +75,77 @@ const fn stacked_area_stroke_width_pt(is_compact: bool) -> f64 {
     }
 }
 
+/// Bound, theme-token-free dense area series inside `StackedAreaInput`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AreaSeriesInput {
+    pub name: String,
+    pub values: Vec<f64>,
+    pub color: Option<Rgba>,
+}
+
+struct PreparedAreaSeries {
+    name: String,
+    values: Vec<f64>,
+    color: Rgba,
+}
+
+fn prepare_area_series(
+    series: &[AreaSeriesInput],
+    category_count: usize,
+    theme: &ChartTheme,
+) -> Result<Vec<PreparedAreaSeries>, ChartError> {
+    if series.is_empty() {
+        return Err(ChartError::InvalidInput {
+            field: "series",
+            message: "series must contain at least one series".to_owned(),
+        });
+    }
+    if theme.series.is_empty() {
+        return Err(ChartError::InvalidTheme {
+            message: "series palette must contain at least one color".to_owned(),
+        });
+    }
+    let mut prepared = Vec::with_capacity(series.len());
+    for (s_idx, s) in series.iter().enumerate() {
+        validate_series_name(&s.name, s_idx)?;
+        if s.values.len() != category_count {
+            return Err(ChartError::InvalidInput {
+                field: "series",
+                message: format!(
+                    "series[{s_idx}].values length ({}) must match categories length ({category_count})",
+                    s.values.len(),
+                ),
+            });
+        }
+        let mut normalized = Vec::with_capacity(s.values.len());
+        for (v_idx, &val) in s.values.iter().enumerate() {
+            if !val.is_finite() {
+                return Err(ChartError::InvalidInput {
+                    field: "series",
+                    message: format!("series[{s_idx}].values[{v_idx}] must be finite (got {val})"),
+                });
+            }
+            normalized.push(normalize_f64_zero(val));
+        }
+        let palette_color = theme
+            .series
+            .get(s_idx % theme.series.len())
+            .copied()
+            .unwrap_or(theme.label_color);
+        prepared.push(PreparedAreaSeries {
+            name: s.name.clone(),
+            values: normalized,
+            color: s.color.unwrap_or(palette_color),
+        });
+    }
+    Ok(prepared)
+}
+
 /// Bound, theme-token-free input for the `stackedArea` chart preset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StackedAreaInput {
     pub categories: Vec<String>,
-    pub series: Vec<BarSeriesInput>,
+    pub series: Vec<AreaSeriesInput>,
     pub forecast_start: Option<usize>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
@@ -89,6 +156,7 @@ pub struct StackedAreaInput {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -273,7 +341,7 @@ struct PreparedAreaEndLabels {
 }
 
 fn premeasure_area_end_labels(
-    series: &[PreparedBarSeries],
+    series: &[PreparedAreaSeries],
     layers: &StackedAreaLayers,
     end_labels: EndLabelMode,
     value_fmt: Option<&ValueFormatSpec>,
@@ -417,7 +485,7 @@ pub fn render_stacked_area(
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
     let is_compact = resolved_vp.is_compact;
-    let prepared_series = prepare_bar_series(&spec.series, spec.categories.len(), theme)?;
+    let prepared_series = prepare_area_series(&spec.series, spec.categories.len(), theme)?;
     let series_slices: Vec<&[f64]> = prepared_series
         .iter()
         .map(|s| s.values.as_slice())
@@ -524,6 +592,7 @@ pub fn render_stacked_area(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: prepared_end_labels.top_pad,
         bottom_pad: Pt::ZERO,
         right_pad: prepared_end_labels.right_pad,
@@ -685,8 +754,13 @@ pub fn render_stacked_area(
                     let target_y = f64::from(ctx.value_scale.map(mid_val)?.get());
                     right_edge_items.push(RightEdgeEndLabelItem {
                         series_idx: s_idx,
+                        target: ChartTarget::Series {
+                            series_index: s_idx,
+                        },
+                        tie_key: -(s_idx as isize),
                         text: &label.text,
                         color: s.color,
+                        emphasis: SeriesEmphasis::Secondary,
                         metrics: label.metrics,
                         top_offset: label.top_offset,
                         bottom_offset: label.bottom_offset,
@@ -694,11 +768,13 @@ pub fn render_stacked_area(
                         marker_clearance_pt: 0.0,
                     });
                 }
+                let last_cat_x_f64 = f64::from(category_center(ctx, last_cat_idx)?.get());
+                let mut canvas = PlotCanvas::from_cartesian(ctx);
                 end_label_stats = emit_right_edge_end_labels(
-                    ctx,
+                    &mut canvas,
                     &mut right_edge_items,
                     RightEdgeLabelParams {
-                        last_cat_idx,
+                        anchor_x_f64: last_cat_x_f64,
                         end_label_gap: prepared_end_labels.end_label_gap,
                         min_gap,
                         max_right_top_offset: prepared_end_labels.max_right_top_offset,

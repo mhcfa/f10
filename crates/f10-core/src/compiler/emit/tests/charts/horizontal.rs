@@ -399,3 +399,233 @@ fn c04_scenario_8_football_field_pdf_debug_cjk_and_determinism() {
         "expected teal (#0D9488) translated plotBox rect ({expected_px}, {expected_py}, {expected_pw}x{expected_ph})"
     );
 }
+
+#[test]
+fn lollipop_scenario_5_horizontal_light_dark_pdf_debug_pptx_ellipse_png_determinism_and_bar_parity()
+{
+    #[cfg(feature = "raster")]
+    use std::num::NonZeroU32;
+
+    #[cfg(feature = "raster")]
+    use crate::PageSelector;
+    #[cfg(feature = "raster")]
+    use crate::raster::RasterOptions;
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "metadata": { "title": "Horizontal Lollipop E2E" },
+        "defaultPageSize": { "width": 520.0, "height": 300.0 },
+        "themes": s20_chart_themes(false),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-hb-lolli",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "hb-lolli-light",
+                        "spec": {
+                            "type": "horizontalBars",
+                            "style": "lollipop",
+                            "colorMode": "bySign",
+                            "categories": ["North", "Zero", "South"],
+                            "values": [100.0, 0.0, -35.0],
+                            "positiveLabel": "Gain",
+                            "negativeLabel": "Loss",
+                            "axisLabel": "Delta ($M)",
+                            "valueFmt": "${:,.0f}M",
+                            "marks": [
+                                { "type": "referenceLine", "value": 50.0, "label": "Target", "lineStyle": "dashed" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-hb-lolli",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "hb-lolli-dark",
+                        "spec": {
+                            "type": "horizontalBars",
+                            "style": "lollipop",
+                            "categories": ["Alpha", "Flat", "Beta"],
+                            "values": [75.0, 0.0, 45.0],
+                            "highlightIndex": 0,
+                            "xAxisPosition": "top",
+                            "valueFmt": "{:.0f}"
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics on horizontal lollipop E2E: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(
+        pdf_a, pdf_b,
+        "horizontal lollipop PDF must be byte-identical"
+    );
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "North", "Zero", "South", "$100M", "$0M", "-$35M", "Gain", "Loss", "Target",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` on page 1: {p0_text:?}"
+        );
+    }
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in ["Alpha", "Flat", "Beta", "75", "0", "45"] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` on page 2: {p1_text:?}"
+        );
+    }
+
+    let dbg_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(
+        dbg_a, dbg_b,
+        "horizontal lollipop debug PDF must be byte-identical"
+    );
+
+    #[cfg(feature = "pptx")]
+    {
+        use crate::PptxOptions;
+        use crate::pptx_inspector::ParsedPptx;
+
+        let pptx_a = compiled_a.emit_pptx(&PptxOptions::default()).unwrap();
+        let pptx_b = compiled_b.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(
+            pptx_a, pptx_b,
+            "horizontal lollipop PPTX must be byte-identical"
+        );
+        let parsed_pptx = ParsedPptx::parse_and_validate(&pptx_a)
+            .expect("horizontal lollipop PPTX must pass full ZIP/OPC/XSD validation");
+
+        let count_ellipses = |slide_no: usize| -> usize {
+            parsed_pptx
+                .slide_groups(slide_no)
+                .unwrap()
+                .into_iter()
+                .flat_map(|g| g.descendants_named("p:sp"))
+                .filter(|sp| {
+                    sp.child("p:spPr")
+                        .and_then(|sp_pr| sp_pr.child("a:prstGeom"))
+                        .and_then(|pg| pg.attr("prst"))
+                        == Some("ellipse")
+                })
+                .count()
+        };
+        // Slide 1: 3 data dots (including val == 0) + 2 legend circle swatches = 5 ellipses.
+        // Slide 2: 3 data dots (including val == 0 on Flat) and no legend = 3 ellipses.
+        assert_eq!(count_ellipses(1), 5);
+        assert_eq!(count_ellipses(2), 3);
+    }
+
+    #[cfg(feature = "raster")]
+    {
+        let p1_sel = PageSelector::Number(NonZeroU32::new(1).unwrap());
+        let p2_sel = PageSelector::Number(NonZeroU32::new(2).unwrap());
+        let png1_a = compiled_a
+            .emit_png(&p1_sel, &RasterOptions::default())
+            .unwrap();
+        let png1_b = compiled_b
+            .emit_png(&p1_sel, &RasterOptions::default())
+            .unwrap();
+        assert_eq!(png1_a, png1_b);
+        assert!(png1_a.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let png2_a = compiled_a
+            .emit_png(&p2_sel, &RasterOptions::default())
+            .unwrap();
+        let png2_b = compiled_b
+            .emit_png(&p2_sel, &RasterOptions::default())
+            .unwrap();
+        assert_eq!(png2_a, png2_b);
+        assert!(png2_a.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    // Default `style` omitted vs explicit `"bar"` bit-for-bit identical.
+    let bar_omitted = json!({
+        "defaultPageSize": { "width": 460.0, "height": 260.0 },
+        "themes": s20_chart_themes(false),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "hb-bar-parity",
+            "root": {
+                "type": "box",
+                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "horizontalBars",
+                        "categories": ["A", "B", "C"],
+                        "values": [40.0, 0.0, 85.0]
+                    }
+                }
+            }
+        }]
+    });
+    let mut bar_explicit = bar_omitted.clone();
+    bar_explicit["pages"][0]["root"]["child"]["spec"]["style"] = json!("bar");
+
+    let c_omitted = compile(&bar_omitted.to_string(), &fonts, &images).unwrap();
+    let c_explicit = compile(&bar_explicit.to_string(), &fonts, &images).unwrap();
+    assert_eq!(
+        c_omitted.emit_pdf().unwrap(),
+        c_explicit.emit_pdf().unwrap()
+    );
+    #[cfg(feature = "pptx")]
+    {
+        use crate::PptxOptions;
+        assert_eq!(
+            c_omitted.emit_pptx(&PptxOptions::default()).unwrap(),
+            c_explicit.emit_pptx(&PptxOptions::default()).unwrap()
+        );
+    }
+    #[cfg(feature = "raster")]
+    {
+        let p1_sel = PageSelector::Number(NonZeroU32::new(1).unwrap());
+        assert_eq!(
+            c_omitted
+                .emit_png(&p1_sel, &RasterOptions::default())
+                .unwrap(),
+            c_explicit
+                .emit_png(&p1_sel, &RasterOptions::default())
+                .unwrap()
+        );
+    }
+}

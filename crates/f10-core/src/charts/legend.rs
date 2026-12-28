@@ -2,6 +2,7 @@
 
 use std::num::NonZeroUsize;
 
+use crate::charts::multi_scenario_lines::series::emphasis_legend_marker_radius_pt;
 use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
 use crate::charts::scene::{
     ChartError, ChartExternalLegendLoc, ChartLegendStats, ChartMarkerShape, ChartPrimitive,
@@ -11,7 +12,7 @@ use crate::charts::scene::{
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{Rgba, SeriesEmphasis, StrokeStyle};
 use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle};
 
 pub(crate) const LEGEND_WEIGHT: u16 = 400;
@@ -22,12 +23,22 @@ const SWATCH_BAND_WIDTH_PT: f64 = 12.0;
 const SWATCH_BAND_HEIGHT_PT: f64 = 6.0;
 const SWATCH_BAND_BORDER_WIDTH_PT: f64 = 0.7;
 const SWATCH_LINE_WIDTH_PT: f64 = 16.0;
-const SWATCH_LINE_STROKE_PT: f64 = 1.5;
-const SWATCH_LINE_MARKER_RADIUS_PT: f64 = 2.5;
+pub(crate) const MAX_LEGEND_SWATCH_STROKE: Pt = Pt::from_positive_const(3.0);
 const SWATCH_LINE_HALO_STROKE_PT: f64 = 0.75;
 const SWATCH_MARKER_RADIUS_PT: f64 = 3.0;
 const SWATCH_MARKER_STROKE_PT: f64 = 0.75;
 pub(crate) const SWATCH_LABEL_GAP_PT: f64 = 5.0;
+
+/// Stroke width and marker sizing policy for `LegendSwatch::Line`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LegendLineStroke {
+    /// Series line swatch deriving width from `theme.line_widths.regular.for_emphasis(emphasis)`
+    /// (capped at `MAX_LEGEND_SWATCH_STROKE`) and emphasis-scaled marker radius.
+    Emphasis(SeriesEmphasis),
+    /// Fixed-width mark or stem swatch matching a non-series plotted stroke width (capped at
+    /// `MAX_LEGEND_SWATCH_STROKE`) and invariant to `theme.line_widths`.
+    Fixed(Pt),
+}
 
 /// Swatch symbol rendered alongside a `LegendEntry`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +50,7 @@ pub enum LegendSwatch {
     Line {
         style: StrokeStyle,
         marker: Option<ChartMarkerShape>,
+        stroke: LegendLineStroke,
     },
     Marker {
         shape: ChartMarkerShape,
@@ -71,11 +83,13 @@ impl ViewportDensity {
     }
 }
 
-/// Density-scaled outer padding, tick/axis-label gaps, and legend grid metrics.
+/// Density-scaled outer padding, tick/axis-label gaps, tick mark lengths, and legend grid metrics.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FrameSpacing {
     pub(crate) pad_outer: f64,
     pub(crate) tick_gap: f64,
+    pub(crate) tick_mark_len: f64,
+    pub(crate) minor_tick_mark_len: f64,
     pub(crate) axis_label_gap: f64,
     pub(crate) legend_gap: f64,
     pub(crate) legend_col_gap: f64,
@@ -91,6 +105,8 @@ impl FrameSpacing {
             ViewportDensity::Compact => Self {
                 pad_outer: 4.0,
                 tick_gap: 4.0,
+                tick_mark_len: 2.5,
+                minor_tick_mark_len: 1.5,
                 axis_label_gap: 4.0,
                 legend_gap: 6.0,
                 legend_col_gap: 9.0,
@@ -102,6 +118,8 @@ impl FrameSpacing {
             ViewportDensity::Regular => Self {
                 pad_outer: 6.0,
                 tick_gap: 6.0,
+                tick_mark_len: 3.5,
+                minor_tick_mark_len: 2.0,
                 axis_label_gap: 6.0,
                 legend_gap: 8.0,
                 legend_col_gap: 12.0,
@@ -663,13 +681,29 @@ fn emit_legend_swatch(
                 center_y + half_h,
             ])
         }
-        LegendSwatch::Line { style, marker } => {
+        LegendSwatch::Line {
+            style,
+            marker,
+            stroke,
+        } => {
+            let (raw_stroke_w, marker_r) = match stroke {
+                LegendLineStroke::Emphasis(emphasis) => (
+                    theme.line_widths.regular.for_emphasis(emphasis),
+                    emphasis_legend_marker_radius_pt(emphasis),
+                ),
+                LegendLineStroke::Fixed(width) => (
+                    width,
+                    emphasis_legend_marker_radius_pt(SeriesEmphasis::Secondary),
+                ),
+            };
+            let stroke_w_pt = raw_stroke_w.min(MAX_LEGEND_SWATCH_STROKE);
+            let stroke_w = f64::from(stroke_w_pt.get());
             primitives.push(ChartPrimitive::Line {
                 start: point_from_f64("swatch.start", x, center_y)?,
                 end: point_from_f64("swatch.end", x + SWATCH_LINE_WIDTH_PT, center_y)?,
                 stroke: ChartStroke {
                     color: entry.color,
-                    width: pt_non_neg_from_f64("swatch.stroke_width", SWATCH_LINE_STROKE_PT)?,
+                    width: stroke_w_pt,
                     style,
                 },
             });
@@ -682,15 +716,14 @@ fn emit_legend_swatch(
                 primitives.push(marker_primitive(
                     shape,
                     point_from_f64("swatch.marker", x + 0.5 * SWATCH_LINE_WIDTH_PT, center_y)?,
-                    pt_non_neg_from_f64("swatch.marker_radius", SWATCH_LINE_MARKER_RADIUS_PT)?,
+                    pt_non_neg_from_f64("swatch.marker_radius", marker_r)?,
                     entry.color,
                     Some(halo),
                 )?);
-                (marker_optical_half_extent(shape, SWATCH_LINE_MARKER_RADIUS_PT)
-                    + 0.5 * SWATCH_LINE_HALO_STROKE_PT)
-                    .max(0.5 * SWATCH_LINE_STROKE_PT)
+                (marker_optical_half_extent(shape, marker_r) + 0.5 * SWATCH_LINE_HALO_STROKE_PT)
+                    .max(0.5 * stroke_w)
             } else {
-                0.5 * SWATCH_LINE_STROKE_PT
+                0.5 * stroke_w
             };
             Ok([
                 x,
@@ -786,5 +819,76 @@ mod tests {
         assert!((unstroked[1] - (20.0 - half_h)).abs() < 1e-6);
         assert!((unstroked[2] - (10.0 + SWATCH_BAND_WIDTH_PT)).abs() < 1e-6);
         assert!((unstroked[3] - (20.0 + half_h)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn line_swatch_derives_width_from_theme_regular_line_widths_and_caps_at_3pt() {
+        let mut theme = sample_theme();
+        theme.line_widths.regular.primary = Pt::from_positive_const(4.5);
+        theme.line_widths.regular.secondary = Pt::from_positive_const(2.2);
+        theme.line_widths.regular.muted = Pt::from_positive_const(0.75);
+        // Compact widths must NOT affect legend swatches (legend uses `regular` capped at 3.0pt).
+        theme.line_widths.compact.primary = Pt::from_positive_const(1.0);
+
+        for (emphasis, expected_w) in [
+            (SeriesEmphasis::Primary, 3.0_f32),
+            (SeriesEmphasis::Secondary, 2.2_f32),
+            (SeriesEmphasis::Muted, 0.75_f32),
+        ] {
+            let mut prims = Vec::new();
+            let bounds = emit_legend_swatch(
+                &mut prims,
+                &LegendEntry {
+                    label: "Line".to_owned(),
+                    color: rgb(30, 58, 138),
+                    swatch: LegendSwatch::Line {
+                        style: StrokeStyle::Solid,
+                        marker: None,
+                        stroke: LegendLineStroke::Emphasis(emphasis),
+                    },
+                },
+                10.0,
+                20.0,
+                &theme,
+            )
+            .unwrap();
+            assert_eq!(prims.len(), 1);
+            match &prims[0] {
+                ChartPrimitive::Line { stroke, .. } => {
+                    assert_eq!(stroke.width.get(), expected_w);
+                }
+                other => panic!("expected Line swatch primitive, got {other:?}"),
+            }
+            let expected_half = 0.5 * f64::from(expected_w);
+            assert!((bounds[1] - (20.0 - expected_half)).abs() < 1e-6);
+            assert!((bounds[3] - (20.0 + expected_half)).abs() < 1e-6);
+        }
+
+        // Fixed-width line swatches ignore custom `theme.line_widths` and cap at 3.0pt.
+        for (fixed_w, expected_w) in [(1.0_f32, 1.0_f32), (1.5, 1.5), (5.0, 3.0)] {
+            let mut prims = Vec::new();
+            emit_legend_swatch(
+                &mut prims,
+                &LegendEntry {
+                    label: "Fixed".to_owned(),
+                    color: rgb(30, 58, 138),
+                    swatch: LegendSwatch::Line {
+                        style: StrokeStyle::Dashed,
+                        marker: None,
+                        stroke: LegendLineStroke::Fixed(Pt::from_positive_const(fixed_w)),
+                    },
+                },
+                10.0,
+                20.0,
+                &theme,
+            )
+            .unwrap();
+            match &prims[0] {
+                ChartPrimitive::Line { stroke, .. } => {
+                    assert_eq!(stroke.width.get(), expected_w);
+                }
+                other => panic!("expected Line swatch primitive, got {other:?}"),
+            }
+        }
     }
 }

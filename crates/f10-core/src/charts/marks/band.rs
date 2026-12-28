@@ -2,9 +2,9 @@
 
 use crate::charts::cartesian::{CartesianPlotContext, ChartOrientation};
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
-    PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
-    resolve_raw_label_candidates,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT,
+    MARK_LABEL_WEIGHT, MarkRenderEnv, PlotCanvas, inline_label, mark_label_gap_pt,
+    place_scored_inline_label, resolve_raw_label_candidates,
 };
 use crate::charts::marks::geom::{
     Aabb, AxisSpanOrientation, SeriesObstacles, break_axis_aligned_intervals,
@@ -553,6 +553,7 @@ pub(super) fn render_band_inline_labels(
                 mark_index: pending.mark_index,
                 text: pending.text,
                 color: InlineLabelColor::Fixed(pending.color),
+                weight: MARK_LABEL_WEIGHT,
                 tnum: false,
                 backdrop_field: "band_label.backdrop",
                 series_obstacles,

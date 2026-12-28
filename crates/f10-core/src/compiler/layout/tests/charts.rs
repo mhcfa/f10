@@ -760,8 +760,45 @@ fn c04_scenario_8_football_field_unbounded_recovery_and_chart_error_propagation(
     let crate::charts::ChartRenderSpec::FootballField(ref mut ff) = bc.spec else {
         panic!("expected FootballField");
     };
-    ff.ranges[0].low = 200.0;
+    let crate::charts::FootballFieldMode::Uniform { ref mut ranges, .. } = ff.mode else {
+        panic!("expected Uniform");
+    };
+    ranges[0].low = 200.0;
     let err = layout_document(&ff_bound, &fonts).unwrap_err();
+    assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.child"));
+
+    // Mutated invalid Diverging FootballField BoundChart also propagates as F10Error::InvalidChart.
+    let div_doc = chart_base_doc(
+        400.0,
+        300.0,
+        json!([{
+            "type": "page",
+            "root": {
+                "type": "box",
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "footballField",
+                        "colorMode": "diverging",
+                        "ranges": [{ "label": "WACC", "low": 100.0, "high": 150.0, "midpoint": 125.0 }]
+                    }
+                }
+            }
+        }]),
+    );
+    let mut div_bound = bind_value(&div_doc, &fonts);
+    let BoundNode::Chart(ref mut bc) = div_bound.nodes_mut()[1].kind else {
+        panic!("expected Chart");
+    };
+    let crate::charts::ChartRenderSpec::FootballField(ref mut ff) = bc.spec else {
+        panic!("expected FootballField");
+    };
+    let crate::charts::FootballFieldMode::Diverging { ref mut ranges, .. } = ff.mode else {
+        panic!("expected Diverging");
+    };
+    ranges[0].midpoint = 180.0;
+    let err = layout_document(&div_bound, &fonts).unwrap_err();
     assert_eq!(err.code(), crate::error::ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.child"));
 }

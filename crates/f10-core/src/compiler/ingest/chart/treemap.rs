@@ -1,8 +1,9 @@
 //! Pass 1 validation for `treemap` and `groupedTreemap` chart presets.
 
 use super::common::{
-    check_formatted_value, validate_finite_f64, validate_legend_ncol, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_value_fmt,
+    check_formatted_value, validate_finite_f64, validate_legend_ncol,
+    validate_multiline_non_blank_text, validate_non_blank_text, validate_optional_color_spec,
+    validate_optional_value_fmt,
 };
 use super::{
     ValidatedGroupedTreemap, ValidatedTreemap, ValidatedTreemapGroup, ValidatedTreemapItem,
@@ -13,7 +14,9 @@ use crate::charts::treemap::{
 };
 use crate::compiler::ingest::validate::ActiveTheme;
 use crate::error::F10Error;
-use crate::spec::{GroupedTreemapSpec, TreemapItemSpec, TreemapSpec};
+use crate::spec::{
+    GroupedTreemapSpec, TreemapItemSpec, TreemapPercentBase, TreemapSpec, TreemapTiling,
+};
 
 fn validate_treemap_items(
     raw_items: &[TreemapItemSpec],
@@ -25,7 +28,11 @@ fn validate_treemap_items(
     let mut values = Vec::with_capacity(raw_items.len());
     for (idx, item) in raw_items.iter().enumerate() {
         let item_path = format!("{items_path}[{idx}]");
-        validate_non_blank_text(&item.label, "item label", &format!("{item_path}.label"))?;
+        validate_multiline_non_blank_text(
+            &item.label,
+            "item label",
+            &format!("{item_path}.label"),
+        )?;
         let val_path = format!("{item_path}.value");
         let value = validate_finite_f64(item.value, &val_path)?;
         if value <= 0.0 {
@@ -124,6 +131,14 @@ pub(super) fn validate_grouped_treemap(
     spec_path: &str,
     active_theme: ActiveTheme<'_>,
 ) -> Result<ValidatedGroupedTreemap, F10Error> {
+    if spec.show_group_totals && spec.tiling != TreemapTiling::Columns {
+        return Err(F10Error::InvalidChart {
+            ast_path: format!("{spec_path}.showGroupTotals"),
+            reason: "groupedTreemap `showGroupTotals: true` requires `tiling: \"columns\"`"
+                .to_owned(),
+        });
+    }
+
     let groups_path = format!("{spec_path}.groups");
     if spec.groups.is_empty() {
         return Err(F10Error::InvalidChart {
@@ -223,6 +238,10 @@ pub(super) fn validate_grouped_treemap(
             Ok(())
         })?;
 
+    let item_share_matrix = match spec.tile_percent_base {
+        TreemapPercentBase::Total => &accumulated.grand_total_item_shares,
+        TreemapPercentBase::Group => &accumulated.within_group_shares,
+    };
     let percent_fmt = validate_optional_value_fmt(
         spec.percent_fmt.as_deref(),
         "percentFmt",
@@ -231,7 +250,7 @@ pub(super) fn validate_grouped_treemap(
             for (g_idx, (&group_share, item_shares)) in accumulated
                 .group_shares
                 .iter()
-                .zip(&accumulated.grand_total_item_shares)
+                .zip(item_share_matrix)
                 .enumerate()
             {
                 check_formatted_value(parsed.format(group_share), "percentFmt", || {
@@ -251,11 +270,14 @@ pub(super) fn validate_grouped_treemap(
 
     Ok(ValidatedGroupedTreemap {
         groups,
+        tiling: spec.tiling,
         sort: spec.sort,
         value_fmt,
         percent_fmt,
         tile_labels: spec.tile_labels,
+        tile_percent_base: spec.tile_percent_base,
         group_labels: spec.group_labels,
+        show_group_totals: spec.show_group_totals,
         legend_loc: spec.legend_loc,
         legend_ncol,
     })

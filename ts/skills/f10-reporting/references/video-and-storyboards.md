@@ -155,17 +155,18 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
   - Auto-mark late-fade: Whole-chart `revealChart` hides and late-fades unowned `mark` overlays in the final 40% of its last item duration without extending beat length; marks with explicit entrances (`draw`/`reveal`) yield without `DUPLICATE_ENTRANCE`. Sub-target `revealChart` never owns marks.
   - `sankeyPath` hop cadence: Each unentered hop runs sequentially over `durationSec`, decoupled from `staggerSec`, so `targets: [pathA, pathB]` with `staggerSec: 0` fans out concurrently without collapsing link wipes to `0s`.
   - Per-preset defaults `(durationSec, staggerSec)` and choreography:
-    - `timelineBars`, `horizontalBars`, `groupedBars`, `groupedHorizontalBars`, `stackedTimelineBars`, `stackedHorizontalBars` `(0.40, 0.06)`: Baseline scale + late-faded labels (stacked totals wait for final series).
+    - `timelineBars`, `horizontalBars` `(0.40, 0.06)`: Baseline scale + lollipop dot pop-in (`ChartPart::Marker` over `0.35..1.0`, no-op on `"bar"` style) + late-faded labels.
+    - `groupedBars`, `groupedHorizontalBars`, `stackedTimelineBars`, `stackedHorizontalBars` `(0.40, 0.06)`: Baseline scale + late-faded labels (stacked totals wait for final series).
     - `varianceBridge` `(0.45, 0.08)`: Connector stroke reveal, then baseline bar growth + late-faded labels.
-    - `multiScenarioLines` `(0.55, 0.10)`: Arc-length stroke reveal with markers along stroke + late-faded labels.
+    - `multiScenarioLines`, `xyLines` `(0.55, 0.10)`: Arc-length stroke reveal with markers along stroke + late-faded labels.
     - `stackedArea` `(0.60, 0.00)`: Synchronized left-to-right plot-box wipe across all series + end labels.
-    - `footballField` `(0.40, 0.07)`: Horizontal center-scaling range bars, midpoint diamond pop-in, then late-faded labels.
+    - `footballField` `(0.40, 0.07)`: Horizontal `baseline`-anchored scaling range bars (center-scaling in `"uniform"`, expanding outward from the midpoint in `"diverging"`), midpoint diamond pop-in, then late-faded labels.
     - `scatter`, `bubble` `(0.35, 0.08)`: Centered scale + fade on points/bubbles + late-faded labels.
     - `pie`, `donut` `(0.35, 0.06)`: Center-scaled slices, outside leaders, labels, then trailing center text.
     - `treemap`, `groupedTreemap` `(0.35, 0.05)`: Visual `layoutOrder` scale+fade tiles (`treemapGroup` fades card + tiles).
     - `sankey` `(0.30, 0.25)`: Stage-by-stage vertical scaling + fade interleaved with left-to-right link wipes.
 - **`draw`:** Arc-length stroke reveal (`staggerSec: 0.1`, `durationSec: 0.55`), advancing a sequential stagger slot across `targets[]`:
-  - **Rules, charts & diagrams:** Supports `rule`, `multiScenarioLines` chart/series (`part` omitted or `"stroke"`), `referenceLine`, `categoryLine`, `growthArrow`, `lineOverlay` (`part` omitted or `"stroke"`), `callout` (`part` omitted or `"leader"`), and `diagram` nodes, `diagramConnector`, or `diagramBusBranch`.
+  - **Rules, charts & diagrams:** Supports `rule`, `multiScenarioLines` / `xyLines` chart/series (`part` omitted or `"stroke"`), `referenceLine`, `categoryLine`, `growthArrow`, `lineOverlay` (`part` omitted or `"stroke"`), `callout` (`part` omitted or `"leader"`), and `diagram` nodes, `diagramConnector`, or `diagramBusBranch`.
   - **Stroke choreography:** Arrowheads late-fade, line markers appear along the stroke, bus branches fan out per subpath, and diagram connector labels auto-fade unless explicitly owned.
   - **SVG `node` & `svgElement`:** Accepts `fillMode?: "traceThenFill" | "fade"` (default `"traceThenFill"`) and `order?: "sequential" | "parallel"` (default `"sequential"`).
   - Rejects raster images and requires every element in `targets[]` to be an SVG target when `fillMode` or `order` is set (`INCOMPATIBLE_ACTION_TARGET`).

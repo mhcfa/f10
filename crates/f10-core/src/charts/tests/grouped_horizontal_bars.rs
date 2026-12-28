@@ -17,6 +17,7 @@ fn series(name: &str, values: Vec<f64>, color: Option<crate::spec::Rgba>) -> Bar
         name: name.to_owned(),
         values,
         color,
+        value_labels: None,
     }
 }
 
@@ -30,10 +31,11 @@ fn base_grouped_horizontal(
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 
@@ -134,7 +136,7 @@ fn c03_scenario_6_grouped_horizontal_bars_clustering_palette_legend_k1_and_colli
         .map(|i| series(&format!("S{i}"), vec![10.0, 20.0], None))
         .collect();
     let mut dense = base_grouped_horizontal(&["R1", "R2"], many_series);
-    dense.show_values = false;
+    dense.value_label_mode = crate::charts::ValueLabelMode::None;
     dense.legend_loc = Some(ChartLegendLoc::None);
     let out_dense = render_grouped_horizontal_bars(&dense, vp, &theme, &shaper).unwrap();
     assert!(
@@ -306,6 +308,9 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
             value: 60.0,
             text: "TopRow".to_owned(),
             color: Some(co_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ];
     let out_marks = render_grouped_horizontal_bars(&with_marks, vp, &theme, &shaper).unwrap();
@@ -370,6 +375,9 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
             value: -15.0,
             text: "OorCallout".to_owned(),
             color: Some(co_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ];
     let out_mclip = render_grouped_horizontal_bars(&mark_only_clip, vp, &theme, &shaper).unwrap();
@@ -392,6 +400,9 @@ fn c03_scenario_5_and_7_grouped_horizontal_bars_pads_clipping_glyphs_and_errors(
         value: 10.0,
         text: "BadIdx".to_owned(),
         color: None,
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     })];
     assert!(matches!(
         render_grouped_horizontal_bars(&bad_mark, vp, &theme, &shaper),

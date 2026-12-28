@@ -90,6 +90,78 @@ fn s20_scenario_2_pass1_chart_and_chart_theme_fail_fast_validation_and_exact_pat
         Some("themes[\"unused\"].chart.typography.compact.valueSize")
     );
 
+    // Optional `lineWidths`: omitted defaults to `ChartLineWidths::default()`, explicit parses,
+    // non-positive fails with `INVALID_VALUE` at exact `astPath`, missing/unknown keys fail with `INVALID_JSON`.
+    assert_eq!(
+        validated.themes["light"]
+            .chart
+            .as_ref()
+            .unwrap()
+            .line_widths,
+        crate::charts::ChartLineWidths::default()
+    );
+    let mut with_custom_lw = base.clone();
+    with_custom_lw["themes"]["light"]["chart"]["lineWidths"] = json!({
+        "regular": { "primary": 3.2, "secondary": 2.1, "muted": 1.1 },
+        "compact": { "primary": 2.4, "secondary": 1.6, "muted": 0.85 }
+    });
+    let validated_lw = ingest_value(&with_custom_lw).unwrap();
+    let lw = validated_lw.themes["light"]
+        .chart
+        .as_ref()
+        .unwrap()
+        .line_widths;
+    assert_eq!(lw.regular.primary.get(), 3.2);
+    assert_eq!(lw.regular.secondary.get(), 2.1);
+    assert_eq!(lw.regular.muted.get(), 1.1);
+    assert_eq!(lw.compact.primary.get(), 2.4);
+    assert_eq!(lw.compact.secondary.get(), 1.6);
+    assert_eq!(lw.compact.muted.get(), 0.85);
+
+    for (scale, field, bad_val) in [
+        ("regular", "primary", 0.0_f64),
+        ("regular", "secondary", -0.5),
+        ("regular", "muted", -0.0),
+        ("compact", "primary", -2.0),
+        ("compact", "secondary", 0.0),
+        ("compact", "muted", -1.0),
+    ] {
+        let mut bad_lw = base.clone();
+        bad_lw["themes"]["unused"]["chart"]["lineWidths"] = json!({
+            "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 },
+            "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 }
+        });
+        bad_lw["themes"]["unused"]["chart"]["lineWidths"][scale][field] = json!(bad_val);
+        let err = ingest_value(&bad_lw).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidValue);
+        assert_eq!(
+            err.ast_path(),
+            Some(format!("themes[\"unused\"].chart.lineWidths.{scale}.{field}").as_str())
+        );
+    }
+
+    for bad_lw_json in [
+        json!({ "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 } }),
+        json!({
+            "regular": { "primary": 2.0, "secondary": 1.4 },
+            "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 }
+        }),
+        json!({
+            "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95, "extra": 1.0 },
+            "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 }
+        }),
+        json!({
+            "regular": { "primary": 2.0, "secondary": 1.4, "muted": 0.95 },
+            "compact": { "primary": 1.6, "secondary": 1.15, "muted": 0.8 },
+            "extra": true
+        }),
+    ] {
+        let mut bad_lw = base.clone();
+        bad_lw["themes"]["unused"]["chart"]["lineWidths"] = bad_lw_json;
+        let err = ingest_value(&bad_lw).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidJson);
+    }
+
     let mut bad_color_tok = base.clone();
     bad_color_tok["themes"]["unused"]["chart"]["gridColor"] = json!("nopeToken");
     let err = ingest_value(&bad_color_tok).unwrap_err();
@@ -181,7 +253,7 @@ fn s20_scenario_2_pass1_chart_and_chart_theme_fail_fast_validation_and_exact_pat
 
     // (d) Control chars (before format/blank), blank strings, `legendNcol: 0`, and non-finite `values`/`yLim`.
     let mut ctrl_cat = base.clone();
-    ctrl_cat["pages"][0]["root"]["spec"]["categories"][1] = json!("FY\n23");
+    ctrl_cat["pages"][0]["root"]["spec"]["categories"][1] = json!("FY\r23");
     let err = ingest_value(&ctrl_cat).unwrap_err();
     assert_eq!(err.code(), ErrorCode::ControlCharacter);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
@@ -309,7 +381,7 @@ fn stacked_timeline_bars_pass1_validation_and_exact_ast_paths() {
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
 
     let mut ctrl_cat = base.clone();
-    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("FY\n22");
+    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("FY\r22");
     let err = ingest_value(&ctrl_cat).unwrap_err();
     assert_eq!(err.code(), ErrorCode::ControlCharacter);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[0]"));
@@ -571,7 +643,7 @@ fn grouped_bars_pass1_validation_and_exact_ast_paths() {
     let ValidatedChartSpec::GroupedBars(ref gb) = chart.spec else {
         panic!("expected ValidatedChartSpec::GroupedBars");
     };
-    assert!(gb.show_values);
+    assert_eq!(gb.value_label_mode, crate::charts::ValueLabelMode::Outside);
     assert_eq!(gb.series[0].values[1], 0.0);
     assert!(gb.series[0].values[1].is_sign_positive());
     assert_eq!(gb.series[1].values[2], 0.0);
@@ -635,7 +707,7 @@ fn grouped_bars_pass1_validation_and_exact_ast_paths() {
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[1]"));
 
     let mut ctrl_cat = base.clone();
-    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("No\nrth");
+    ctrl_cat["pages"][0]["root"]["spec"]["categories"][0] = json!("No\rrth");
     let err = ingest_value(&ctrl_cat).unwrap_err();
     assert_eq!(err.code(), ErrorCode::ControlCharacter);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.categories[0]"));
@@ -876,7 +948,7 @@ fn c02_scenario_1_and_7_theme_slots_and_variance_bridge_pass1_validation() {
     assert_eq!(vb.steps[1].kind, BridgeStepKind::Delta);
     assert_eq!(vb.steps[1].value, 0.0);
     assert!(vb.steps[1].value.is_sign_positive());
-    assert!(vb.show_values);
+    assert_eq!(vb.value_label_mode, crate::charts::ValueLabelMode::Outside);
 
     // 1. Empty `steps` -> InvalidChart at `...steps`.
     let mut empty = base.clone();
@@ -1093,4 +1165,275 @@ fn c02_scenario_1_and_7_theme_slots_and_variance_bridge_pass1_validation() {
     let err = ingest_value(&mark_domain_fail).unwrap_err();
     assert_eq!(err.code(), ErrorCode::InvalidChart);
     assert_eq!(err.ast_path(), Some("pages[0].root.spec.marks"));
+}
+
+#[test]
+fn editorial_tier_1a_pass1_highlights_step_color_vertical_chrome_and_tick_units() {
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{ChartVisibility, TickUnitMode, XAxisPosition};
+
+    let base = chart_doc_base();
+
+    // 1. Valid timelineBars with highlights, vertical chrome (including valueAxis: hidden + tickMarks: visible),
+    //    and tickUnits: topOnly lowers cleanly.
+    let mut valid_tb = base.clone();
+    valid_tb["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2", "Q3", "Q4"],
+        "values": [10.0, 25.0, 18.0, 40.0],
+        "forecastStart": 3,
+        "highlights": [
+            { "indices": [0, 2], "color": "accent", "label": "Promo" },
+            { "indices": [3], "color": "#dc2626" }
+        ],
+        "valueFmt": "${:.0f}M",
+        "valueAxis": "hidden",
+        "gridlines": "hidden",
+        "axisSpine": "hidden",
+        "zeroBaseline": "visible",
+        "tickMarks": "visible",
+        "tickUnits": "topOnly"
+    });
+    let validated = ingest_value(&valid_tb).unwrap();
+    let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart");
+    };
+    let ValidatedChartSpec::TimelineBars(ref tb) = chart.spec else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb.highlights.len(), 2);
+    assert_eq!(tb.highlights[0].indices, vec![0, 2]);
+    assert_eq!(tb.highlights[0].label.as_deref(), Some("Promo"));
+    assert_eq!(tb.highlights[1].indices, vec![3]);
+    assert_eq!(tb.highlights[1].label, None);
+    assert_eq!(tb.chrome.value_axis, ChartVisibility::Hidden);
+    assert_eq!(tb.chrome.gridlines, ChartVisibility::Hidden);
+    assert_eq!(tb.chrome.axis_spine, ChartVisibility::Hidden);
+    assert_eq!(tb.chrome.zero_baseline, ChartVisibility::Visible);
+    assert_eq!(tb.chrome.tick_marks, ChartVisibility::Visible);
+    assert_eq!(tb.chrome.x_axis_position, XAxisPosition::Bottom);
+    assert_eq!(tb.chrome.tick_units, TickUnitMode::TopOnly);
+
+    // 2. timelineBars.highlights validation errors and exact astPaths.
+    for (highlights_json, expected_code, expected_path) in [
+        (
+            json!([{ "indices": [], "color": "accent" }]),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.highlights[0].indices",
+        ),
+        (
+            json!([{ "indices": [0, 4], "color": "accent" }]),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.highlights[0].indices[1]",
+        ),
+        (
+            json!([{ "indices": [1, 1], "color": "accent" }]),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.highlights[0].indices[1]",
+        ),
+        (
+            json!([
+                { "indices": [0, 2], "color": "accent" },
+                { "indices": [2], "color": "#dc2626" }
+            ]),
+            ErrorCode::InvalidChart,
+            "pages[0].root.spec.highlights[1].indices[0]",
+        ),
+        (
+            json!([{ "indices": [0], "color": "noSuchToken" }]),
+            ErrorCode::UnknownColorToken,
+            "pages[0].root.spec.highlights[0].color",
+        ),
+        (
+            json!([{ "indices": [0], "color": "#zzzzzz" }]),
+            ErrorCode::InvalidColor,
+            "pages[0].root.spec.highlights[0].color",
+        ),
+        (
+            json!([{ "indices": [0], "color": "accent", "label": "Bad\nLine" }]),
+            ErrorCode::ControlCharacter,
+            "pages[0].root.spec.highlights[0].label",
+        ),
+        (
+            json!([{ "indices": [0], "color": "accent", "label": "   " }]),
+            ErrorCode::InvalidValue,
+            "pages[0].root.spec.highlights[0].label",
+        ),
+    ] {
+        let mut bad = valid_tb.clone();
+        bad["pages"][0]["root"]["spec"]["highlights"] = highlights_json;
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), expected_code, "{expected_path}");
+        assert_eq!(err.ast_path(), Some(expected_path));
+    }
+
+    // 3. varianceBridge step `color` validation (token, hex, unknown token, malformed hex).
+    let mut valid_vb = base.clone();
+    valid_vb["pages"][0]["root"]["spec"] = json!({
+        "type": "varianceBridge",
+        "steps": [
+            { "label": "Start", "kind": "total", "value": 100.0, "color": "accent" },
+            { "label": "Shock", "kind": "delta", "value": -20.0, "color": "#dc2626" },
+            { "label": "End", "kind": "total", "value": 80.0 }
+        ],
+        "tickUnits": "topOnly"
+    });
+    let validated_vb = ingest_value(&valid_vb).unwrap();
+    let ValidatedNode::Chart(ref vb_chart) = validated_vb.node(NodeId::new(0)).unwrap().kind else {
+        panic!("expected Chart");
+    };
+    let ValidatedChartSpec::VarianceBridge(ref vb) = vb_chart.spec else {
+        panic!("expected VarianceBridge");
+    };
+    assert!(vb.steps[0].color.is_some());
+    assert!(vb.steps[1].color.is_some());
+    assert!(vb.steps[2].color.is_none());
+    assert_eq!(vb.chrome.tick_units, TickUnitMode::TopOnly);
+
+    for (bad_color, expected_code) in [
+        ("missingColor", ErrorCode::UnknownColorToken),
+        ("#12345", ErrorCode::InvalidColor),
+    ] {
+        let mut bad = valid_vb.clone();
+        bad["pages"][0]["root"]["spec"]["steps"][1]["color"] = json!(bad_color);
+        let err = ingest_value(&bad).unwrap_err();
+        assert_eq!(err.code(), expected_code);
+        assert_eq!(err.ast_path(), Some("pages[0].root.spec.steps[1].color"));
+    }
+
+    // 4. tickUnits: topOnly still catches eager percent overflow on non-terminal bare ticks.
+    let mut pct_ovf = base;
+    pct_ovf["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["Q1"],
+        "values": [0.5],
+        "valueFmt": "{:.0%}",
+        "yLim": { "min": -1.0e307, "max": 1.0 },
+        "tickUnits": "topOnly"
+    });
+    let err = ingest_value(&pct_ovf).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.yLim"));
+}
+
+#[test]
+fn lollipop_scenario_1_timeline_bars_serde_default_pass1_validation_and_headroom() {
+    use crate::charts::ValueLabelMode;
+    use crate::compiler::ingest::chart::ValidatedChartSpec;
+    use crate::spec::{BarStyle, ChartSpec, TimelineBarsSpec};
+
+    let base = chart_doc_base();
+
+    // 1. Default omission on deserialization & serialization (`skip_serializing_if = "BarStyle::is_default"`).
+    let parsed_default: ChartSpec = serde_json::from_value(json!({
+        "type": "timelineBars",
+        "categories": ["Q1", "Q2"],
+        "values": [10.0, 20.0]
+    }))
+    .unwrap();
+    let ChartSpec::TimelineBars(ref tb_default) = parsed_default else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb_default.style, BarStyle::Bar);
+    let ser_default = serde_json::to_value(&parsed_default).unwrap();
+    assert!(
+        ser_default.get("style").is_none(),
+        "default BarStyle::Bar must be omitted on serialization: {ser_default}"
+    );
+
+    let parsed_explicit_bar: TimelineBarsSpec = serde_json::from_value(json!({
+        "categories": ["Q1"],
+        "values": [10.0],
+        "style": "bar"
+    }))
+    .unwrap();
+    assert_eq!(parsed_explicit_bar.style, BarStyle::Bar);
+    assert!(
+        serde_json::to_value(&parsed_explicit_bar)
+            .unwrap()
+            .get("style")
+            .is_none()
+    );
+
+    let parsed_lollipop: TimelineBarsSpec = serde_json::from_value(json!({
+        "categories": ["Q1"],
+        "values": [10.0],
+        "style": "lollipop"
+    }))
+    .unwrap();
+    assert_eq!(parsed_lollipop.style, BarStyle::Lollipop);
+    assert_eq!(
+        serde_json::to_value(&parsed_lollipop).unwrap()["style"],
+        json!("lollipop")
+    );
+
+    // 2. Invalid runtime `style` string fails Pass 1 deserialization with `INVALID_JSON`.
+    let mut bad_style = base.clone();
+    bad_style["pages"][0]["root"]["spec"]["style"] = json!("dumbbell");
+    let err = ingest_value(&bad_style).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidJson);
+
+    // 3. Valid `style: "lollipop"` with omitted or explicit `valueLabelPlacement: "outside"` and `showValues: true`.
+    for placement in [None, Some("outside")] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"]["style"] = json!("lollipop");
+        doc["pages"][0]["root"]["spec"]["showValues"] = json!(true);
+        if let Some(p) = placement {
+            doc["pages"][0]["root"]["spec"]["valueLabelPlacement"] = json!(p);
+        }
+        let validated = ingest_value(&doc).unwrap();
+        let ValidatedNode::Chart(ref chart) = validated.node(NodeId::new(0)).unwrap().kind else {
+            panic!("expected Chart");
+        };
+        let ValidatedChartSpec::TimelineBars(ref tb) = chart.spec else {
+            panic!("expected TimelineBars");
+        };
+        assert_eq!(tb.style, BarStyle::Lollipop);
+        assert_eq!(tb.value_label_mode, ValueLabelMode::Outside);
+    }
+
+    // 4. `style: "lollipop"` + `insideCenter` or `insideEnd` -> `INVALID_CHART` at `...valueLabelPlacement`.
+    for bad_placement in ["insideCenter", "insideEnd"] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"]["style"] = json!("lollipop");
+        doc["pages"][0]["root"]["spec"]["valueLabelPlacement"] = json!(bad_placement);
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.valueLabelPlacement")
+        );
+    }
+
+    // 5. `showValues: false` + `valueLabelPlacement: "outside"` still rejected for both `bar` and `lollipop`.
+    for style in ["bar", "lollipop"] {
+        let mut doc = base.clone();
+        doc["pages"][0]["root"]["spec"]["style"] = json!(style);
+        doc["pages"][0]["root"]["spec"]["showValues"] = json!(false);
+        doc["pages"][0]["root"]["spec"]["valueLabelPlacement"] = json!("outside");
+        let err = ingest_value(&doc).unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidChart);
+        assert_eq!(
+            err.ast_path(),
+            Some("pages[0].root.spec.valueLabelPlacement")
+        );
+    }
+
+    // 6. Auto-domain 12% headroom enabled under `style: "lollipop"` even with `showValues: false`:
+    //    `1.45e308` passes with `style: "bar"` + `showValues: false`, but overflows 12% headroom
+    //    (`1.45e308 * 1.12 = 1.624e308` -> snaps to `2.0e308` > f64::MAX) under `style: "lollipop"`.
+    let mut bar_no_vals = base.clone();
+    bar_no_vals["pages"][0]["root"]["spec"] = json!({
+        "type": "timelineBars",
+        "categories": ["A"],
+        "values": [1.45e308],
+        "showValues": false
+    });
+    assert!(ingest_value(&bar_no_vals).is_ok());
+
+    let mut lolli_no_vals = bar_no_vals;
+    lolli_no_vals["pages"][0]["root"]["spec"]["style"] = json!("lollipop");
+    let err = ingest_value(&lolli_no_vals).unwrap_err();
+    assert_eq!(err.code(), ErrorCode::InvalidChart);
+    assert_eq!(err.ast_path(), Some("pages[0].root.spec.values"));
 }

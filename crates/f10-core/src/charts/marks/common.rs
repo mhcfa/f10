@@ -24,37 +24,38 @@ use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 pub(super) const MARK_LABEL_EDGE_INSET_PT: f64 = 4.0;
 const MARK_LABEL_GAP_REGULAR_PT: f64 = 3.0;
 const MARK_LABEL_GAP_COMPACT_PT: f64 = 2.5;
-const MARK_LABEL_WEIGHT: u16 = 500;
+pub(super) const MARK_LABEL_WEIGHT: u16 = 500;
 
 /// Contiguous block boundaries inside `hard_obstacles` (`[0..legend_end)` = legend,
 /// `[legend_end..axis_end)` = axis/frame labels, `[axis_end..)` = primary/mark/callout labels).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct HardObstacleRanges {
+pub(crate) struct HardObstacleRanges {
     pub(super) legend_end: usize,
     pub(super) axis_end: usize,
 }
 
-/// Frame-agnostic mutable plot view shared by categorical and dual-linear XY marks & collisions.
-pub(super) struct PlotCanvas<'a> {
-    pub(super) plot_box: Rect,
-    pub(super) resolved_viewport: ResolvedChartViewport,
+/// Frame-agnostic mutable plot view shared by categorical and dual-linear XY marks, end labels,
+/// and collisions.
+pub(crate) struct PlotCanvas<'a> {
+    pub(crate) plot_box: Rect,
+    pub(crate) resolved_viewport: ResolvedChartViewport,
     pub(super) primary_axis_label_box: Option<Rect>,
     pub(super) secondary_axis_label_box: Option<Rect>,
-    pub(super) legend_card_box: Option<Rect>,
-    pub(super) external_legend_boxes: &'a [ExternalLegendBox],
-    pub(super) frame_label_boxes: &'a [Rect],
+    pub(crate) legend_card_box: Option<Rect>,
+    pub(crate) external_legend_boxes: &'a [ExternalLegendBox],
+    pub(crate) frame_label_boxes: &'a [Rect],
     pub(super) category_tick_boxes: &'a [LabeledRect],
-    pub(super) theme: &'a ChartTheme,
+    pub(crate) theme: &'a ChartTheme,
     pub(super) fonts: &'a dyn FontMeasurer,
     pub(super) clipped_primitives: &'a mut Vec<ChartPrimitive>,
-    pub(super) unclipped_primitives: &'a mut Vec<ChartPrimitive>,
+    pub(crate) unclipped_primitives: &'a mut Vec<ChartPrimitive>,
     pub(super) clip_state: &'a mut ChartClipState,
     pub(super) diagnostics: &'a mut Vec<ChartDiagnostic>,
     pub(super) missing_glyphs: &'a mut Vec<MissingGlyph>,
 }
 
 impl<'a> PlotCanvas<'a> {
-    pub(super) fn from_cartesian(ctx: &'a mut CartesianPlotContext<'_>) -> Self {
+    pub(crate) fn from_cartesian(ctx: &'a mut CartesianPlotContext<'_>) -> Self {
         Self {
             plot_box: ctx.plot_box,
             resolved_viewport: ctx.resolved_viewport,
@@ -74,7 +75,7 @@ impl<'a> PlotCanvas<'a> {
         }
     }
 
-    pub(super) fn from_xy(ctx: &'a mut XyPlotContext<'_>) -> Self {
+    pub(crate) fn from_xy(ctx: &'a mut XyPlotContext<'_>) -> Self {
         Self {
             plot_box: ctx.plot_box,
             resolved_viewport: ctx.resolved_viewport,
@@ -94,16 +95,16 @@ impl<'a> PlotCanvas<'a> {
         }
     }
 
-    pub(super) fn collect_hard_obstacles(
+    pub(crate) fn collect_hard_obstacles(
         &self,
-        primary_label_boxes: &[LabeledRect],
+        primary_label_rects: impl ExactSizeIterator<Item = Rect>,
         extra_capacity: usize,
     ) -> (Vec<Aabb>, HardObstacleRanges) {
         collect_hard_obstacles_from_parts(
             self.legend_card_box,
             self.external_legend_boxes,
             self.frame_label_boxes,
-            primary_label_boxes.iter().map(|entry| entry.rect),
+            primary_label_rects,
             extra_capacity,
         )
     }
@@ -204,6 +205,39 @@ pub(crate) fn collect_xy_hard_obstacles(
     .0
 }
 
+/// Read-only resolution of an overlay mark's `(x, y)` anchor in plot coordinates from explicit
+/// scales without mutating clip state; returns `Ok(None)` when `raw_value` falls outside the
+/// active value-axis domain.
+pub(super) fn resolve_in_domain_mark_anchor_from_scales(
+    orientation: ChartOrientation,
+    category_scale: &crate::charts::scales::BandScale,
+    value_scale: &crate::charts::scales::LinearScale,
+    mark_kind: &str,
+    category_index: usize,
+    raw_value: f64,
+) -> Result<Option<(Pt, Pt)>, ChartError> {
+    let (d_min, d_max) = value_scale.domain();
+    let val = normalize_f64_zero(raw_value);
+    if val < d_min || val > d_max {
+        return Ok(None);
+    }
+    let cat_pos_pt =
+        category_scale
+            .center(category_index)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "marks",
+                message: format!(
+                    "{mark_kind} category_index {category_index} out of band scale bounds"
+                ),
+            })?;
+    let val_pos_pt = value_scale.map(val)?;
+    let anchor = match orientation {
+        ChartOrientation::Vertical => (cat_pos_pt, val_pos_pt),
+        ChartOrientation::Horizontal => (val_pos_pt, cat_pos_pt),
+    };
+    Ok(Some(anchor))
+}
+
 /// Read-only resolution of an overlay mark's `(x, y)` anchor in plot coordinates without mutating
 /// clip state; returns `Ok(None)` when `raw_value` falls outside the active value-axis domain.
 pub(super) fn resolve_in_domain_mark_anchor(
@@ -212,26 +246,14 @@ pub(super) fn resolve_in_domain_mark_anchor(
     category_index: usize,
     raw_value: f64,
 ) -> Result<Option<(Pt, Pt)>, ChartError> {
-    let (d_min, d_max) = ctx.value_scale.domain();
-    let val = normalize_f64_zero(raw_value);
-    if val < d_min || val > d_max {
-        return Ok(None);
-    }
-    let cat_pos_pt =
-        ctx.category_scale
-            .center(category_index)
-            .ok_or_else(|| ChartError::InvalidInput {
-                field: "marks",
-                message: format!(
-                    "{mark_kind} category_index {category_index} out of band scale bounds"
-                ),
-            })?;
-    let val_pos_pt = ctx.value_scale.map(val)?;
-    let anchor = match ctx.orientation {
-        ChartOrientation::Vertical => (cat_pos_pt, val_pos_pt),
-        ChartOrientation::Horizontal => (val_pos_pt, cat_pos_pt),
-    };
-    Ok(Some(anchor))
+    resolve_in_domain_mark_anchor_from_scales(
+        ctx.orientation,
+        ctx.category_scale,
+        ctx.value_scale,
+        mark_kind,
+        category_index,
+        raw_value,
+    )
 }
 
 /// Resolves an overlay mark's `(x, y)` anchor in plot coordinates, updating `outcome.clip_state`
@@ -284,14 +306,16 @@ impl<'a> MarkRenderEnv<'a> {
 pub(super) enum InlineLabelColor {
     /// Emit `color` directly without surface contrast gating.
     Fixed(Rgba),
-    /// Contrast-gate `color` against `callout_fill` when backed by a pill, else `marker_halo_color`.
-    SurfaceContrastGated(Rgba),
+    /// Contrast-gate `base_color` against `callout_fill` when backed by a pill, else
+    /// `marker_halo_color`, falling back to `fallback`.
+    SurfaceContrastGated { base_color: Rgba, fallback: Rgba },
 }
 
 pub(super) struct InlineLabelRequest<'a> {
     pub(super) mark_index: usize,
     pub(super) text: &'a str,
     pub(super) color: InlineLabelColor,
+    pub(super) weight: u16,
     pub(super) tnum: bool,
     pub(super) backdrop_field: &'static str,
     pub(super) series_obstacles: &'a SeriesObstacles,
@@ -314,7 +338,7 @@ where
     let label_style = TextMeasureStyle {
         families: env.family_refs,
         size: typo.value_size,
-        weight: MARK_LABEL_WEIGHT,
+        weight: req.weight,
         italic: false,
         letter_spacing: Pt::ZERO,
         tnum: req.tnum,
@@ -390,13 +414,16 @@ where
         };
         let resolved_color = match req.color {
             InlineLabelColor::Fixed(color) => color,
-            InlineLabelColor::SurfaceContrastGated(base_color) => {
+            InlineLabelColor::SurfaceContrastGated {
+                base_color,
+                fallback,
+            } => {
                 let bg = if needs_backdrop {
                     canvas.theme.callout_fill
                 } else {
                     canvas.theme.marker_halo_color
                 };
-                resolve_legible_label_color(base_color, bg, canvas.theme.label_color)
+                resolve_legible_label_color(base_color, bg, fallback)
             }
         };
         outcome.mark_label_boxes.push(LabeledRect {
@@ -412,7 +439,7 @@ where
                 anchor: chosen_anchor,
                 baseline: chosen_baseline,
                 size: typo.value_size,
-                weight: MARK_LABEL_WEIGHT,
+                weight: req.weight,
                 italic: false,
                 tnum: req.tnum,
                 color: resolved_color,

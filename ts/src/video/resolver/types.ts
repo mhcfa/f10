@@ -58,6 +58,11 @@ export const SERIES_CAPABLE_PRESETS: ReadonlySet<ChartPreset> = new Set([
   "stackedArea",
   "scatter",
   "bubble",
+  "xyLines",
+]);
+export const LINE_DRAW_PRESETS: ReadonlySet<ChartPreset> = new Set([
+  "multiScenarioLines",
+  "xyLines",
 ]);
 export const GROUPED_OR_STACKED_BAR_PRESETS: ReadonlySet<ChartPreset> = new Set([
   "groupedBars",

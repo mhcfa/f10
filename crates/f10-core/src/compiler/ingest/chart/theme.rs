@@ -4,13 +4,17 @@ use indexmap::IndexMap;
 
 use super::ValidatedChartTheme;
 use crate::charts::{
-    ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ChartTypographyScale,
+    ChartCompactThresholds, ChartLineWidthScale, ChartLineWidths, ChartMinPlotSize,
+    ChartTypography, ChartTypographyScale,
 };
 use crate::compiler::ingest::validate::{
     validate_color_spec, validate_non_empty_identifier, validate_positive_pt,
 };
 use crate::error::F10Error;
-use crate::spec::{ChartThemeSpec, ChartTypographyScaleSpec, ColorId, FontRoleId, Rgba, ThemeId};
+use crate::spec::{
+    ChartLineWidthScaleSpec, ChartLineWidthsSpec, ChartThemeSpec, ChartTypographyScaleSpec,
+    ColorId, FontRoleId, Rgba, ThemeId,
+};
 
 /// Validates a canonical `ChartThemeSpec` eagerly against its owning theme's `colors` and `fonts`.
 pub(in crate::compiler::ingest) fn validate_chart_theme(
@@ -172,6 +176,11 @@ pub(in crate::compiler::ingest) fn validate_chart_theme(
         )?,
     };
 
+    let line_widths = match spec.line_widths {
+        Some(widths) => validate_line_widths(widths, &format!("{chart_path}.lineWidths"))?,
+        None => ChartLineWidths::default(),
+    };
+
     Ok(ValidatedChartTheme {
         font_role,
         series,
@@ -193,6 +202,7 @@ pub(in crate::compiler::ingest) fn validate_chart_theme(
         compact_thresholds,
         min_plot_size,
         typography,
+        line_widths,
     })
 }
 
@@ -208,5 +218,26 @@ fn validate_typography_scale(
         )?,
         value_size: validate_positive_pt(scale.value_size, &format!("{scale_path}.valueSize"))?,
         legend_size: validate_positive_pt(scale.legend_size, &format!("{scale_path}.legendSize"))?,
+    })
+}
+
+fn validate_line_widths(
+    widths: ChartLineWidthsSpec,
+    widths_path: &str,
+) -> Result<ChartLineWidths, F10Error> {
+    Ok(ChartLineWidths {
+        regular: validate_line_width_scale(widths.regular, &format!("{widths_path}.regular"))?,
+        compact: validate_line_width_scale(widths.compact, &format!("{widths_path}.compact"))?,
+    })
+}
+
+fn validate_line_width_scale(
+    scale: ChartLineWidthScaleSpec,
+    scale_path: &str,
+) -> Result<ChartLineWidthScale, F10Error> {
+    Ok(ChartLineWidthScale {
+        primary: validate_positive_pt(scale.primary, &format!("{scale_path}.primary"))?,
+        secondary: validate_positive_pt(scale.secondary, &format!("{scale_path}.secondary"))?,
+        muted: validate_positive_pt(scale.muted, &format!("{scale_path}.muted"))?,
     })
 }

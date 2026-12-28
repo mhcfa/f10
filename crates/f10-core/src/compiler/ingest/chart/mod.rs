@@ -24,17 +24,23 @@ use self::vertical::{
     validate_grouped_bars, validate_multi_scenario_lines, validate_stacked_area,
     validate_stacked_timeline_bars, validate_timeline_bars, validate_variance_bridge,
 };
-use self::xy::{validate_bubble, validate_scatter};
-use crate::charts::{ChartCompactThresholds, ChartMinPlotSize, ChartTypography, ValueDomainMode};
+use self::xy::{validate_bubble, validate_scatter, validate_xy_lines};
+use crate::charts::{
+    CartesianChrome, ChartCompactThresholds, ChartLineWidths, ChartMinPlotSize, ChartTypography,
+    ValueDomainMode, ValueLabelMode, XyChrome,
+};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_label};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, ChartLegendLoc,
+    BarColorMode, BarStyle, BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle,
+    CalloutLeaderStyle, CalloutPointer, CalloutStyle, CategoryLinePosition, ChartLegendLoc,
     ChartMarkerShape, ChartNodeSpec, ChartSpec, ColorSpec, EndLabelMode, FontRoleId,
-    MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, StrokeStyle, TreemapLabelMode,
-    TreemapLegendLoc, TreemapSort, XyAxis,
+    FootballFieldStyle, GrowthArrowStyle, LineGapMode, LineInterpolation, MarkLabelPlacement,
+    MarkerPlacement, NumericScaleKind, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode,
+    SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode,
+    StrokeStyle, TreemapLabelMode, TreemapLegendLoc, TreemapPercentBase, TreemapSort,
+    TreemapTiling, XyAxis,
 };
 
 /// Validated Pass 1 chart theme (`ThemeSpec.chart`).
@@ -60,6 +66,7 @@ pub(crate) struct ValidatedChartTheme {
     pub compact_thresholds: ChartCompactThresholds,
     pub min_plot_size: ChartMinPlotSize,
     pub typography: ChartTypography,
+    pub line_widths: ChartLineWidths,
 }
 
 /// Validated Pass 1 value-axis reference-line overlay mark (horizontal on vertical charts,
@@ -127,6 +134,9 @@ pub(crate) struct ValidatedCalloutMark {
     pub value: f64,
     pub text: String,
     pub color: Option<ColorSpec>,
+    pub style: CalloutStyle,
+    pub leader_style: CalloutLeaderStyle,
+    pub pointer: CalloutPointer,
 }
 
 /// Validated Pass 1 stepped `growthArrow` overlay mark.
@@ -140,6 +150,7 @@ pub(crate) struct ValidatedGrowthArrowMark {
     pub end_value: f64,
     pub label: String,
     pub color: Option<ColorSpec>,
+    pub style: GrowthArrowStyle,
 }
 
 /// Validated Pass 1 axis binding for a `lineOverlay` mark.
@@ -163,6 +174,9 @@ pub(crate) struct ValidatedLineOverlayMark {
     pub color: Option<ColorSpec>,
     pub line_style: Option<StrokeStyle>,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
+    pub interpolation: LineInterpolation,
     pub show_values: bool,
 }
 
@@ -178,14 +192,22 @@ pub(crate) enum ValidatedChartMark {
     LineOverlay(ValidatedLineOverlayMark),
 }
 
-/// Validated Pass 1 dense bar or area series inside `ValidatedStackedTimelineBars`,
-/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, `ValidatedGroupedHorizontalBars`,
-/// and `ValidatedStackedArea`.
+/// Validated Pass 1 dense area series inside `ValidatedStackedArea`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedAreaSeries {
+    pub name: String,
+    pub values: Vec<f64>,
+    pub color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 dense bar series inside `ValidatedStackedTimelineBars`,
+/// `ValidatedStackedHorizontalBars`, `ValidatedGroupedBars`, and `ValidatedGroupedHorizontalBars`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedBarSeries {
     pub name: String,
     pub values: Vec<f64>,
     pub color: Option<ColorSpec>,
+    pub value_labels: Option<Vec<Option<String>>>,
 }
 
 /// Validated Pass 1 sparse line series inside `ValidatedMultiScenarioLines`.
@@ -196,6 +218,16 @@ pub(crate) struct ValidatedLineSeries {
     pub color: Option<ColorSpec>,
     pub line_style: Option<StrokeStyle>,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
+}
+
+/// Validated Pass 1 highlight group inside `ValidatedTimelineBars`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedBarHighlight {
+    pub indices: Vec<usize>,
+    pub color: ColorSpec,
+    pub label: Option<String>,
 }
 
 /// Validated Pass 1 `timelineBars` preset specification.
@@ -203,18 +235,22 @@ pub(crate) struct ValidatedLineSeries {
 pub(crate) struct ValidatedTimelineBars {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    pub style: BarStyle,
     pub forecast_start: Option<usize>,
     pub actual_color: Option<ColorSpec>,
     pub forecast_color: Option<ColorSpec>,
     pub actual_label: Option<String>,
     pub forecast_label: Option<String>,
+    pub highlights: Vec<ValidatedBarHighlight>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
+    pub value_labels: Option<Vec<Option<String>>>,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -228,10 +264,13 @@ pub(crate) struct ValidatedStackedTimelineBars {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub show_totals: bool,
+    pub total_labels: Option<Vec<Option<String>>>,
     pub segment_labels: SegmentLabelMode,
+    pub end_labels: EndLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -243,10 +282,11 @@ pub(crate) struct ValidatedGroupedBars {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -260,10 +300,13 @@ pub(crate) struct ValidatedMultiScenarioLines {
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
     pub domain_mode: Option<ValueDomainMode>,
+    pub gap_mode: LineGapMode,
+    pub interpolation: LineInterpolation,
     pub end_labels: EndLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -271,7 +314,7 @@ pub(crate) struct ValidatedMultiScenarioLines {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedStackedArea {
     pub categories: Vec<String>,
-    pub series: Vec<ValidatedBarSeries>,
+    pub series: Vec<ValidatedAreaSeries>,
     pub forecast_start: Option<usize>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
@@ -282,6 +325,7 @@ pub(crate) struct ValidatedStackedArea {
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -291,6 +335,8 @@ pub(crate) struct ValidatedVarianceBridgeStep {
     pub label: String,
     pub kind: BridgeStepKind,
     pub value: f64,
+    pub color: Option<ColorSpec>,
+    pub value_label: Option<String>,
 }
 
 /// Validated Pass 1 `varianceBridge` preset specification.
@@ -306,10 +352,11 @@ pub(crate) struct ValidatedVarianceBridge {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub y_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
     pub category_tick_step: Option<NonZeroUsize>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -318,6 +365,7 @@ pub(crate) struct ValidatedVarianceBridge {
 pub(crate) struct ValidatedHorizontalBars {
     pub categories: Vec<String>,
     pub values: Vec<f64>,
+    pub style: BarStyle,
     pub color_mode: BarColorMode,
     pub highlight_index: Option<usize>,
     pub bar_color: Option<ColorSpec>,
@@ -331,9 +379,11 @@ pub(crate) struct ValidatedHorizontalBars {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
+    pub value_labels: Option<Vec<Option<String>>>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -345,9 +395,10 @@ pub(crate) struct ValidatedGroupedHorizontalBars {
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
-    pub show_values: bool,
+    pub value_label_mode: ValueLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -360,13 +411,15 @@ pub(crate) struct ValidatedStackedHorizontalBars {
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
     pub show_totals: bool,
+    pub total_labels: Option<Vec<Option<String>>>,
     pub segment_labels: SegmentLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
-/// Validated Pass 1 range row inside `ValidatedFootballField`.
+/// Validated Pass 1 range row inside `ValidatedFootballFieldMode::Uniform`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedFootballFieldRange {
     pub label: String,
@@ -376,13 +429,40 @@ pub(crate) struct ValidatedFootballFieldRange {
     pub color: Option<ColorSpec>,
 }
 
+/// Validated Pass 1 range row inside `ValidatedFootballFieldMode::Diverging`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedDivergingFootballFieldRange {
+    pub label: String,
+    pub low: f64,
+    pub high: f64,
+    pub midpoint: f64,
+    pub low_color: Option<ColorSpec>,
+    pub high_color: Option<ColorSpec>,
+}
+
+/// Validated Pass 1 color-mode-specific payload for `ValidatedFootballField`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ValidatedFootballFieldMode {
+    Uniform {
+        ranges: Vec<ValidatedFootballFieldRange>,
+        bar_color: Option<ColorSpec>,
+        range_label: Option<String>,
+    },
+    Diverging {
+        ranges: Vec<ValidatedDivergingFootballFieldRange>,
+        low_color: Option<ColorSpec>,
+        high_color: Option<ColorSpec>,
+        low_label: Option<String>,
+        high_label: Option<String>,
+    },
+}
+
 /// Validated Pass 1 `footballField` preset specification.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedFootballField {
-    pub ranges: Vec<ValidatedFootballFieldRange>,
-    pub bar_color: Option<ColorSpec>,
+    pub style: FootballFieldStyle,
+    pub mode: ValidatedFootballFieldMode,
     pub midpoint_color: Option<ColorSpec>,
-    pub range_label: Option<String>,
     pub midpoint_label: Option<String>,
     pub axis_label: Option<String>,
     pub value_fmt: Option<ValueFormatSpec>,
@@ -391,6 +471,7 @@ pub(crate) struct ValidatedFootballField {
     pub show_values: bool,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ValidatedChartMark>,
 }
 
@@ -441,6 +522,9 @@ pub(crate) struct ValidatedXyCalloutMark {
     pub y: f64,
     pub text: String,
     pub color: Option<ColorSpec>,
+    pub style: CalloutStyle,
+    pub leader_style: CalloutLeaderStyle,
+    pub pointer: CalloutPointer,
 }
 
 /// Validated Pass 1 dual-linear XY overlay mark union.
@@ -481,8 +565,11 @@ pub(crate) struct ValidatedScatter {
     pub y_lim: Option<(f64, f64)>,
     pub x_domain_mode: Option<ValueDomainMode>,
     pub y_domain_mode: Option<ValueDomainMode>,
+    pub x_scale: NumericScaleKind,
+    pub y_scale: NumericScaleKind,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<ValidatedXyChartMark>,
 }
 
@@ -515,13 +602,58 @@ pub(crate) struct ValidatedBubble {
     pub y_lim: Option<(f64, f64)>,
     pub x_domain_mode: Option<ValueDomainMode>,
     pub y_domain_mode: Option<ValueDomainMode>,
+    pub x_scale: NumericScaleKind,
+    pub y_scale: NumericScaleKind,
     pub size_label: Option<String>,
     pub size_fmt: Option<ValueFormatSpec>,
     pub size_max: Option<f64>,
     pub size_legend_loc: Option<BubbleSizeLegendLoc>,
+    pub size_legend_style: Option<BubbleSizeLegendStyle>,
     pub fill_opacity: Option<f32>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
+    pub marks: Vec<ValidatedXyChartMark>,
+}
+
+/// Validated Pass 1 `(x, y)` datum inside `ValidatedXyLineSeries`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ValidatedXyLinePoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Validated Pass 1 numeric-X line series inside `ValidatedXyLines`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedXyLineSeries {
+    pub name: String,
+    pub points: Vec<ValidatedXyLinePoint>,
+    pub color: Option<ColorSpec>,
+    pub line_style: Option<StrokeStyle>,
+    pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
+}
+
+/// Validated Pass 1 `xyLines` preset specification.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ValidatedXyLines {
+    pub series: Vec<ValidatedXyLineSeries>,
+    pub x_axis_label: Option<String>,
+    pub y_axis_label: Option<String>,
+    pub x_value_fmt: Option<ValueFormatSpec>,
+    pub y_value_fmt: Option<ValueFormatSpec>,
+    pub x_lim: Option<(f64, f64)>,
+    pub y_lim: Option<(f64, f64)>,
+    pub x_domain_mode: Option<ValueDomainMode>,
+    pub y_domain_mode: Option<ValueDomainMode>,
+    pub x_scale: NumericScaleKind,
+    pub y_scale: NumericScaleKind,
+    pub interpolation: LineInterpolation,
+    pub end_labels: EndLabelMode,
+    pub legend_loc: Option<ChartLegendLoc>,
+    pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<ValidatedXyChartMark>,
 }
 
@@ -629,11 +761,14 @@ pub(crate) struct ValidatedTreemap {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ValidatedGroupedTreemap {
     pub groups: Vec<ValidatedTreemapGroup>,
+    pub tiling: TreemapTiling,
     pub sort: TreemapSort,
     pub value_fmt: Option<ValueFormatSpec>,
     pub percent_fmt: Option<ValueFormatSpec>,
     pub tile_labels: TreemapLabelMode,
+    pub tile_percent_base: TreemapPercentBase,
     pub group_labels: TreemapLabelMode,
+    pub show_group_totals: bool,
     pub legend_loc: Option<TreemapLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
 }
@@ -653,6 +788,7 @@ pub(crate) enum ValidatedChartSpec {
     FootballField(ValidatedFootballField),
     Scatter(ValidatedScatter),
     Bubble(ValidatedBubble),
+    XyLines(ValidatedXyLines),
     Pie(ValidatedPie),
     Donut(ValidatedDonut),
     Sankey(ValidatedSankey),
@@ -720,6 +856,9 @@ pub(super) fn validate_chart(
         }
         ChartSpec::Bubble(bb) => {
             ValidatedChartSpec::Bubble(validate_bubble(bb, &spec_path, active_theme)?)
+        }
+        ChartSpec::XyLines(xl) => {
+            ValidatedChartSpec::XyLines(validate_xy_lines(xl, &spec_path, active_theme)?)
         }
         ChartSpec::Pie(pie) => {
             ValidatedChartSpec::Pie(validate_pie(pie, &spec_path, active_theme)?)

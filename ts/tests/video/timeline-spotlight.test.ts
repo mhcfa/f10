@@ -153,13 +153,15 @@ function stackedSeriesGrowEntranceAt(t: number, chartTarget: ChartTarget, part: 
   const finalFade =
     t < s1Start ? 0 : t >= s1End ? 1 : lateFade((t - s1Start) / (s1End - s1Start), 0.6, 1.0);
   if (chartTarget.kind === "stackCategory") {
-    return part === "stroke" || part === "label" || part === "backdrop" ? finalFade : 1;
+    return part === "stroke" || part === "label" || part === "backdrop" || part === "leader"
+      ? finalFade
+      : 1;
   }
   if (chartTarget.kind === "stackedSegment") {
     if (chartTarget.seriesIndex === 1 && t < s1Start) {
       return 0;
     }
-    if (part === "stroke" || part === "label" || part === "backdrop") {
+    if (part === "stroke" || part === "label" || part === "backdrop" || part === "leader") {
       return finalFade;
     }
     return 1;

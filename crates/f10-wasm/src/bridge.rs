@@ -442,6 +442,56 @@ mod tests {
             Ok("$0M")
         );
 
+        // Excel-parity decimal rounding and 15-significant-digit normalization.
+        assert_eq!(
+            format_number_value(0.7 + 0.1435, Some("{:.1%}")).as_deref(),
+            Ok("84.4%")
+        );
+        assert_eq!(
+            format_number_value(14.35, Some("{:+.1f} pp")).as_deref(),
+            Ok("+14.4 pp")
+        );
+        assert_eq!(
+            format_number_value(0.145, Some("{:.0%}")).as_deref(),
+            Ok("15%")
+        );
+        assert_eq!(
+            format_number_value(2.675, Some("{:.2f}")).as_deref(),
+            Ok("2.68")
+        );
+        assert_eq!(
+            format_number_value(1.25, Some("{:.1f}")).as_deref(),
+            Ok("1.3")
+        );
+        assert_eq!(format_number_value(2.5, Some("{:.0f}")).as_deref(), Ok("3"));
+        assert_eq!(
+            format_number_value(-2.5, Some("{:.0f}")).as_deref(),
+            Ok("-3")
+        );
+        assert_eq!(format_number_value(2.5, Some("{:d}")).as_deref(), Ok("3"));
+        assert_eq!(format_number_value(-2.5, Some("{:d}")).as_deref(), Ok("-3"));
+        assert_eq!(format_number_value(0.1 + 0.2, None).as_deref(), Ok("0.3"));
+        assert_eq!(
+            format_number_value(0.7 + 0.1435, Some("{:%}")).as_deref(),
+            Ok("84.35%")
+        );
+        assert_eq!(
+            format_number_value(1_234_567_890_123_456.0, None).as_deref(),
+            Ok("1,234,567,890,123,460")
+        );
+        assert_eq!(
+            format_signed_delta_value(14.35, Some("{:.1f} pp")).as_deref(),
+            Ok("+14.4 pp")
+        );
+        assert_eq!(
+            format_signed_delta_value(2.5, Some("{:.0f}")).as_deref(),
+            Ok("+3")
+        );
+        assert_eq!(
+            format_signed_delta_value(-2.5, Some("{:.0f}")).as_deref(),
+            Ok("-3")
+        );
+
         let error_cases = [
             (1.0, Some("\n{:}"), ErrorCode::ControlCharacter),
             (1.0, Some("no-braces"), ErrorCode::InvalidValue),
@@ -451,6 +501,7 @@ mod tests {
             (f64::INFINITY, Some("{:.1f}"), ErrorCode::InvalidValue),
             (f64::NEG_INFINITY, Some("{:.1f}"), ErrorCode::InvalidValue),
             (1e308, Some("{:.1%}"), ErrorCode::InvalidValue),
+            (1e308, Some("{:%}"), ErrorCode::InvalidValue),
         ];
 
         for (value, fmt, expected_code) in error_cases {

@@ -1,7 +1,7 @@
 import type { ChartTarget, DiagramTargets } from "../../audit.js";
 import { F10Error } from "../../errors.js";
 import { clamp01, easeInOutCubic, easeOutCubic, lateFade, lerp, normalizeZero } from "../easing.js";
-import { chartTargetKey, frameTargetKey } from "../resolver/index.js";
+import { LINE_DRAW_PRESETS, chartTargetKey, frameTargetKey } from "../resolver/index.js";
 import type {
   CameraSpec,
   ChartPart,
@@ -226,7 +226,25 @@ export function evaluateSceneFrameState(
             const e = easeOutCubic(u);
 
             switch (preset) {
-              case "timelineBars":
+              case "timelineBars": {
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  { scaleY: e, anchor: { type: "baseline" } },
+                );
+                if (u < 0.35) {
+                  recordChartEntrance(cid, ct, "marker", 0);
+                } else {
+                  const mp = easeOutCubic((u - 0.35) / 0.65);
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "marker" },
+                    { scaleX: mp, scaleY: mp },
+                  );
+                }
+                const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
               case "groupedBars":
               case "stackedTimelineBars": {
                 const scaleTr: Transform2D = { scaleY: e, anchor: { type: "baseline" } };
@@ -243,9 +261,30 @@ export function evaluateSceneFrameState(
                 const lblFade = lateFade(u, 0.6, 1.0);
                 recordChartEntrance(cid, ct, "label", lblFade);
                 recordChartEntrance(cid, ct, "backdrop", lblFade);
+                if (preset === "stackedTimelineBars") {
+                  recordChartEntrance(cid, ct, "leader", lblFade);
+                }
                 break;
               }
-              case "horizontalBars":
+              case "horizontalBars": {
+                composer.addTransform(
+                  { type: "chart", id: cid, target: ct, part: "shape" },
+                  { scaleX: e, anchor: { type: "baseline" } },
+                );
+                if (u < 0.35) {
+                  recordChartEntrance(cid, ct, "marker", 0);
+                } else {
+                  const mp = easeOutCubic((u - 0.35) / 0.65);
+                  composer.addTransform(
+                    { type: "chart", id: cid, target: ct, part: "marker" },
+                    { scaleX: mp, scaleY: mp },
+                  );
+                }
+                const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "label", lblFade);
+                recordChartEntrance(cid, ct, "backdrop", lblFade);
+                break;
+              }
               case "groupedHorizontalBars":
               case "stackedHorizontalBars": {
                 const scaleTr: Transform2D = { scaleX: e, anchor: { type: "baseline" } };
@@ -294,7 +333,8 @@ export function evaluateSceneFrameState(
                 }
                 break;
               }
-              case "multiScenarioLines": {
+              case "multiScenarioLines":
+              case "xyLines": {
                 composer.setStrokeReveal(
                   { type: "chart", id: cid, target: ct, part: "stroke" },
                   { progress: e },
@@ -323,7 +363,7 @@ export function evaluateSceneFrameState(
               case "footballField": {
                 composer.addTransform(
                   { type: "chart", id: cid, target: ct, part: "shape" },
-                  { scaleX: e },
+                  { scaleX: e, anchor: { type: "baseline" } },
                 );
                 if (u < 0.35) {
                   recordChartEntrance(cid, ct, "marker", 0);
@@ -348,6 +388,7 @@ export function evaluateSceneFrameState(
                 );
                 recordChartEntrance(cid, ct, bodyPart, e);
                 const lblFade = lateFade(u, 0.6, 1.0);
+                recordChartEntrance(cid, ct, "leader", lblFade);
                 recordChartEntrance(cid, ct, "label", lblFade);
                 recordChartEntrance(cid, ct, "backdrop", lblFade);
                 break;
@@ -445,6 +486,9 @@ export function evaluateSceneFrameState(
               recordChartEntrance(sco.ownerNodeId, catTarget, "stroke", fade);
               recordChartEntrance(sco.ownerNodeId, catTarget, "label", fade);
               recordChartEntrance(sco.ownerNodeId, catTarget, "backdrop", fade);
+              if (chart.preset === "stackedTimelineBars") {
+                recordChartEntrance(sco.ownerNodeId, catTarget, "leader", fade);
+              }
             }
           }
         }
@@ -509,10 +553,11 @@ export function evaluateSceneFrameState(
                 if (explicitPart === undefined) {
                   recordChartEntrance(cid, ct, "marker", p > 0 ? 1 : 0);
                   recordChartEntrance(cid, ct, "backdrop", lblFade);
+                  recordChartEntrance(cid, ct, "arrowhead", lblFade);
                   recordChartEntrance(cid, ct, "label", lblFade);
                 }
               } else {
-                // multiScenarioLines series or referenceLine / categoryLine / growthArrow / lineOverlay mark
+                // multiScenarioLines/xyLines series or referenceLine / categoryLine / growthArrow / lineOverlay mark
                 composer.setStrokeReveal(
                   { type: "chart", id: cid, target: ct, part: "stroke" },
                   { progress: p },
@@ -520,7 +565,11 @@ export function evaluateSceneFrameState(
                 if (explicitPart === undefined) {
                   recordChartEntrance(cid, ct, "label", lblFade);
                   recordChartEntrance(cid, ct, "backdrop", lblFade);
-                  if (ct.kind === "series" && item.chartPreset === "multiScenarioLines") {
+                  if (
+                    ct.kind === "series" &&
+                    item.chartPreset !== undefined &&
+                    LINE_DRAW_PRESETS.has(item.chartPreset)
+                  ) {
                     recordChartEntrance(cid, ct, "leader", lblFade);
                   }
                 }

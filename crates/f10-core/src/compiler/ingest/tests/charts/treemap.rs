@@ -147,10 +147,17 @@ fn scenario_8_pass1_fail_fast_errors_and_exact_ast_paths() {
         "pages[0].root.spec.items[1].label",
     );
     let mut ctrl_item = valid_treemap_spec();
-    ctrl_item["items"][0]["label"] = json!("Line1\nLine2");
+    ctrl_item["items"][0]["label"] = json!("Line1\rLine2");
     assert_ingest_err(
         &treemap_doc(ctrl_item),
         ErrorCode::ControlCharacter,
+        "pages[0].root.spec.items[0].label",
+    );
+    let mut blank_line_item = valid_treemap_spec();
+    blank_line_item["items"][0]["label"] = json!("Line1\n\nLine2");
+    assert_ingest_err(
+        &treemap_doc(blank_line_item),
+        ErrorCode::InvalidValue,
         "pages[0].root.spec.items[0].label",
     );
 

@@ -1831,3 +1831,244 @@ fn c11_scenario_8_stacked_area_light_dark_cjk_clipped_marks_pdf_debug_pptx_and_d
         );
     }
 }
+
+#[test]
+fn lollipop_scenario_5_vertical_light_dark_pdf_debug_pptx_ellipse_png_determinism_and_bar_parity() {
+    #[cfg(feature = "raster")]
+    use std::num::NonZeroU32;
+
+    #[cfg(feature = "raster")]
+    use crate::PageSelector;
+    #[cfg(feature = "raster")]
+    use crate::raster::RasterOptions;
+
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Light & dark theme vertical lollipop document with positive, negative, and `val == 0` bars.
+    let spec = json!({
+        "metadata": { "title": "Vertical Lollipop E2E" },
+        "defaultPageSize": { "width": 520.0, "height": 300.0 },
+        "themes": s20_chart_themes(false),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light-lolli",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "tb-lolli-light",
+                        "spec": {
+                            "type": "timelineBars",
+                            "style": "lollipop",
+                            "categories": ["FY22", "FY23", "FY24", "FY25E"],
+                            "values": [120.0, 0.0, -35.0, 180.0],
+                            "forecastStart": 3,
+                            "axisLabel": "Revenue ($M)",
+                            "valueFmt": "${:.0f}M",
+                            "marks": [
+                                { "type": "referenceLine", "value": 100.0, "label": "Target", "lineStyle": "dashed" }
+                            ]
+                        }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark-lolli",
+                "theme": "dark",
+                "root": {
+                    "type": "box",
+                    "fill": { "type": "solid", "color": "bg" },
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": {
+                        "type": "chart",
+                        "label": "tb-lolli-dark",
+                        "spec": {
+                            "type": "timelineBars",
+                            "style": "lollipop",
+                            "categories": ["Q1", "Q2", "Q3"],
+                            "values": [0.0, 45.0, 90.0],
+                            "valueFmt": "{:.0f}"
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let raw = serde_json::to_string(&spec).unwrap();
+    let compiled_a = compile(&raw, &fonts, &images).unwrap();
+    let compiled_b = compile(&raw, &fonts, &images).unwrap();
+    assert!(
+        compiled_a.diagnostics().is_empty(),
+        "unexpected diagnostics on vertical lollipop E2E: {:?}",
+        compiled_a.diagnostics()
+    );
+
+    // Deterministic PDF & debug X-ray PDF.
+    let pdf_a = compiled_a.emit_pdf().unwrap();
+    let pdf_b = compiled_b.emit_pdf().unwrap();
+    assert_eq!(pdf_a, pdf_b, "vertical lollipop PDF must be byte-identical");
+    assert!(pdf_a.starts_with(b"%PDF-1.7"));
+
+    let parsed = ParsedPdf::parse(&pdf_a);
+    let pages = parsed.page_ids();
+    assert_eq!(pages.len(), 2);
+    let p0_text = parsed.extract_page_text(pages[0]);
+    for expected in [
+        "FY22", "FY23", "FY24", "FY25E", "$120M", "$0M", "-$35M", "$180M", "Target",
+    ] {
+        assert!(
+            p0_text.contains(expected),
+            "missing `{expected}` on page 1: {p0_text:?}"
+        );
+    }
+    let p1_text = parsed.extract_page_text(pages[1]);
+    for expected in ["Q1", "Q2", "Q3", "0", "45", "90"] {
+        assert!(
+            p1_text.contains(expected),
+            "missing `{expected}` on page 2: {p1_text:?}"
+        );
+    }
+
+    let dbg_a = compiled_a
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    let dbg_b = compiled_b
+        .emit_debug_pdf(&DebugPdfOptions::default())
+        .unwrap();
+    assert_eq!(
+        dbg_a, dbg_b,
+        "vertical lollipop debug PDF must be byte-identical"
+    );
+    assert!(dbg_a.starts_with(b"%PDF-1.7"));
+
+    // Deterministic PPTX with native `<a:ellipse>` (prstGeom prst="ellipse") for ALL dots including `val == 0`!
+    #[cfg(feature = "pptx")]
+    {
+        use crate::PptxOptions;
+        use crate::pptx_inspector::ParsedPptx;
+
+        let pptx_a = compiled_a.emit_pptx(&PptxOptions::default()).unwrap();
+        let pptx_b = compiled_b.emit_pptx(&PptxOptions::default()).unwrap();
+        assert_eq!(
+            pptx_a, pptx_b,
+            "vertical lollipop PPTX must be byte-identical"
+        );
+        let parsed_pptx = ParsedPptx::parse_and_validate(&pptx_a)
+            .expect("vertical lollipop PPTX must pass full ZIP/OPC/XSD validation");
+
+        // Slide 1 has 4 data dots (including val == 0) + 2 legend circle swatches = 6 native ellipses.
+        // Slide 2 has 3 data dots (including val == 0 on Q1) and no legend = 3 native ellipses.
+        let count_ellipses = |slide_no: usize| -> usize {
+            parsed_pptx
+                .slide_groups(slide_no)
+                .unwrap()
+                .into_iter()
+                .flat_map(|g| g.descendants_named("p:sp"))
+                .filter(|sp| {
+                    sp.child("p:spPr")
+                        .and_then(|sp_pr| sp_pr.child("a:prstGeom"))
+                        .and_then(|pg| pg.attr("prst"))
+                        == Some("ellipse")
+                })
+                .count()
+        };
+        assert_eq!(
+            count_ellipses(1),
+            6,
+            "slide 1 must emit 4 data dot ellipses (incl. val==0) + 2 legend circle swatches"
+        );
+        assert_eq!(
+            count_ellipses(2),
+            3,
+            "slide 2 must emit 3 native ellipses (including val==0 dot on Q1)"
+        );
+    }
+
+    // Deterministic static PNG rasterization.
+    #[cfg(feature = "raster")]
+    {
+        let p1_sel = PageSelector::Number(NonZeroU32::new(1).unwrap());
+        let p2_sel = PageSelector::Number(NonZeroU32::new(2).unwrap());
+        let png1_a = compiled_a
+            .emit_png(&p1_sel, &RasterOptions::default())
+            .unwrap();
+        let png1_b = compiled_b
+            .emit_png(&p1_sel, &RasterOptions::default())
+            .unwrap();
+        assert_eq!(
+            png1_a, png1_b,
+            "vertical lollipop page 1 PNG must be byte-identical"
+        );
+        assert!(png1_a.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let png2_a = compiled_a
+            .emit_png(&p2_sel, &RasterOptions::default())
+            .unwrap();
+        let png2_b = compiled_b
+            .emit_png(&p2_sel, &RasterOptions::default())
+            .unwrap();
+        assert_eq!(
+            png2_a, png2_b,
+            "vertical lollipop page 2 PNG must be byte-identical"
+        );
+        assert!(png2_a.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    // 2. Default `style` omitted vs explicit `"bar"` produce bit-for-bit identical PDF/PPTX/PNG.
+    let bar_omitted = json!({
+        "defaultPageSize": { "width": 460.0, "height": 260.0 },
+        "themes": s20_chart_themes(false),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "bar-parity",
+            "root": {
+                "type": "box",
+                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                "child": {
+                    "type": "chart",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["Q1", "Q2", "Q3"],
+                        "values": [40.0, 0.0, 85.0]
+                    }
+                }
+            }
+        }]
+    });
+    let mut bar_explicit = bar_omitted.clone();
+    bar_explicit["pages"][0]["root"]["child"]["spec"]["style"] = json!("bar");
+
+    let c_omitted = compile(&bar_omitted.to_string(), &fonts, &images).unwrap();
+    let c_explicit = compile(&bar_explicit.to_string(), &fonts, &images).unwrap();
+    assert_eq!(
+        c_omitted.emit_pdf().unwrap(),
+        c_explicit.emit_pdf().unwrap()
+    );
+    #[cfg(feature = "pptx")]
+    {
+        use crate::PptxOptions;
+        assert_eq!(
+            c_omitted.emit_pptx(&PptxOptions::default()).unwrap(),
+            c_explicit.emit_pptx(&PptxOptions::default()).unwrap()
+        );
+    }
+    #[cfg(feature = "raster")]
+    {
+        let p1_sel = PageSelector::Number(NonZeroU32::new(1).unwrap());
+        assert_eq!(
+            c_omitted
+                .emit_png(&p1_sel, &RasterOptions::default())
+                .unwrap(),
+            c_explicit
+                .emit_png(&p1_sel, &RasterOptions::default())
+                .unwrap()
+        );
+    }
+}

@@ -11,21 +11,23 @@ use crate::charts::tag::{
     ChartChromeKind, ChartGeometryAnchor, ChartPart, ChartRole, ChartTag, ChartTarget,
 };
 use crate::charts::{
-    BarColorMode, BarSeriesInput, BubbleInput, BubblePointInput, BubbleSeriesInput,
-    BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape, ChartPrimitive, ChartScene,
-    ChartViewport, DonutInput, EndLabelMode, FootballFieldInput, FootballFieldRangeInput,
-    GroupedBarsInput, GroupedHorizontalBarsInput, GroupedTreemapInput, HorizontalBarsInput,
+    AreaSeriesInput, BarColorMode, BarSeriesInput, BubbleInput, BubblePointInput,
+    BubbleSeriesInput, BubbleSizeLegendLoc, ChartLegendLoc, ChartMarkerShape, ChartPrimitive,
+    ChartScene, ChartViewport, DivergingFootballFieldRangeInput, DonutInput, EndLabelMode,
+    FootballFieldInput, FootballFieldMode, FootballFieldRangeInput, GroupedBarsInput,
+    GroupedHorizontalBarsInput, GroupedTreemapInput, HorizontalBarsInput, LineGapMode,
     LineSeriesInput, MultiScenarioLinesInput, PieInput, PieLegendLoc, PieSliceInput, SankeyInput,
     SankeyLinkInput, SankeyNodeInput, SankeyNodeLabelMode, SankeyStageInput, ScatterInput,
     ScatterPointInput, ScatterSeriesInput, SegmentLabelMode, SeriesMarker, SliceLabelMode,
     SliceLabelPlacement, StackMode, StackedAreaInput, StackedHorizontalBarsInput,
     StackedTimelineBarsInput, TimelineBarsInput, TreemapGroupInput, TreemapInput, TreemapItemInput,
     TreemapLabelMode, TreemapLegendLoc, TreemapSort, VarianceBridgeInput, VarianceBridgeStepInput,
-    render_bubble, render_donut, render_football_field, render_grouped_bars,
-    render_grouped_horizontal_bars, render_grouped_treemap, render_horizontal_bars,
-    render_multi_scenario_lines, render_pie, render_sankey, render_scatter, render_stacked_area,
-    render_stacked_horizontal_bars, render_stacked_timeline_bars, render_timeline_bars,
-    render_treemap, render_variance_bridge,
+    XyLinePointInput, XyLineSeriesInput, XyLinesInput, render_bubble, render_donut,
+    render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
+    render_grouped_treemap, render_horizontal_bars, render_multi_scenario_lines, render_pie,
+    render_sankey, render_scatter, render_stacked_area, render_stacked_horizontal_bars,
+    render_stacked_timeline_bars, render_timeline_bars, render_treemap, render_variance_bridge,
+    render_xy_lines,
 };
 use crate::format::ValueFormatSpec;
 use crate::spec::{BridgeStepKind, StrokeStyle, XyAxis};
@@ -174,6 +176,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 1. timelineBars (positive + negative + forecast zone + divider + legend)
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24E", "FY25E"]
             .into_iter()
             .map(str::to_owned)
@@ -187,11 +190,14 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         axis_label: Some("Revenue".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_tb = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     let leaves_tb = audit_scene_tagging("timelineBars", &out_tb.scene);
@@ -216,6 +222,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 2. horizontalBars
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![-15.0, 40.0, 75.0],
         color_mode: BarColorMode::BySign,
@@ -231,10 +238,12 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         axis_label: Some("Delta".to_owned()),
         value_fmt: None,
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_hb = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     let leaves_hb = audit_scene_tagging("horizontalBars", &out_hb.scene);
@@ -261,21 +270,24 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 name: "S0".to_owned(),
                 values: vec![30.0, 50.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S1".to_owned(),
                 values: vec![40.0, 60.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_gb = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
     let leaves_gb = audit_scene_tagging("groupedBars", &out_gb.scene);
@@ -306,10 +318,11 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         axis_label: None,
         value_fmt: None,
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ghb = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
     let leaves_ghb = audit_scene_tagging("groupedHorizontalBars", &out_ghb.scene);
@@ -335,17 +348,20 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 5. stackedTimelineBars (with separators + inside segment labels + totals)
     let stb = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["FY23", "FY24"].into_iter().map(str::to_owned).collect(),
         series: vec![
             BarSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![40.0, 50.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![30.0, 45.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: Some(1),
@@ -358,6 +374,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_stb = render_stacked_timeline_bars(&stb, vp, &theme, &shaper).unwrap();
     let leaves_stb = audit_scene_tagging("stackedTimelineBars", &out_stb.scene);
@@ -402,6 +420,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_shb = render_stacked_horizontal_bars(&shb, vp, &theme, &shaper).unwrap();
     let leaves_shb = audit_scene_tagging("stackedHorizontalBars", &out_shb.scene);
@@ -441,21 +461,29 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 label: "FY24".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 100.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Volume".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 35.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "FX".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -15.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "FY25".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 120.0,
+                color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -467,11 +495,12 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_vb = render_variance_bridge(&vb, vp, &theme, &shaper).unwrap();
     let leaves_vb = audit_scene_tagging("varianceBridge", &out_vb.scene);
@@ -507,6 +536,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 8. multiScenarioLines (both 0-in-domain and 0-outside-domain; PAV leaders + early-ending backdrop)
     let msl_with_zero = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -515,6 +545,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 color: Some(rgb(30, 58, 138)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossA".to_owned(),
@@ -522,6 +554,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossB".to_owned(),
@@ -529,6 +563,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossC".to_owned(),
@@ -536,6 +572,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -543,11 +581,13 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         value_fmt: None,
         y_lim: Some((-20.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_msl_zero = render_multi_scenario_lines(&msl_with_zero, vp, &theme, &shaper).unwrap();
     let leaves_msl_zero = audit_scene_tagging("multiScenarioLines(zero)", &out_msl_zero.scene);
@@ -591,17 +631,17 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
     let sa = StackedAreaInput {
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Base".to_owned(),
                 values: vec![60.0, 70.0, 80.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Mid".to_owned(),
                 values: vec![10.0, 5.0, 0.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![5.0, 2.0, 0.0],
                 color: None,
@@ -618,6 +658,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_sa = render_stacked_area(&sa, vp, &theme, &shaper).unwrap();
     let leaves_sa = audit_scene_tagging("stackedArea", &out_sa.scene);
@@ -695,25 +736,28 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 10. footballField (normal bar + midpoint diamond + degenerate low==high tick; both 0 outside & inside domain)
     let ff_no_zero = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 80.0,
-                high: 140.0,
-                midpoint: Some(110.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Spot".to_owned(),
-                low: 105.0,
-                high: 105.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 80.0,
+                    high: 140.0,
+                    midpoint: Some(110.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Spot".to_owned(),
+                    low: 105.0,
+                    high: 105.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: Some("Range".to_owned()),
+        },
         midpoint_color: None,
-        range_label: Some("Range".to_owned()),
         midpoint_label: Some("Mid".to_owned()),
         axis_label: None,
         value_fmt: None,
@@ -723,6 +767,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ff_no_zero = render_football_field(&ff_no_zero, vp, &theme, &shaper).unwrap();
     let leaves_ff = audit_scene_tagging("footballField(no_zero)", &out_ff_no_zero.scene);
@@ -770,6 +815,135 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         Some(ChartGeometryAnchor::BaselineX(_))
     ));
 
+    // 10b. footballField diverging mode: single Tagged Shape wrapper with BaselineX(x_mid)
+    //      holding 2 contiguous rects for two-sided, 1 rect for one-sided, and 0 wrappers when clipped out.
+    let ff_div = FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Diverging {
+            ranges: vec![
+                DivergingFootballFieldRangeInput {
+                    label: "TwoSided".to_owned(),
+                    low: 70.0,
+                    high: 150.0,
+                    midpoint: 100.0,
+                    low_color: None,
+                    high_color: None,
+                },
+                DivergingFootballFieldRangeInput {
+                    label: "OneSided".to_owned(),
+                    low: 100.0,
+                    high: 135.0,
+                    midpoint: 100.0,
+                    low_color: None,
+                    high_color: None,
+                },
+                DivergingFootballFieldRangeInput {
+                    label: "ClippedOut".to_owned(),
+                    low: 10.0,
+                    high: 40.0,
+                    midpoint: 25.0,
+                    low_color: None,
+                    high_color: None,
+                },
+            ],
+            low_color: None,
+            high_color: None,
+            low_label: Some("Downside".to_owned()),
+            high_label: Some("Upside".to_owned()),
+        },
+        midpoint_color: None,
+        midpoint_label: Some("Base".to_owned()),
+        axis_label: None,
+        value_fmt: None,
+        x_lim: Some((60.0, 160.0)),
+        domain_mode: None,
+        show_values: true,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    let out_ff_div = render_football_field(&ff_div, vp, &theme, &shaper).unwrap();
+    let leaves_ff_div = audit_scene_tagging("footballField(diverging)", &out_ff_div.scene);
+    let marker0_x = leaves_ff_div
+        .iter()
+        .find_map(|(t, _)| match t {
+            ChartTag::Target {
+                target: ChartTarget::Range { range_index: 0 },
+                part: ChartPart::Marker,
+                anchor: Some(ChartGeometryAnchor::Center(pt)),
+            } => Some(pt.x),
+            _ => None,
+        })
+        .expect("expected midpoint diamond marker on diverging row 0");
+
+    fn collect_range_shape_groups<'a>(
+        prims: &'a [ChartPrimitive],
+        idx: usize,
+        out: &mut Vec<(Option<ChartGeometryAnchor>, &'a [ChartPrimitive])>,
+    ) {
+        for p in prims {
+            match p {
+                ChartPrimitive::ClipRect { children, .. } => {
+                    collect_range_shape_groups(children, idx, out);
+                }
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target {
+                        target: ChartTarget::Range { range_index },
+                        part: ChartPart::Shape,
+                        anchor,
+                    } = tag
+                        && *range_index == idx
+                    {
+                        out.push((*anchor, children.as_slice()));
+                    }
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+    }
+
+    let mut r0_groups = Vec::new();
+    collect_range_shape_groups(&out_ff_div.scene.primitives, 0, &mut r0_groups);
+    assert_eq!(
+        r0_groups.len(),
+        1,
+        "diverging two-sided row must emit strictly one Tagged Shape group"
+    );
+    assert_eq!(
+        r0_groups[0].0,
+        Some(ChartGeometryAnchor::BaselineX(marker0_x))
+    );
+    let [
+        ChartPrimitive::Rect { rect: rl, .. },
+        ChartPrimitive::Rect { rect: rh, .. },
+    ] = r0_groups[0].1
+    else {
+        panic!("expected 2 half Rects inside single Tagged Shape group");
+    };
+    assert_eq!(rl.right(), Some(rh.x()));
+
+    let mut r1_groups = Vec::new();
+    collect_range_shape_groups(&out_ff_div.scene.primitives, 1, &mut r1_groups);
+    assert_eq!(r1_groups.len(), 1);
+    assert_eq!(r1_groups[0].1.len(), 1);
+    assert_eq!(
+        r1_groups[0].0,
+        Some(ChartGeometryAnchor::BaselineX(marker0_x))
+    );
+
+    let mut r2_groups = Vec::new();
+    collect_range_shape_groups(&out_ff_div.scene.primitives, 2, &mut r2_groups);
+    assert!(
+        r2_groups.is_empty(),
+        "clipped-out diverging row must emit zero Tagged Shape wrappers"
+    );
+
     // 11. scatter (with crowded points forcing pre-emitted label backdrop)
     let mut crowded_pts = vec![ScatterPointInput {
         x: 50.0,
@@ -803,9 +977,12 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_sc = render_scatter(&sc, vp, &theme, &shaper).unwrap();
     let leaves_sc = audit_scene_tagging("scatter", &out_sc.scene);
@@ -829,6 +1006,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 12. bubble (with size legend + inside & perimeter labels)
     let bub = BubbleInput {
+        size_legend_style: None,
         series: vec![BubbleSeriesInput {
             name: "EMEA".to_owned(),
             points: vec![
@@ -855,6 +1033,8 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         size_label: Some("Revenue".to_owned()),
         size_fmt: None,
         size_max: None,
@@ -863,6 +1043,7 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_bub = render_bubble(&bub, vp, &theme, &shaper).unwrap();
     let leaves_bub = audit_scene_tagging("bubble", &out_bub.scene);
@@ -1003,6 +1184,9 @@ fn scenario_4_all_17_chart_presets_tagging_roles_anchors_and_zero_baseline() {
 
     // 16. groupedTreemap
     let gtm = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             TreemapGroupInput {
                 label: "Tech".to_owned(),
@@ -1200,6 +1384,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
     // 6: LineOverlay (primary polyline crossing primary bar label -> deferred PrimaryLabelTable backdrop + relocation)
     // 7: LineOverlay (secondary Y-axis with showValues: true)
     let tb_marks = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -1213,7 +1398,8 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
         axis_label: Some("Revenue".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 120.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -1261,14 +1447,19 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 end_value: 92.0,
                 label: "Flat".to_owned(),
                 color: None,
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 1,
                 value: 50.0,
                 text: "Trough".to_owned(),
                 color: Some(rgb(15, 23, 42)),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(53.0), Some(53.0), Some(53.0), Some(53.0)],
                 axis: LineOverlayAxis::Primary,
                 label: Some("Avg".to_owned()),
@@ -1276,8 +1467,11 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(0.2), Some(0.3), Some(0.25), Some(0.4)],
                 axis: LineOverlayAxis::Secondary {
                     axis_label: Some("Margin".to_owned()),
@@ -1290,8 +1484,12 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::Square,
                 show_values: true,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_m = render_timeline_bars(&tb_marks, vp, &theme, &shaper).unwrap();
     let leaves_m = audit_scene_tagging("timelineBars+all_7_marks", &out_m.scene);
@@ -1426,6 +1624,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
 
     // Deferred PrimaryLabelTable backdrop test: polyline crossing bar 1's label tags Bar(1) Backdrop.
     let deferred_tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 50.0, 20.0],
         forecast_start: None,
@@ -1436,11 +1635,13 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(53.0), Some(53.0), Some(53.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -1448,7 +1649,11 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
             line_style: None,
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_def = render_timeline_bars(&deferred_tb, vp, &theme, &shaper).unwrap();
     let leaves_def = audit_scene_tagging("deferred_primary_backdrop", &out_def.scene);
@@ -1481,6 +1686,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
         bottom_pad: crate::geometry::Pt::ZERO,
         right_pad: crate::geometry::Pt::ZERO,
         left_pad: crate::geometry::Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let occ_marks = vec![
         ChartMark::ReferenceLine(ReferenceLineMark {
@@ -1510,6 +1716,7 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
             end_value: 50.0,
             label: "0%".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         }),
     ];
     let out_occ = crate::charts::render_cartesian_frame_with(&frame, vp, &theme, &shaper, |ctx| {
@@ -1559,6 +1766,8 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![
@@ -1594,8 +1803,12 @@ fn scenario_4_all_11_marks_tagging_empty_segment_guards_and_backdrops() {
                 y: 70.0,
                 text: "Leader".to_owned(),
                 color: Some(rgb(15, 23, 42)),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_xy_m = render_scatter(&sc_marks, vp, &theme, &shaper).unwrap();
     let leaves_xy_m = audit_scene_tagging("scatter+all_4_xy_marks", &out_xy_m.scene);
@@ -1726,6 +1939,9 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
 
     // 2. groupedTreemap with sort: Descending preserves authored group_index and item_index.
     let gtm = GroupedTreemapInput {
+        tiling: crate::spec::TreemapTiling::Squarified,
+        tile_percent_base: crate::spec::TreemapPercentBase::Total,
+        show_group_totals: false,
         groups: vec![
             TreemapGroupInput {
                 label: "SmallGrp".to_owned(),
@@ -1801,6 +2017,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
 
     // 3. bubble painter's order (descending radius) preserves authored (series_index, point_index).
     let bub = BubbleInput {
+        size_legend_style: None,
         series: vec![
             BubbleSeriesInput {
                 name: "S0".to_owned(),
@@ -1839,6 +2056,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
         y_lim: Some((0.0, 100.0)),
         x_domain_mode: None,
         y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
         size_label: None,
         size_fmt: None,
         size_max: None,
@@ -1847,6 +2066,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::XyChrome::default(),
     };
     let out_bub = render_bubble(&bub, vp, &theme, &shaper).unwrap();
     let leaves_bub = audit_scene_tagging("bubble_painters_order", &out_bub.scene);
@@ -1869,6 +2089,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
 
     // 4. Crossing multiScenarioLines & stackedArea preserve authored Series(s) indices on labels.
     let crossing_msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -1877,6 +2098,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "StartLowEndHigh".to_owned(),
@@ -1884,6 +2107,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -1891,11 +2116,13 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_cmsl = render_multi_scenario_lines(&crossing_msl, vp, &theme, &shaper).unwrap();
     let leaves_cmsl = audit_scene_tagging("crossing_msl", &out_cmsl.scene);
@@ -1918,12 +2145,12 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
     let sa_labels = StackedAreaInput {
         categories: ["Q1", "Q2"].into_iter().map(str::to_owned).collect(),
         series: vec![
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "BottomBand".to_owned(),
                 values: vec![40.0, 40.0],
                 color: None,
             },
-            BarSeriesInput {
+            AreaSeriesInput {
                 name: "TopBand".to_owned(),
                 values: vec![10.0, 0.0],
                 color: None,
@@ -1940,6 +2167,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_sa_l = render_stacked_area(&sa_labels, vp, &theme, &shaper).unwrap();
     let leaves_sa_l = audit_scene_tagging("stacked_area_end_labels", &out_sa_l.scene);
@@ -1962,6 +2190,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
     // 5. Interleaved marks [band (0), growthArrow (1), referenceLine (2), callout (3)]
     //    preserve original authored mark_index across rendering partition passes.
     let interleaved = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 60.0, 80.0],
         forecast_start: None,
@@ -1972,7 +2201,8 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 120.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1997,6 +2227,7 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 end_value: 80.0,
                 label: "+100%".to_owned(),
                 color: None,
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 50.0,
@@ -2010,8 +2241,13 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 value: 60.0,
                 text: "C3".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_im = render_timeline_bars(&interleaved, vp, &theme, &shaper).unwrap();
     let leaves_im = audit_scene_tagging("interleaved_marks", &out_im.scene);
@@ -2049,5 +2285,159 @@ fn scenario_5_declaration_order_index_stability_across_reordered_presets_and_mar
                 ) if *mark_index == idx && t.content == expected_text
             )
         }));
+    }
+
+    // 6. `xyLines` semantic tagging: Stroke, Marker (with Center anchor), PAV Leader, Label,
+    //    early-ending Backdrop, XY Marks, zero empty Tagged wrappers, and zero_baseline == None.
+    let xl = XyLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        series: vec![
+            XyLineSeriesInput {
+                name: "Early".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 50.0 },
+                    XyLinePointInput { x: 10.0, y: 50.0 },
+                ],
+                color: Some(rgb(30, 58, 138)),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+            XyLineSeriesInput {
+                name: "CrossA".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 40.0 },
+                    XyLinePointInput { x: 10.0, y: 50.0 },
+                    XyLinePointInput { x: 19.0, y: 50.0 },
+                ],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+            XyLineSeriesInput {
+                name: "CrossB".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 53.0 },
+                    XyLinePointInput { x: 10.0, y: 53.0 },
+                    XyLinePointInput { x: 19.0, y: 50.5 },
+                ],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+            XyLineSeriesInput {
+                name: "CrossC".to_owned(),
+                points: vec![
+                    XyLinePointInput { x: 0.0, y: 47.0 },
+                    XyLinePointInput { x: 10.0, y: 47.0 },
+                    XyLinePointInput { x: 19.0, y: 49.5 },
+                ],
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+        ],
+        x_axis_label: Some("Lag".to_owned()),
+        y_axis_label: Some("Rate".to_owned()),
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((0.0, 20.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: None,
+        y_domain_mode: None,
+        x_scale: crate::spec::NumericScaleKind::Linear,
+        y_scale: crate::spec::NumericScaleKind::Linear,
+        end_labels: EndLabelMode::Name,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![
+            XyChartMark::ReferenceLine(XyReferenceLineMark {
+                axis: XyAxis::X,
+                value: 15.0,
+                label: Some("Cutoff".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: None,
+                line_style: None,
+            }),
+            XyChartMark::Band(XyBandMark {
+                span: XyBandSpan::Y {
+                    start: 10.0,
+                    end: 30.0,
+                },
+                label: None,
+                label_placement: None,
+                color: None,
+                opacity: Some(0.12),
+                edge_style: None,
+            }),
+            XyChartMark::PointMarker(XyPointMarkerMark {
+                x: 5.0,
+                y: 80.0,
+                shape: Some(ChartMarkerShape::Diamond),
+                label: Some("RefPt".to_owned()),
+                label_placement: Some(MarkLabelPlacement::Inline),
+                color: None,
+            }),
+            XyChartMark::Callout(XyCalloutMark {
+                x: 10.0,
+                y: 25.0,
+                text: "Note".to_owned(),
+                color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
+            }),
+        ],
+        chrome: crate::charts::XyChrome::default(),
+    };
+    let out_xl = render_xy_lines(&xl, vp, &theme, &shaper).unwrap();
+    let leaves_xl = audit_scene_tagging("xyLines", &out_xl.scene);
+    assert_eq!(out_xl.scene.zero_baseline, None);
+    assert!(has_chrome(&leaves_xl, ChartChromeKind::Grid));
+    assert!(has_chrome(&leaves_xl, ChartChromeKind::Axis));
+    assert!(has_target_part(
+        &leaves_xl,
+        &ChartTarget::Series { series_index: 0 },
+        ChartPart::Stroke
+    ));
+    assert!(leaves_xl.iter().any(|(tag, _)| matches!(
+        tag,
+        ChartTag::Target {
+            target: ChartTarget::Series { series_index: 0 },
+            part: ChartPart::Marker,
+            anchor: Some(ChartGeometryAnchor::Center(_)),
+        }
+    )));
+    assert!(has_target_part(
+        &leaves_xl,
+        &ChartTarget::Series { series_index: 0 },
+        ChartPart::Backdrop
+    ));
+    assert!(leaves_xl.iter().any(|(tag, _)| matches!(
+        tag,
+        ChartTag::Target {
+            target: ChartTarget::Series { .. },
+            part: ChartPart::Leader,
+            anchor: None,
+        }
+    )));
+    for mark_index in 0..4 {
+        assert!(
+            leaves_xl.iter().any(|(tag, _)| matches!(
+                tag,
+                ChartTag::Target {
+                    target: ChartTarget::Mark { mark_index: idx },
+                    ..
+                } if *idx == mark_index
+            )),
+            "expected tagged primitives for xyLines mark {mark_index}"
+        );
     }
 }

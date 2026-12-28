@@ -1440,6 +1440,7 @@ mod tests {
             domains: None,
             category_ticks: None,
             legend: None,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,

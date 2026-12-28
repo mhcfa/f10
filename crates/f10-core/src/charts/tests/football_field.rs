@@ -9,9 +9,10 @@ use crate::charts::theme::choose_contrasting_color;
 use crate::charts::{
     BandScale, CalloutMark, CartesianFrameSpec, ChartClipState, ChartCompactMode, ChartError,
     ChartLegendLoc, ChartMark, ChartOrientation, ChartPrimitive, ChartRenderSpec, ChartTextAnchor,
-    ChartTextBaseline, ChartTheme, ChartViewport, FOOTBALL_FIELD_BAND_PADDING, FootballFieldInput,
-    FootballFieldRangeInput, LinearScale, ReferenceLineMark, ValueDomainMode, render_chart,
-    render_football_field, solve_plot_box,
+    ChartTextBaseline, ChartTheme, ChartViewport, DivergingFootballFieldRangeInput,
+    FOOTBALL_FIELD_BAND_PADDING, FootballFieldInput, FootballFieldMode, FootballFieldRangeInput,
+    LinearScale, ReferenceLineMark, ValueDomainMode, render_chart, render_football_field,
+    solve_plot_box,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -37,10 +38,13 @@ fn range_row(
 
 fn base_football_field(ranges: Vec<FootballFieldRangeInput>) -> FootballFieldInput {
     FootballFieldInput {
-        ranges,
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges,
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}").unwrap()),
@@ -50,6 +54,24 @@ fn base_football_field(ranges: Vec<FootballFieldRangeInput>) -> FootballFieldInp
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    }
+}
+
+fn uniform_parts_mut(
+    spec: &mut FootballFieldInput,
+) -> (
+    &mut Vec<FootballFieldRangeInput>,
+    &mut Option<Rgba>,
+    &mut Option<String>,
+) {
+    match &mut spec.mode {
+        FootballFieldMode::Uniform {
+            ranges,
+            bar_color,
+            range_label,
+        } => (ranges, bar_color, range_label),
+        FootballFieldMode::Diverging { .. } => panic!("expected Uniform FootballFieldMode"),
     }
 }
 
@@ -93,7 +115,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
         range_row("Trading Comps", 112.0, 160.0, None, Some(row_override)),
         range_row("Precedent M&A", 120.0, 150.0, None, None),
     ]);
-    spec.bar_color = Some(custom_bar);
+    *uniform_parts_mut(&mut spec).1 = Some(custom_bar);
 
     let wrapped = ChartRenderSpec::FootballField(spec.clone());
     assert_eq!(wrapped.preset_name(), "footballField");
@@ -136,7 +158,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
 
     // Geometry: ranges[0] at top, band_padding = 0.34, per-row override on row 1.
     let plot = out.scene.plot_box;
-    let categories: Vec<String> = spec.ranges.iter().map(|r| r.label.clone()).collect();
+    let categories: Vec<String> = spec.range_labels();
     let band = BandScale::new(
         &categories,
         (plot.y(), plot.bottom().unwrap()),
@@ -156,8 +178,9 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
 
     // Default monochrome fill falls back to theme.actual_color when bar_color is None.
     let mut monochrome = spec.clone();
-    monochrome.bar_color = None;
-    monochrome.ranges[1].color = None;
+    let (mono_ranges, mono_bar_color, _) = uniform_parts_mut(&mut monochrome);
+    *mono_bar_color = None;
+    mono_ranges[1].color = None;
     let out_mono = render_football_field(&monochrome, vp, &theme, &shaper).unwrap();
     for (_, fill) in extract_clipped_bar_rects(&out_mono.scene.primitives, out_mono.scene.plot_box)
     {
@@ -203,6 +226,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
             bottom_pad: Pt::ZERO,
             right_pad: Pt::non_negative("rp", (3.5 + max_right_w) as f32).unwrap(),
             left_pad: Pt::non_negative("lp", (3.5 + max_left_w) as f32).unwrap(),
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -290,6 +314,7 @@ fn c04_scenario_4_horizontal_range_rendering_domain_modes_and_font_measurer_pads
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -435,7 +460,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     let gold = rgb(217, 119, 6);
     let mut explicit_mid = spec.clone();
     explicit_mid.midpoint_color = Some(gold);
-    explicit_mid.range_label = Some("Valuation Range".to_owned());
+    *uniform_parts_mut(&mut explicit_mid).2 = Some("Valuation Range".to_owned());
     explicit_mid.midpoint_label = Some("Midpoint".to_owned());
     let out_exp = render_football_field(&explicit_mid, vp, &theme, &shaper).unwrap();
     assert!(out_exp.diagnostics.is_empty(), "{:?}", out_exp.diagnostics);
@@ -488,7 +513,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     // Legend diamond without explicit midpointColor derives fill/stroke from default_bar_color.
     let mut auto_legend = explicit_mid.clone();
     auto_legend.midpoint_color = None;
-    auto_legend.bar_color = Some(pale_blue);
+    *uniform_parts_mut(&mut auto_legend).1 = Some(pale_blue);
     let out_auto_leg = render_football_field(&auto_legend, vp, &theme, &shaper).unwrap();
     let auto_swatch_diamond = iter_unclipped_leaves(&out_auto_leg.scene.primitives)
         .find_map(|p| match p {
@@ -505,7 +530,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
 
     // 3. midpointLabel omitted when NO range specifies midpoint (unmapped CJK triggers zero MISSING_GLYPH).
     let mut no_mid = base_football_field(vec![range_row("DCF", 100.0, 150.0, None, None)]);
-    no_mid.range_label = Some("Range".to_owned());
+    *uniform_parts_mut(&mut no_mid).2 = Some("Range".to_owned());
     no_mid.midpoint_label = Some("隐藏中点".to_owned());
     let out_no_mid = render_football_field(&no_mid, vp, &theme, &shaper).unwrap();
     assert!(
@@ -534,11 +559,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     let sliver_vp = ChartViewport::new(pt(400.0), pt(120.0)).unwrap();
     let out_sliver = render_football_field(&sliver, sliver_vp, &theme, &shaper).unwrap();
     let sliver_band = BandScale::new(
-        &sliver
-            .ranges
-            .iter()
-            .map(|r| r.label.clone())
-            .collect::<Vec<_>>(),
+        &sliver.range_labels(),
         (
             out_sliver.scene.plot_box.y(),
             out_sliver.scene.plot_box.bottom().unwrap(),
@@ -574,11 +595,7 @@ fn c04_scenario_5_midpoint_diamonds_legend_swatch_marker_and_explicit_legend() {
     let x_115 = f64::from(scale.map(115.0).unwrap().get());
     let x_145 = f64::from(scale.map(145.0).unwrap().get());
     let b_band = BandScale::new(
-        &boundary
-            .ranges
-            .iter()
-            .map(|r| r.label.clone())
-            .collect::<Vec<_>>(),
+        &boundary.range_labels(),
         (bplot.y(), bplot.bottom().unwrap()),
         FOOTBALL_FIELD_BAND_PADDING,
     )
@@ -689,11 +706,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
     assert_eq!(ticks[0].2.style, StrokeStyle::Solid);
     assert_eq!(ticks[0].2.color, theme.actual_color);
     let band = BandScale::new(
-        &spec
-            .ranges
-            .iter()
-            .map(|r| r.label.clone())
-            .collect::<Vec<_>>(),
+        &spec.range_labels(),
         (plot.y(), plot.bottom().unwrap()),
         FOOTBALL_FIELD_BAND_PADDING,
     )
@@ -880,6 +893,7 @@ fn c04_scenario_6_degenerate_point_ranges_and_quantized_zero_width_spans() {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::non_negative("rp", (3.5 + right_w) as f32).unwrap(),
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -1302,7 +1316,7 @@ fn c04_scenario_7_ref_line_avoidance_wcag_contrast_and_collision_diagnostics() {
         range_row("Row 4", 110.0, 130.0, None, Some(dark_navy)),
     ]);
     corner_spec.x_lim = Some((100.0, 200.0));
-    corner_spec.range_label = Some("Valuation Range".to_owned());
+    *uniform_parts_mut(&mut corner_spec).2 = Some("Valuation Range".to_owned());
     corner_spec.legend_loc = Some(ChartLegendLoc::UpperRight);
     let out_corner = render_football_field(&corner_spec, vp, &light, &shaper).unwrap();
     assert!(
@@ -1781,7 +1795,7 @@ fn c04_scenario_8_xlim_clipping_too_small_missing_glyph_parity_and_errors() {
         })
     ));
     let mut bad_range_lbl = base_football_field(vec![range_row("A", 1.0, 2.0, None, None)]);
-    bad_range_lbl.range_label = Some("   ".to_owned());
+    *uniform_parts_mut(&mut bad_range_lbl).2 = Some("   ".to_owned());
     assert!(matches!(
         render_football_field(&bad_range_lbl, vp, &theme, &shaper),
         Err(ChartError::InvalidInput {
@@ -1813,6 +1827,9 @@ fn c04_scenario_8_xlim_clipping_too_small_missing_glyph_parity_and_errors() {
         value: 1.5,
         text: "OOB".to_owned(),
         color: None,
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     })];
     bad_mark.legend_ncol = NonZeroUsize::new(1);
     assert!(matches!(
@@ -1952,4 +1969,700 @@ fn polish_scenario_12_point_range_midpoint_fill_and_tiny_bar_fallback() {
             0.45 * capped_bar_h
         );
     }
+}
+
+fn diverging_row(
+    label: &str,
+    low: f64,
+    high: f64,
+    midpoint: f64,
+    low_color: Option<Rgba>,
+    high_color: Option<Rgba>,
+) -> DivergingFootballFieldRangeInput {
+    DivergingFootballFieldRangeInput {
+        label: label.to_owned(),
+        low,
+        high,
+        midpoint,
+        low_color,
+        high_color,
+    }
+}
+
+fn base_diverging_football_field(
+    ranges: Vec<DivergingFootballFieldRangeInput>,
+) -> FootballFieldInput {
+    FootballFieldInput {
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Diverging {
+            ranges,
+            low_color: None,
+            high_color: None,
+            low_label: None,
+            high_label: None,
+        },
+        midpoint_color: None,
+        midpoint_label: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("${:.0f}").unwrap()),
+        x_lim: None,
+        domain_mode: None,
+        show_values: true,
+        legend_loc: None,
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    }
+}
+
+fn extract_tagged_range_shapes(
+    primitives: &[ChartPrimitive],
+    range_index: usize,
+) -> Vec<(
+    Option<crate::charts::tag::ChartGeometryAnchor>,
+    Vec<&ChartPrimitive>,
+)> {
+    let mut out = Vec::new();
+    for prim in primitives {
+        match prim {
+            ChartPrimitive::ClipRect { children, .. } => {
+                out.extend(extract_tagged_range_shapes(children, range_index));
+            }
+            ChartPrimitive::Tagged { tag, children } => {
+                if let crate::charts::ChartTag::Target {
+                    target: crate::charts::ChartTarget::Range { range_index: idx },
+                    part: crate::charts::ChartPart::Shape,
+                    anchor,
+                } = tag
+                    && *idx == range_index
+                {
+                    out.push((*anchor, children.iter().collect()));
+                }
+            }
+            ChartPrimitive::Rect { .. }
+            | ChartPrimitive::Line { .. }
+            | ChartPrimitive::Path { .. }
+            | ChartPrimitive::Polygon { .. }
+            | ChartPrimitive::Circle { .. }
+            | ChartPrimitive::Text(_) => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn diverging_scenario_1_2_split_bars_seam_legend_overrides_and_tiny_ticks() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let light = light_contrast_theme();
+    let dark = dark_contrast_theme();
+    let vp = ChartViewport::new(pt(480.0), pt(260.0)).unwrap();
+
+    // Scenario 1: two-sided, one-sided (upside & downside), and degenerate point rows with legend.
+    let mut spec = base_diverging_football_field(vec![
+        diverging_row("Revenue Growth", 82.0, 146.0, 110.0, None, None),
+        diverging_row("Upside Only", 110.0, 138.0, 110.0, None, None),
+        diverging_row("Downside Only", 91.0, 110.0, 110.0, None, None),
+        diverging_row("Base Point", 110.0, 110.0, 110.0, None, None),
+    ]);
+    if let FootballFieldMode::Diverging {
+        low_label,
+        high_label,
+        ..
+    } = &mut spec.mode
+    {
+        *low_label = Some("Downside".to_owned());
+        *high_label = Some("Upside".to_owned());
+    }
+    spec.midpoint_label = Some("Base".to_owned());
+
+    let out = render_football_field(&spec, vp, &light, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    let plot = out.scene.plot_box;
+    let domain = match out.scene.domains {
+        Some(crate::charts::ChartResolvedDomains::Horizontal { x }) => (x.min(), x.max()),
+        other => panic!("expected Horizontal resolved domain, got {other:?}"),
+    };
+    let scale = LinearScale::new(domain, (plot.x(), plot.right().unwrap())).unwrap();
+    let expected_x_mid = scale.map(110.0).unwrap();
+
+    // Row 0 (two-sided): strictly ONE Tagged wrapper with BaselineX(x_mid) containing 2 rects meeting bit-for-bit.
+    let row0_tagged = extract_tagged_range_shapes(&out.scene.primitives, 0);
+    assert_eq!(
+        row0_tagged.len(),
+        1,
+        "two-sided row must emit one Tagged Shape node"
+    );
+    assert_eq!(
+        row0_tagged[0].0,
+        Some(crate::charts::tag::ChartGeometryAnchor::BaselineX(
+            expected_x_mid
+        ))
+    );
+    assert_eq!(row0_tagged[0].1.len(), 2);
+    let ChartPrimitive::Rect {
+        rect: r0_low,
+        fill: f0_low,
+        stroke: s0_low,
+        ..
+    } = row0_tagged[0].1[0]
+    else {
+        panic!("expected lower Rect");
+    };
+    let ChartPrimitive::Rect {
+        rect: r0_high,
+        fill: f0_high,
+        stroke: s0_high,
+        ..
+    } = row0_tagged[0].1[1]
+    else {
+        panic!("expected upper Rect");
+    };
+    assert_eq!(*f0_low, Some(light.negative_color));
+    assert_eq!(*f0_high, Some(light.positive_color));
+    assert!(s0_low.is_none() && s0_high.is_none());
+    assert_eq!(
+        r0_low.right(),
+        Some(r0_high.x()),
+        "lower and upper rects must meet bit-for-bit at seam_pt"
+    );
+    let seam_ulp_diff = r0_high
+        .x()
+        .get()
+        .to_bits()
+        .abs_diff(expected_x_mid.get().to_bits());
+    assert!(
+        seam_ulp_diff <= 1,
+        "seam_pt ({}) must stay within <= 1 ULP of x_mid_pt ({})",
+        r0_high.x().get(),
+        expected_x_mid.get()
+    );
+
+    // Stress-test ULP seam exactness across varied domains & viewport widths.
+    for width_pt in [317.3_f32, 389.7, 421.1, 513.9] {
+        let stress_vp = ChartViewport::new(pt(width_pt), pt(180.0)).unwrap();
+        let stress = base_diverging_football_field(vec![
+            diverging_row("WACC", 13.7, 97.3, 41.3, None, None),
+            diverging_row("Margin", 19.1, 88.9, 63.7, None, None),
+        ]);
+        let stress_out = render_football_field(&stress, stress_vp, &light, &shaper).unwrap();
+        let s_plot = stress_out.scene.plot_box;
+        let s_dom = match stress_out.scene.domains {
+            Some(crate::charts::ChartResolvedDomains::Horizontal { x }) => (x.min(), x.max()),
+            _ => panic!("expected Horizontal domain"),
+        };
+        let s_scale = LinearScale::new(s_dom, (s_plot.x(), s_plot.right().unwrap())).unwrap();
+        for (idx, mid) in [(0, 41.3), (1, 63.7)] {
+            let tagged = extract_tagged_range_shapes(&stress_out.scene.primitives, idx);
+            assert_eq!(tagged.len(), 1);
+            let [
+                ChartPrimitive::Rect { rect: rl, .. },
+                ChartPrimitive::Rect { rect: rh, .. },
+            ] = tagged[0].1.as_slice()
+            else {
+                panic!("expected 2 rects");
+            };
+            assert_eq!(
+                rl.right(),
+                Some(rh.x()),
+                "bit-for-bit seam failed at width={width_pt}"
+            );
+            let x_mid_pt = s_scale.map(mid).unwrap();
+            assert!(
+                rh.x().get().to_bits().abs_diff(x_mid_pt.get().to_bits()) <= 1,
+                "seam drifted > 1 ULP from x_mid_pt at width={width_pt}"
+            );
+        }
+    }
+
+    // Row 1 (upside-only): strictly 1 upper rect colored positive_color.
+    let row1_tagged = extract_tagged_range_shapes(&out.scene.primitives, 1);
+    assert_eq!(row1_tagged.len(), 1);
+    assert_eq!(row1_tagged[0].1.len(), 1);
+    assert!(matches!(
+        row1_tagged[0].1[0],
+        ChartPrimitive::Rect { fill: Some(c), .. } if *c == light.positive_color
+    ));
+
+    // Row 2 (downside-only): strictly 1 lower rect colored negative_color.
+    let row2_tagged = extract_tagged_range_shapes(&out.scene.primitives, 2);
+    assert_eq!(row2_tagged.len(), 1);
+    assert_eq!(row2_tagged[0].1.len(), 1);
+    assert!(matches!(
+        row2_tagged[0].1[0],
+        ChartPrimitive::Rect { fill: Some(c), .. } if *c == light.negative_color
+    ));
+
+    // Row 3 (degenerate point row): zero Shape wrappers when diamond_r_pt > 0; diamond uses (label_color, marker_halo_color).
+    assert!(extract_tagged_range_shapes(&out.scene.primitives, 3).is_empty());
+    let diamonds: Vec<_> = clipped_children_for_plot(&out.scene.primitives, plot)
+        .into_iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Polygon {
+                points,
+                fill,
+                stroke,
+            } if points.len() == 4 => Some((*fill, stroke.unwrap().color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(diamonds.len(), 4);
+    for (fill, stroke) in diamonds {
+        assert_eq!(fill, Some(light.label_color));
+        assert_eq!(stroke, light.marker_halo_color);
+    }
+
+    // Dark theme default midpoint diamonds also use (dark.label_color, dark.marker_halo_color).
+    let out_dark = render_football_field(&spec, vp, &dark, &shaper).unwrap();
+    assert!(
+        out_dark.diagnostics.is_empty(),
+        "{:?}",
+        out_dark.diagnostics
+    );
+    for p in clipped_children_for_plot(&out_dark.scene.primitives, out_dark.scene.plot_box) {
+        if let ChartPrimitive::Polygon {
+            points,
+            fill,
+            stroke,
+        } = p
+            && points.len() == 4
+        {
+            assert_eq!(*fill, Some(dark.label_color));
+            assert_eq!(stroke.unwrap().color, dark.marker_halo_color);
+        }
+    }
+
+    // Legend order is [Downside, Upside, Base] at Top with Box + Box + Diamond swatches.
+    let legend_texts: Vec<&str> = iter_unclipped_leaves(&out.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if matches!(t.content.as_str(), "Downside" | "Upside" | "Base") =>
+            {
+                assert!(t.position.y < plot.y(), "legend must default to Top");
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(legend_texts, vec!["Downside", "Upside", "Base"]);
+
+    // Tiny bar height (`diamond_r_pt == 0`) on degenerate diverging rows emits point tick in
+    // `midpoint_color ?? theme.label_color` tagged Shape + Center.
+    let tiny_rows: Vec<_> = (0..80)
+        .map(|i| diverging_row(&format!("P{i}"), 50.0, 50.0, 50.0, None, None))
+        .collect();
+    let mut tiny_default = base_diverging_football_field(tiny_rows.clone());
+    tiny_default.show_values = false;
+    let tiny_vp = ChartViewport::new(pt(400.0), pt(120.0)).unwrap();
+    let out_tiny_def = render_football_field(&tiny_default, tiny_vp, &light, &shaper).unwrap();
+    let tiny_def_ticks: Vec<_> =
+        clipped_children_for_plot(&out_tiny_def.scene.primitives, out_tiny_def.scene.plot_box)
+            .into_iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { stroke, .. } => Some(stroke.color),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(tiny_def_ticks.len(), 80);
+    assert!(tiny_def_ticks.iter().all(|&c| c == light.label_color));
+    let tiny_row0_tagged = extract_tagged_range_shapes(&out_tiny_def.scene.primitives, 0);
+    assert_eq!(tiny_row0_tagged.len(), 1);
+    assert!(matches!(
+        tiny_row0_tagged[0].0,
+        Some(crate::charts::tag::ChartGeometryAnchor::Center(_))
+    ));
+
+    let gold = rgb(0xD9, 0x77, 0x06);
+    let mut tiny_explicit = base_diverging_football_field(tiny_rows);
+    tiny_explicit.show_values = false;
+    tiny_explicit.midpoint_color = Some(gold);
+    let out_tiny_exp = render_football_field(&tiny_explicit, tiny_vp, &light, &shaper).unwrap();
+    let tiny_exp_ticks: Vec<_> =
+        clipped_children_for_plot(&out_tiny_exp.scene.primitives, out_tiny_exp.scene.plot_box)
+            .into_iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { stroke, .. } => Some(stroke.color),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(tiny_exp_ticks.len(), 80);
+    assert!(tiny_exp_ticks.iter().all(|&c| c == gold));
+
+    // Scenario 2: per-range `lowColor` / `highColor` override flips half paint AND inside-label
+    // WCAG contrast while chart legend keeps chart-level `lowColor` / `highColor`.
+    let dark_fill = rgb(0x00, 0x35, 0x6B);
+    let pale_fill = rgb(0xE0, 0xF2, 0xFE);
+    let mut override_spec = base_diverging_football_field(vec![
+        diverging_row(
+            "Inverted WACC",
+            20.0,
+            180.0,
+            100.0,
+            Some(pale_fill),
+            Some(dark_fill),
+        ),
+        diverging_row("Normal Driver", 50.0, 150.0, 100.0, None, None),
+    ]);
+    if let FootballFieldMode::Diverging {
+        low_color,
+        high_color,
+        low_label,
+        high_label,
+        ..
+    } = &mut override_spec.mode
+    {
+        *low_color = Some(dark_fill);
+        *high_color = Some(pale_fill);
+        *low_label = Some("Downside".to_owned());
+        *high_label = Some("Upside".to_owned());
+    }
+    override_spec.x_lim = Some((0.0, 200.0));
+    override_spec.marks = vec![
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 16.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        }),
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 184.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: None,
+        }),
+    ];
+    let out_ov = render_football_field(&override_spec, vp, &light, &shaper).unwrap();
+    assert!(out_ov.diagnostics.is_empty(), "{:?}", out_ov.diagnostics);
+    let ov_row0 = extract_tagged_range_shapes(&out_ov.scene.primitives, 0);
+    let [
+        ChartPrimitive::Rect {
+            fill: Some(ov_low_fill),
+            ..
+        },
+        ChartPrimitive::Rect {
+            fill: Some(ov_high_fill),
+            ..
+        },
+    ] = ov_row0[0].1.as_slice()
+    else {
+        panic!("expected 2 overridden rects");
+    };
+    assert_eq!(*ov_low_fill, pale_fill);
+    assert_eq!(*ov_high_fill, dark_fill);
+
+    // `$20` flipped inside pale lower half -> dark text (`light.label_color`);
+    // `$180` flipped inside dark upper half -> white text (`light.marker_halo_color`).
+    let lbl_20 = out_ov
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$20" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    let lbl_180 = out_ov
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$180" => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(lbl_20.anchor, ChartTextAnchor::Start);
+    assert_eq!(lbl_20.color, light.label_color);
+    assert_eq!(lbl_180.anchor, ChartTextAnchor::End);
+    assert_eq!(lbl_180.color, light.marker_halo_color);
+
+    // Legend box swatches still keep chart-level `low_color` (dark_fill) and `high_color` (pale_fill).
+    let legend_box_fills: Vec<Rgba> = iter_unclipped_leaves(&out_ov.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Rect {
+                fill: Some(c),
+                rect,
+                ..
+            } if rect.y() < out_ov.scene.plot_box.y() && (*c == dark_fill || *c == pale_fill) => {
+                Some(*c)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(legend_box_fills, vec![dark_fill, pale_fill]);
+}
+
+#[test]
+fn diverging_scenario_4_5_per_half_label_bounds_relocation_legend_filtering_and_errors() {
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let light = light_contrast_theme();
+    let vp = ChartViewport::new(pt(480.0), pt(240.0)).unwrap();
+
+    // Scenario 4a: Asymmetric bar where lower half `[100, 108]` is too narrow for `$100` while
+    // upper half `[108, 190]` is wide. Reference line at 96 tries to push `$100` inside, yet
+    // `$100` must NOT cross the midpoint seam into the upper half (stays outside), while
+    // reference line at 194 pushes `$190` strictly inside `[108, 190]` clearing the diamond.
+    let mut asym =
+        base_diverging_football_field(vec![diverging_row("Asym", 100.0, 190.0, 108.0, None, None)]);
+    asym.x_lim = Some((80.0, 210.0));
+    asym.marks = vec![
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 96.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 194.0,
+            label: None,
+            label_placement: None,
+            color: None,
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+    ];
+    let out_asym = render_football_field(&asym, vp, &light, &shaper).unwrap();
+    assert!(
+        out_asym.diagnostics.is_empty(),
+        "{:?}",
+        out_asym.diagnostics
+    );
+    let lbl_100 = out_asym
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$100" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    let lbl_190 = out_asym
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$190" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        lbl_100.anchor,
+        ChartTextAnchor::End,
+        "narrow lower half must NOT allow low label to cross seam into upper half"
+    );
+    assert_eq!(lbl_190.anchor, ChartTextAnchor::End);
+    let asym_plot = out_asym.scene.plot_box;
+    let asym_scale =
+        LinearScale::new((80.0, 210.0), (asym_plot.x(), asym_plot.right().unwrap())).unwrap();
+    let seam_x = f64::from(asym_scale.map(108.0).unwrap().get());
+    let lbl_190_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &light.font_families,
+        lbl_190,
+    ));
+    assert!(
+        lbl_190_aabb.left > seam_x + 3.5,
+        "inside high label ({lbl_190_aabb:?}) must stay strictly right of seam ({seam_x})"
+    );
+
+    // Scenario 4b: One-sided upside-only row (`low == midpoint < high`) flanked by peers with a
+    // callout at `low` (zero-width lower half -> `BarHostRect::Absent`): low label MUST NOT
+    // relocate into the upper half; Stage 2 lifted stem keeps zero diagnostics.
+    let mut one_sided_callout = base_diverging_football_field(vec![
+        diverging_row("P1", 10.0, 90.0, 50.0, None, None),
+        diverging_row("P2", 10.0, 90.0, 50.0, None, None),
+        diverging_row("UpsideOnly", 50.0, 88.0, 50.0, None, None),
+        diverging_row("P3", 10.0, 90.0, 50.0, None, None),
+        diverging_row("P4", 10.0, 90.0, 50.0, None, None),
+    ]);
+    one_sided_callout.x_lim = Some((0.0, 100.0));
+    one_sided_callout.marks = vec![ChartMark::Callout(CalloutMark {
+        category_index: 2,
+        value: 50.0,
+        text: "Floor".to_owned(),
+        color: Some(rgb(0xDC, 0x26, 0x26)),
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
+    })];
+    let out_os = render_football_field(&one_sided_callout, vp, &light, &shaper).unwrap();
+    assert!(out_os.diagnostics.is_empty(), "{:?}", out_os.diagnostics);
+    let lbl_50 = out_os
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$50" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        lbl_50.anchor,
+        ChartTextAnchor::End,
+        "zero-width lower half must never relocate low label into upper half"
+    );
+
+    // Scenario 4c: Clipped `xLim` where `midpoint` lies outside `xLim` (low=40, mid=60, high=160,
+    // xLim=[80, 180]): only upper half emits, anchor clamps to plot_left, and low label stays outside.
+    let mut clipped_mid = base_diverging_football_field(vec![diverging_row(
+        "Clipped", 40.0, 160.0, 60.0, None, None,
+    )]);
+    clipped_mid.x_lim = Some((80.0, 180.0));
+    clipped_mid.marks = vec![ChartMark::ReferenceLine(ReferenceLineMark {
+        value: 81.0,
+        label: None,
+        label_placement: None,
+        color: None,
+        line_style: None,
+    })];
+    let out_cm = render_football_field(&clipped_mid, vp, &light, &shaper).unwrap();
+    assert!(out_cm.diagnostics.is_empty(), "{:?}", out_cm.diagnostics);
+    assert_eq!(out_cm.scene.clip_state, ChartClipState::Clipped);
+    let cm_tagged = extract_tagged_range_shapes(&out_cm.scene.primitives, 0);
+    assert_eq!(cm_tagged.len(), 1);
+    assert_eq!(
+        cm_tagged[0].1.len(),
+        1,
+        "only visible upper half should emit"
+    );
+    assert_eq!(
+        cm_tagged[0].0,
+        Some(crate::charts::tag::ChartGeometryAnchor::BaselineX(
+            out_cm.scene.plot_box.x()
+        )),
+        "out-of-domain midpoint anchor must clamp to plot_left"
+    );
+    let lbl_40 = out_cm
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$40" && t.weight == 500 => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(lbl_40.anchor, ChartTextAnchor::End);
+
+    // Scenario 5: Legend filtering on downside-only ranges omits `highLabel` (even with unmapped CJK
+    // emitting zero MISSING_GLYPH), and all-degenerate ranges still emit `midpointLabel`.
+    let mut down_only =
+        base_diverging_football_field(vec![diverging_row("Risk", 70.0, 100.0, 100.0, None, None)]);
+    if let FootballFieldMode::Diverging {
+        low_label,
+        high_label,
+        ..
+    } = &mut down_only.mode
+    {
+        *low_label = Some("Downside".to_owned());
+        *high_label = Some("隐藏上行".to_owned());
+    }
+    down_only.midpoint_label = Some("Base".to_owned());
+    let out_do = render_football_field(&down_only, vp, &light, &shaper).unwrap();
+    assert!(out_do.diagnostics.is_empty(), "{:?}", out_do.diagnostics);
+    let do_legend: Vec<&str> = iter_unclipped_leaves(&out_do.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if matches!(t.content.as_str(), "Downside" | "隐藏上行" | "Base") =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(do_legend, vec!["Downside", "Base"]);
+
+    // All-degenerate rows still show `midpointLabel` while omitting `lowLabel` and `highLabel`.
+    let mut all_degen =
+        base_diverging_football_field(vec![diverging_row("Flat", 100.0, 100.0, 100.0, None, None)]);
+    if let FootballFieldMode::Diverging {
+        low_label,
+        high_label,
+        ..
+    } = &mut all_degen.mode
+    {
+        *low_label = Some("Downside".to_owned());
+        *high_label = Some("Upside".to_owned());
+    }
+    all_degen.midpoint_label = Some("Base".to_owned());
+    let out_degen = render_football_field(&all_degen, vp, &light, &shaper).unwrap();
+    assert!(
+        out_degen.diagnostics.is_empty(),
+        "{:?}",
+        out_degen.diagnostics
+    );
+    let degen_legend: Vec<&str> = iter_unclipped_leaves(&out_degen.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if matches!(t.content.as_str(), "Downside" | "Upside" | "Base") =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(degen_legend, vec!["Base"]);
+
+    // Raw-data legend filtering happens BEFORE xLim clipping: clipped upper half still keeps `highLabel`.
+    let mut raw_clip_leg = base_diverging_football_field(vec![diverging_row(
+        "ClippedHigh",
+        60.0,
+        160.0,
+        120.0,
+        None,
+        None,
+    )]);
+    if let FootballFieldMode::Diverging {
+        low_label,
+        high_label,
+        ..
+    } = &mut raw_clip_leg.mode
+    {
+        *low_label = Some("Downside".to_owned());
+        *high_label = Some("Upside".to_owned());
+    }
+    raw_clip_leg.x_lim = Some((50.0, 110.0));
+    let out_rcl = render_football_field(&raw_clip_leg, vp, &light, &shaper).unwrap();
+    let rcl_legend: Vec<&str> = iter_unclipped_leaves(&out_rcl.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if matches!(t.content.as_str(), "Downside" | "Upside") => {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rcl_legend, vec!["Downside", "Upside"]);
+
+    // Programmatic diverging validation checks (`low_label`, `high_label`, non-finite/OOB midpoint).
+    let mut bad_low_lbl =
+        base_diverging_football_field(vec![diverging_row("A", 1.0, 3.0, 2.0, None, None)]);
+    if let FootballFieldMode::Diverging { low_label, .. } = &mut bad_low_lbl.mode {
+        *low_label = Some("  ".to_owned());
+    }
+    assert!(matches!(
+        render_football_field(&bad_low_lbl, vp, &light, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "low_label",
+            ..
+        })
+    ));
+
+    let mut bad_high_lbl =
+        base_diverging_football_field(vec![diverging_row("A", 1.0, 3.0, 2.0, None, None)]);
+    if let FootballFieldMode::Diverging { high_label, .. } = &mut bad_high_lbl.mode {
+        *high_label = Some("Up\tBad".to_owned());
+    }
+    assert!(matches!(
+        render_football_field(&bad_high_lbl, vp, &light, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "high_label",
+            ..
+        })
+    ));
+
+    let bad_mid =
+        base_diverging_football_field(vec![diverging_row("A", 1.0, 3.0, 4.0, None, None)]);
+    assert!(matches!(
+        render_football_field(&bad_mid, vp, &light, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "ranges",
+            ..
+        })
+    ));
 }

@@ -1,7 +1,8 @@
 //! Pass 1 validation for chart overlay marks (`ChartMarkSpec`).
 
 use super::common::{
-    check_auto_domain_and_ticks, check_formatted_value, validate_explicit_lim, validate_finite_f64,
+    ExplicitLimInputs, check_auto_domain_and_ticks, check_formatted_value, validate_explicit_lim,
+    validate_finite_f64, validate_marker_placement, validate_multiline_non_blank_text,
     validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
     validate_optional_value_fmt, validate_slot_index,
 };
@@ -14,7 +15,9 @@ use crate::charts::{ChartOrientation, ValueDomainMode};
 use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
-use crate::spec::{BandSpanSpec, ChartMarkSpec, LineOverlayAxisSpec, MarkLabelPlacement};
+use crate::spec::{
+    BandSpanSpec, ChartMarkSpec, LineOverlayAxisSpec, MarkLabelPlacement, TickUnitMode,
+};
 
 pub(super) fn validate_mark_label_and_placement(
     raw_label: Option<&str>,
@@ -62,6 +65,7 @@ pub(super) struct ChartMarksContext<'a> {
     pub(super) orientation: ChartOrientation,
     pub(super) clustered_series_count: Option<usize>,
     pub(super) primary_value_fmt: Option<&'a ValueFormatSpec>,
+    pub(super) tick_units: TickUnitMode,
     pub(super) spec_path: &'a str,
     pub(super) active_theme: ActiveTheme<'a>,
 }
@@ -76,6 +80,7 @@ pub(super) fn validate_chart_marks(
         orientation,
         clustered_series_count,
         primary_value_fmt,
+        tick_units,
         spec_path,
         active_theme,
     } = ctx;
@@ -255,7 +260,11 @@ pub(super) fn validate_chart_marks(
                     &mark_path,
                 )?;
                 let value = validate_finite_f64(co.value, &format!("{mark_path}.value"))?;
-                validate_non_blank_text(&co.text, "callout text", &format!("{mark_path}.text"))?;
+                validate_multiline_non_blank_text(
+                    &co.text,
+                    "callout text",
+                    &format!("{mark_path}.text"),
+                )?;
                 let color = validate_optional_color_spec(
                     co.color.as_deref(),
                     active_theme,
@@ -267,6 +276,9 @@ pub(super) fn validate_chart_marks(
                     value,
                     text: co.text.clone(),
                     color,
+                    style: co.style,
+                    leader_style: co.leader_style,
+                    pointer: co.pointer,
                 }));
             }
             ChartMarkSpec::GrowthArrow(ga) => {
@@ -349,6 +361,7 @@ pub(super) fn validate_chart_marks(
                     end_value,
                     label: ga.label.clone(),
                     color,
+                    style: ga.style,
                 }));
             }
             ChartMarkSpec::LineOverlay(lo) => {
@@ -447,20 +460,24 @@ pub(super) fn validate_chart_marks(
                         )?;
                         let effective_domain_mode = domain_mode.unwrap_or(ValueDomainMode::AutoFit);
                         let validated_y_lim = match *y_lim {
-                            Some(lim) => Some(validate_explicit_lim(
+                            Some(lim) => Some(validate_explicit_lim(ExplicitLimInputs {
                                 lim,
-                                "yLim",
-                                &non_null_values,
-                                effective_domain_mode,
-                                validated_value_fmt.as_ref(),
-                                &axis_path,
-                            )?),
+                                lim_field: "yLim",
+                                domain_values: &non_null_values,
+                                scale: crate::spec::NumericScaleKind::Linear,
+                                domain_mode: effective_domain_mode,
+                                value_fmt: validated_value_fmt.as_ref(),
+                                tick_units,
+                                spec_path: &axis_path,
+                            })?),
                             None => {
                                 check_auto_domain_and_ticks(
+                                    crate::spec::NumericScaleKind::Linear,
                                     &non_null_values,
                                     &[],
                                     effective_domain_mode,
                                     validated_value_fmt.as_ref(),
+                                    tick_units,
                                 )
                                 .map_err(|reason| {
                                     F10Error::InvalidChart {
@@ -480,6 +497,7 @@ pub(super) fn validate_chart_marks(
                     }
                 };
 
+                validate_marker_placement(lo.marker, lo.marker_placement, &mark_path)?;
                 let label = validate_optional_non_blank_text(
                     lo.label.as_deref(),
                     "lineOverlay label",
@@ -498,6 +516,9 @@ pub(super) fn validate_chart_marks(
                     color,
                     line_style: lo.line_style,
                     marker: lo.marker,
+                    emphasis: lo.emphasis,
+                    marker_placement: lo.marker_placement,
+                    interpolation: lo.interpolation,
                     show_values: lo.show_values,
                 }));
             }

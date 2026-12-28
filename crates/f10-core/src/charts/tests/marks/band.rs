@@ -14,8 +14,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
     use super::super::measure_chart_text_aabb;
     use crate::charts::marks::scale_rgba_alpha;
     use crate::charts::{
-        BandMark, BandSpan, DEFAULT_BAND_OPACITY, FootballFieldInput, FootballFieldRangeInput,
-        render_football_field,
+        BandMark, BandSpan, DEFAULT_BAND_OPACITY, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, render_football_field,
     };
     use crate::spec::Rgba;
 
@@ -35,6 +35,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         a: 160,
     };
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 60.0, 80.0],
         forecast_start: None,
@@ -45,7 +46,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -84,6 +86,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
                 edge_style: Some(StrokeStyle::Dotted),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&tb, regular_vp, &theme, &shaper).unwrap();
     assert_eq!(out.scene.clip_state, ChartClipState::Unclipped);
@@ -219,6 +223,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
 
     // 2. Backdrop pill emitted iff inline band label overlaps series bar.
     let tb_overlap = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         values: vec![100.0, 100.0],
         forecast_start: None,
@@ -229,7 +234,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -244,6 +250,8 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
             opacity: Some(0.15),
             edge_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_ov = render_timeline_bars(&tb_overlap, regular_vp, &theme, &shaper).unwrap();
     assert!(
@@ -266,25 +274,28 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
 
     // 3. Horizontal chart (`footballField`) value band produces VerticalStrip behind range bars.
     let ff = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 80.0,
-                high: 120.0,
-                midpoint: Some(100.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 90.0,
-                high: 115.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 80.0,
+                    high: 120.0,
+                    midpoint: Some(100.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 90.0,
+                    high: 115.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -304,6 +315,7 @@ fn c05_scenario_3_value_band_vertical_and_horizontal_zorder_opacity_edges_and_la
             opacity: Some(0.2),
             edge_style: Some(StrokeStyle::Solid),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_out = render_football_field(&ff, regular_vp, &theme, &shaper).unwrap();
     let ff_clipped = clipped_children_for_plot(&ff_out.scene.primitives, ff_out.scene.plot_box);
@@ -491,6 +503,7 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
     // Vertical: seamless x seam at slot_end(1) == slot_start(2), exact plot_box.right() at endIndex=3,
     // and never triggers Clipped under explicit yLim (in-range bars).
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: cats.clone(),
         values: vec![10.0, 20.0, 30.0, 40.0],
         forecast_start: None,
@@ -501,11 +514,14 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 50.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let v_out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     assert_eq!(v_out.scene.clip_state, ChartClipState::Unclipped);
@@ -553,6 +569,7 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
 
     // Horizontal: HorizontalStrip spanning [slot_start(s), slot_end(e)] along Y.
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: cats.clone(),
         values: vec![10.0, 20.0, 30.0, 40.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -568,10 +585,12 @@ fn c05_scenario_4_category_band_seamless_slot_adjacency_and_no_clip_vertical_hor
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 50.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let h_out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     assert_eq!(h_out.scene.clip_state, ChartClipState::Unclipped);
@@ -615,6 +634,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
     // 1. Extreme finite [-1e308, 1e308] value band clamps cleanly to full plot_box with zero edge lines.
     let extreme_color = rgb(16, 185, 129);
     let tb_extreme = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned()],
         values: vec![20.0, 40.0],
         forecast_start: None,
@@ -625,7 +645,8 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -640,6 +661,8 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
             opacity: Some(0.2),
             edge_style: Some(StrokeStyle::Solid),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_ext = render_timeline_bars(&tb_extreme, vp, &theme, &shaper).unwrap();
     assert_eq!(out_ext.scene.clip_state, ChartClipState::Clipped);
@@ -741,6 +764,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
 
     // Symmetric horizontal (`xLim`) lower-bound partial band clamp & lower-bound OOB pointMarker.
     let hb_lo_clip = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned()],
         values: vec![20.0, 40.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -756,7 +780,8 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![
@@ -780,6 +805,7 @@ fn c05_scenario_5_explicit_limit_clipping_extreme_spans_and_zero_size_dedup() {
                 color: Some(rgb(220, 38, 38)),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_lo_out = render_horizontal_bars(&hb_lo_clip, vp, &theme, &shaper).unwrap();
     assert_eq!(hb_lo_out.scene.clip_state, ChartClipState::Clipped);
@@ -944,6 +970,7 @@ fn polish_scenario_8_invisible_band_suppresses_inline_label() {
 
     let render_with_band = |band: BandMark, y_lim: Option<(f64, f64)>| {
         let input = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![20.0, 50.0, 80.0],
             forecast_start: None,
@@ -954,11 +981,14 @@ fn polish_scenario_8_invisible_band_suppresses_inline_label() {
             axis_label: None,
             value_fmt: None,
             y_lim,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::Band(band)],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         render_timeline_bars(&input, vp, &theme, &shaper).unwrap()
     };
@@ -1112,6 +1142,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
 
     // 1. Vertical timelineBars: compute exact value passing through slot 1's bar value label ("50").
     let base_tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         values: vec![20.0, 50.0, 20.0],
         forecast_start: None,
@@ -1122,11 +1153,14 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let base_out = render_timeline_bars(&base_tb, vp, &theme, &shaper).unwrap();
     let clip_idx = base_out
@@ -1243,7 +1277,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
     //    band) while breaking around another mark's inline label.
     let probe_pm = TimelineBarsInput {
         values: vec![20.0, 20.0, 60.0],
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         marks: vec![ChartMark::PointMarker(PointMarkerMark {
             category_index: 1,
             value: 35.0,
@@ -1274,7 +1308,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
 
     let thin_band = TimelineBarsInput {
         values: vec![80.0, 20.0, 80.0],
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         marks: vec![
             ChartMark::Band(BandMark {
                 span: BandSpan::Value {
@@ -1373,7 +1407,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
     );
     // Unoccluded band parity: start edge emitted before end edge (single Line each).
     let unocc = TimelineBarsInput {
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         marks: vec![ChartMark::Band(BandMark {
             span: BandSpan::Value {
                 start: 30.0,
@@ -1405,6 +1439,7 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
 
     // 3. Horizontal chart: vertical value-band edge splits around horizontal bar value label ("50").
     let hb_base = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         values: vec![20.0, 50.0, 20.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -1420,10 +1455,12 @@ fn scenario_7_deferred_band_edge_gap_breaking_and_z_order() {
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_base_out = render_horizontal_bars(&hb_base, vp, &theme, &shaper).unwrap();
     let hci = hb_base_out

@@ -7,15 +7,15 @@ use crate::charts::{
     BandMark, BandSpan, BarSeriesInput, CalloutMark, CartesianFrameSpec, ChartClipState,
     ChartError, ChartLegendLoc, ChartMark, ChartMarkerShape, ChartOrientation, ChartPrimitive,
     ChartTextAnchor, ChartTextBaseline, ChartViewport, EndLabelMode, FootballFieldInput,
-    FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput, GrowthArrowMark,
-    HorizontalBarsInput, LegendSwatch, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
-    MultiScenarioLinesInput, PathCommand, PointMarkerMark, ReferenceLineMark,
-    SecondaryValueAxisSpec, SeriesMarker, StackedTimelineBarsInput, TimelineBarsInput,
-    ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_domain_values,
-    collect_mark_legend_entries, extract_secondary_axis_spec, render_cartesian_frame_with,
-    render_football_field, render_grouped_bars, render_grouped_horizontal_bars,
-    render_horizontal_bars, render_multi_scenario_lines, render_stacked_timeline_bars,
-    render_timeline_bars, render_variance_bridge,
+    FootballFieldMode, FootballFieldRangeInput, GroupedBarsInput, GroupedHorizontalBarsInput,
+    GrowthArrowMark, HorizontalBarsInput, LegendSwatch, LineGapMode, LineOverlayAxis,
+    LineOverlayMark, LineSeriesInput, MultiScenarioLinesInput, PathCommand, PointMarkerMark,
+    ReferenceLineMark, SecondaryValueAxisSpec, SeriesMarker, StackedTimelineBarsInput,
+    TimelineBarsInput, ValueDomainMode, VarianceBridgeInput, VarianceBridgeStepInput,
+    collect_mark_domain_values, collect_mark_legend_entries, extract_secondary_axis_spec,
+    render_cartesian_frame_with, render_football_field, render_grouped_bars,
+    render_grouped_horizontal_bars, render_horizontal_bars, render_multi_scenario_lines,
+    render_stacked_timeline_bars, render_timeline_bars, render_variance_bridge,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -25,6 +25,7 @@ use crate::text::TextShaper;
 
 fn primary_overlay(values: Vec<Option<f64>>) -> LineOverlayMark {
     LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values,
         axis: LineOverlayAxis::Primary,
         label: None,
@@ -32,6 +33,8 @@ fn primary_overlay(values: Vec<Option<f64>>) -> LineOverlayMark {
         line_style: None,
         marker: SeriesMarker::Auto,
         show_values: false,
+        emphasis: crate::spec::SeriesEmphasis::Secondary,
+        marker_placement: None,
     }
 }
 
@@ -42,6 +45,7 @@ fn secondary_overlay(
     y_lim: Option<(f64, f64)>,
 ) -> LineOverlayMark {
     LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
         values,
         axis: LineOverlayAxis::Secondary {
             axis_label: axis_label.map(str::to_owned),
@@ -54,6 +58,8 @@ fn secondary_overlay(
         line_style: None,
         marker: SeriesMarker::Auto,
         show_values: false,
+        emphasis: crate::spec::SeriesEmphasis::Secondary,
+        marker_placement: None,
     }
 }
 
@@ -87,6 +93,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
     // Direct API rejects secondary lineOverlay when end_labels != None.
     for mode in [EndLabelMode::NameAndValue, EndLabelMode::Name] {
         let input = MultiScenarioLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
             categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
             series: vec![LineSeriesInput {
                 name: "Base".to_owned(),
@@ -94,17 +101,21 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }],
             forecast_start: None,
             axis_label: Some("Revenue ($M)".to_owned()),
             value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
             y_lim: None,
             domain_mode: None,
+            gap_mode: LineGapMode::Break,
             end_labels: mode,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![ChartMark::LineOverlay(sec.clone())],
+            chrome: crate::charts::CartesianChrome::default(),
         };
         assert!(matches!(
             render_multi_scenario_lines(&input, vp, &theme, &shaper),
@@ -117,6 +128,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
 
     // With end_labels == None, compiles cleanly with left+right axes and top legend [Base, EBITDA Margin].
     let valid_sec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Base".to_owned(),
@@ -124,17 +136,21 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(sec)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_sec = render_multi_scenario_lines(&valid_sec, vp, &theme, &shaper).unwrap();
     assert!(out_sec.diagnostics.is_empty(), "{:?}", out_sec.diagnostics);
@@ -163,6 +179,7 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
     let mut prim = primary_overlay(vec![Some(95.0), Some(110.0), Some(125.0)]);
     prim.label = Some("Consensus".to_owned());
     let valid_prim = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Base".to_owned(),
@@ -170,17 +187,21 @@ fn c07_scenario_3_direct_api_multi_scenario_lines_end_labels_and_legends() {
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(prim)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_prim = render_multi_scenario_lines(&valid_prim, vp, &theme, &shaper).unwrap();
     assert!(
@@ -237,6 +258,7 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
         ));
 
         let hb = HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![10.0, 20.0],
             color_mode: crate::charts::BarColorMode::Uniform,
@@ -252,10 +274,12 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
             axis_label: None,
             value_fmt: None,
             x_lim: None,
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![mark.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
         };
         assert!(matches!(
             render_horizontal_bars(&hb, vp, &theme, &shaper),
@@ -268,14 +292,16 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
                 name: "S1".to_owned(),
                 values: vec![10.0, 20.0],
                 color: None,
+                value_labels: None,
             }],
             axis_label: None,
             value_fmt: None,
             x_lim: None,
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![mark.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
         };
         assert!(matches!(
             render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper),
@@ -283,25 +309,28 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
         ));
 
         let ff = FootballFieldInput {
-            ranges: vec![
-                FootballFieldRangeInput {
-                    label: "DCF".to_owned(),
-                    low: 10.0,
-                    high: 20.0,
-                    midpoint: None,
-                    color: None,
-                },
-                FootballFieldRangeInput {
-                    label: "Comps".to_owned(),
-                    low: 12.0,
-                    high: 22.0,
-                    midpoint: None,
-                    color: None,
-                },
-            ],
-            bar_color: None,
+            style: crate::spec::FootballFieldStyle::Bar,
+            mode: FootballFieldMode::Uniform {
+                ranges: vec![
+                    FootballFieldRangeInput {
+                        label: "DCF".to_owned(),
+                        low: 10.0,
+                        high: 20.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                    FootballFieldRangeInput {
+                        label: "Comps".to_owned(),
+                        low: 12.0,
+                        high: 22.0,
+                        midpoint: None,
+                        color: None,
+                    },
+                ],
+                bar_color: None,
+                range_label: None,
+            },
             midpoint_color: None,
-            range_label: None,
             midpoint_label: None,
             axis_label: None,
             value_fmt: None,
@@ -311,6 +340,7 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
             legend_loc: None,
             legend_ncol: None,
             marks: vec![mark],
+            chrome: crate::charts::CartesianChrome::default(),
         };
         assert!(matches!(
             render_football_field(&ff, vp, &theme, &shaper),
@@ -363,6 +393,7 @@ fn c07_scenario_5_direct_api_horizontal_rejection_and_missing_secondary_scale_gu
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let sec_mark = [ChartMark::LineOverlay(secondary_overlay(
         vec![Some(0.2), Some(0.3)],
@@ -434,21 +465,30 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         legend[0].swatch,
         LegendSwatch::Line {
             style: StrokeStyle::Solid,
-            marker: Some(ChartMarkerShape::Circle)
+            marker: Some(ChartMarkerShape::Circle),
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         }
     );
     assert_eq!(
         legend[1].swatch,
         LegendSwatch::Line {
             style: StrokeStyle::Solid,
-            marker: Some(ChartMarkerShape::TriangleUp)
+            marker: Some(ChartMarkerShape::TriangleUp),
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         }
     );
     assert_eq!(
         legend[2].swatch,
         LegendSwatch::Line {
             style: StrokeStyle::Solid,
-            marker: Some(ChartMarkerShape::Square)
+            marker: Some(ChartMarkerShape::Square),
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         }
     );
 
@@ -474,12 +514,16 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         LegendSwatch::Line {
             style: StrokeStyle::Solid,
             marker: Some(ChartMarkerShape::TriangleUp),
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         }
     );
 
     // 1. timelineBars: inspect exact clipped polyline-before-marker ordering, no degenerate Path
     //    for isolated point, isolated value label present, and primary domain expanded to >= 260 (not 5000).
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -493,11 +537,14 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         axis_label: Some("Rev ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_tb = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     assert!(out_tb.diagnostics.is_empty(), "{:?}", out_tb.diagnostics);
@@ -570,6 +617,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
 
     // 2. stackedTimelineBars
     let stb = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -579,11 +627,13 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
                 name: "Core".to_owned(),
                 values: vec![40.0, 50.0, 55.0, 60.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![20.0, 25.0, 30.0, 35.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -596,6 +646,8 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_stb = render_stacked_timeline_bars(&stb, vp, &theme, &shaper).unwrap();
     assert!(out_stb.diagnostics.is_empty(), "{:?}", out_stb.diagnostics);
@@ -611,21 +663,24 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
                 name: "FY24".to_owned(),
                 values: vec![60.0, 70.0, 80.0, 90.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "FY25".to_owned(),
                 values: vec![75.0, 85.0, 95.0, 110.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: Some("Rev".to_owned()),
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_gb = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
     assert!(out_gb.diagnostics.is_empty(), "{:?}", out_gb.diagnostics);
@@ -637,21 +692,29 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
                 label: "Start".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 80.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Vol".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 25.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Mix".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -10.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "End".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 95.0,
+                color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -663,11 +726,12 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
         axis_label: Some("EBITDA".to_owned()),
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: marks.clone(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_vb = render_variance_bridge(&vb, vp, &theme, &shaper).unwrap();
     assert!(out_vb.diagnostics.is_empty(), "{:?}", out_vb.diagnostics);
@@ -700,6 +764,7 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
 
     // 5. multiScenarioLines (with end_labels: None because marks includes a secondary overlay).
     let msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -710,17 +775,21 @@ fn c07_scenario_6_multiple_primary_and_single_secondary_across_all_five_vertical
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: Some("Rev".to_owned()),
         value_fmt: None,
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_msl = render_multi_scenario_lines(&msl, vp, &theme, &shaper).unwrap();
     assert!(out_msl.diagnostics.is_empty(), "{:?}", out_msl.diagnostics);
@@ -742,6 +811,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
     );
     sec_oob.show_values = true;
     let tb_sec_clipped = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![50.0, 60.0, 70.0],
         forecast_start: None,
@@ -752,11 +822,14 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(sec_oob)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_sec = render_timeline_bars(&tb_sec_clipped, vp, &theme, &shaper).unwrap();
     assert_eq!(out_sec.scene.clip_state, ChartClipState::Clipped);
@@ -790,6 +863,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
     prim_oob.show_values = true;
     let sec_auto = secondary_overlay(vec![Some(0.2), Some(0.3), Some(0.4)], None, None, None);
     let tb_prim_clipped = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![40.0, 50.0, 60.0],
         forecast_start: None,
@@ -800,7 +874,8 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -808,6 +883,8 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
             ChartMark::LineOverlay(prim_oob),
             ChartMark::LineOverlay(sec_auto),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_prim = render_timeline_bars(&tb_prim_clipped, vp, &theme, &shaper).unwrap();
     assert_eq!(out_prim.scene.clip_state, ChartClipState::Clipped);
@@ -828,6 +905,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
     );
     extreme_sec.show_values = true;
     let tb_extreme = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned()],
         values: vec![10.0, 20.0],
         forecast_start: None,
@@ -838,11 +916,14 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(extreme_sec)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_ext = render_timeline_bars(&tb_extreme, vp, &theme, &shaper).unwrap();
     assert_eq!(out_ext.scene.clip_state, ChartClipState::Clipped);
@@ -883,6 +964,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         Some((0.0, 1.0)),
     );
     let tb_in_bounds = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         values: vec![50.0, 60.0, 70.0],
         forecast_start: None,
@@ -893,11 +975,14 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(sec_in_bounds)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_in_bounds = render_timeline_bars(&tb_in_bounds, vp, &theme, &shaper).unwrap();
     assert_eq!(out_in_bounds.scene.clip_state, ChartClipState::Unclipped);
@@ -947,6 +1032,7 @@ fn c07_scenario_7_independent_per_axis_clipping_and_extreme_f64_slab_stability()
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let sec_auto_oob = [ChartMark::LineOverlay(secondary_overlay(
         vec![Some(0.2), Some(0.9), Some(0.4)],
@@ -1018,6 +1104,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     sec.show_values = true;
 
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24", "FY25"]
             .into_iter()
             .map(str::to_owned)
@@ -1031,7 +1118,8 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: Some((0.0, 120.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -1072,14 +1160,20 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
                 end_value: 50.0,
                 label: "+25%".to_owned(),
                 color: None,
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 3,
                 value: 105.0,
                 text: "Note".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
@@ -1134,6 +1228,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     let mut sec_no_fmt = secondary_overlay(vec![Some(0.25), Some(0.5)], None, None, None);
     sec_no_fmt.show_values = true;
     let tb_no_inherit = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         values: vec![10.0, 20.0],
         forecast_start: None,
@@ -1144,11 +1239,14 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(sec_no_fmt)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_ni = render_timeline_bars(&tb_no_inherit, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1198,6 +1296,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     occluded.color = Some(mid_light);
     occluded.show_values = true;
     let tb_occluded = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Only".to_owned()],
         values: vec![100.0],
         forecast_start: None,
@@ -1208,11 +1307,14 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(occluded)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_occ = render_timeline_bars(&tb_occluded, vp, &surface_theme, &shaper).unwrap();
     let has_backdrop =
@@ -1249,6 +1351,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     clear_ov.color = Some(mid_light);
     clear_ov.show_values = true;
     let tb_clear = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Only".to_owned()],
         values: vec![10.0],
         forecast_start: None,
@@ -1259,11 +1362,14 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(clear_ov)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_clear = render_timeline_bars(&tb_clear, vp, &surface_theme, &shaper).unwrap();
     assert!(
@@ -1326,6 +1432,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     unmarked.marker = SeriesMarker::None;
     unmarked.show_values = true;
     let mut tb_unmarked = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Only".to_owned()],
         values: vec![10.0],
         forecast_start: None,
@@ -1336,11 +1443,14 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(unmarked)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_unmarked = render_timeline_bars(&tb_unmarked, vp, &theme, &shaper).unwrap();
     let unmarked_y = out_unmarked
@@ -1369,10 +1479,10 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
             _ => None,
         })
         .unwrap();
-    // N slot sits at ay - offset, so unmarked label y is closer to anchor (larger y) by (3.0 + 0.375) - 0.875 = 2.5pt.
+    // N slot sits at ay - offset, so unmarked label y is closer to anchor (larger y) by (3.0 + 0.375) - 0.7 = 2.675pt.
     assert!(
-        ((unmarked_y - marked_y) - 2.5).abs() < 1e-3,
-        "expected 2.5pt offset delta between marked and unmarked N label, got {}",
+        ((unmarked_y - marked_y) - 2.675).abs() < 1e-3,
+        "expected 2.675pt offset delta between marked and unmarked N label, got {}",
         unmarked_y - marked_y
     );
 
@@ -1380,6 +1490,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     let mut top_pt = primary_overlay(vec![Some(100.0)]);
     top_pt.show_values = true;
     let tb_top = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Only".to_owned()],
         values: vec![10.0],
         forecast_start: None,
@@ -1390,11 +1501,14 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(top_pt)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_top = render_timeline_bars(&tb_top, vp, &theme, &shaper).unwrap();
     let top_lbl = out_top
@@ -1414,6 +1528,7 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
     coloc_lo.color = Some(lo_color);
     coloc_lo.show_values = true;
     let tb_coloc = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -1427,7 +1542,8 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -1468,14 +1584,20 @@ fn c07_scenario_8_show_values_z_order_surface_contrast_and_ref_line_gap_breaking
                 end_value: 60.0,
                 label: "+0%".to_owned(),
                 color: None,
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 2,
                 value: 60.0,
                 text: "Note".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_coloc = render_timeline_bars(&tb_coloc, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1552,6 +1674,7 @@ fn c07_scenario_8_active_obstacles_merges_line_overlay_segments_and_marker_rects
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let pm_mark = |label: &str| {
         ChartMark::PointMarker(PointMarkerMark {
@@ -1693,6 +1816,7 @@ fn c07_scenario_9c_crowded_line_overlay_value_labels_emit_chart_label_collision(
         marks.push(ChartMark::LineOverlay(lo));
     }
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![10.0, 10.0, 10.0],
         forecast_start: None,
@@ -1703,11 +1827,14 @@ fn c07_scenario_9c_crowded_line_overlay_value_labels_emit_chart_label_collision(
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     let coll = out
@@ -1726,6 +1853,7 @@ fn c07_scenario_10_noop_parity_without_line_overlay() {
     let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
 
     let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY22", "FY23", "FY24E"]
             .into_iter()
             .map(str::to_owned)
@@ -1739,11 +1867,14 @@ fn c07_scenario_10_noop_parity_without_line_overlay() {
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let a = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
     let b = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
@@ -1772,6 +1903,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
     let mut ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0)]);
     ov.marker = SeriesMarker::None;
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 50.0, 20.0],
         forecast_start: Some(1),
@@ -1782,11 +1914,14 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
@@ -1850,6 +1985,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
     let mut adj_ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0), Some(53.0)]);
     adj_ov.marker = SeriesMarker::None;
     let adj_spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -1863,11 +1999,14 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}M").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(adj_ov)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let tight_vp = ChartViewport::new(pt(170.0), pt(240.0)).unwrap();
     let adj_out = render_timeline_bars(&adj_spec, tight_vp, &theme, &shaper).unwrap();
@@ -1906,6 +2045,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
     let mut ga_ov = primary_overlay(vec![Some(53.0), Some(53.0), Some(53.0)]);
     ga_ov.marker = SeriesMarker::None;
     let ga_spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 50.0, 90.0],
         forecast_start: None,
@@ -1916,7 +2056,8 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1931,8 +2072,11 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
                 end_value: 90.0,
                 label: "+70".to_owned(),
                 color: None,
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let ga_out = render_timeline_bars(&ga_spec, vp, &theme, &shaper).unwrap();
     assert!(ga_out.diagnostics.is_empty(), "{:?}", ga_out.diagnostics);
@@ -1994,6 +2138,7 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
     // Series 0 ends early at slot 1 (`val = 50`) while dense crossing series force its early label
     // to emit an opaque backdrop `Rect` in `emit_early_label_with_backdrop`.
     let make_msl = |marks: Vec<ChartMark>| MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -2002,6 +2147,8 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
                 color: Some(rgb(20, 40, 90)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossHi".to_owned(),
@@ -2009,6 +2156,8 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
                 color: Some(rgb(120, 120, 120)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossLo".to_owned(),
@@ -2016,6 +2165,8 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
                 color: Some(rgb(120, 120, 120)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "CrossMid".to_owned(),
@@ -2023,6 +2174,8 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
                 color: Some(rgb(120, 120, 120)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -2030,11 +2183,13 @@ fn overlay_polish_scenario_5_primary_label_polyline_backdrop_and_contrast_gating
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let msl_base = render_multi_scenario_lines(&make_msl(vec![]), vp, &msl_theme, &shaper).unwrap();
     let base_clip = msl_base
@@ -2137,6 +2292,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
     let mut ov_resolvable = primary_overlay(vec![Some(90.0), Some(55.0), Some(90.0)]);
     ov_resolvable.marker = SeriesMarker::Circle;
     let spec_resolvable = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 50.0, 20.0],
         forecast_start: None,
@@ -2147,11 +2303,14 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_resolvable)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_resolvable = render_timeline_bars(&spec_resolvable, vp, &theme, &shaper).unwrap();
     assert!(
@@ -2175,6 +2334,7 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
         let mut ov = primary_overlay(ov_vals);
         ov.marker = SeriesMarker::Circle;
         TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
                 .into_iter()
                 .map(str::to_owned)
@@ -2188,11 +2348,14 @@ fn overlay_polish_scenario_6_primary_label_marker_overlap_emits_diagnostic_singu
             axis_label: None,
             value_fmt: Some(ValueFormatSpec::parse("${:.2f}M").unwrap()),
             y_lim: Some((0.0, 100.0)),
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![ChartMark::LineOverlay(ov)],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         }
     };
     let tight_vp = ChartViewport::new(pt(300.0), pt(180.0)).unwrap();
@@ -2370,6 +2533,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_pos = primary_overlay(vec![Some(90.0), Some(65.0), Some(90.0)]);
     ov_pos.marker = SeriesMarker::Circle;
     let base_tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 60.0, 25.0],
         forecast_start: None,
@@ -2380,11 +2544,14 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_base_tb = render_timeline_bars(&base_tb, vp, &theme, &shaper).unwrap();
     let tb_dark = TimelineBarsInput {
@@ -2465,6 +2632,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_neg = primary_overlay(vec![Some(-10.0), Some(-65.0), Some(-10.0)]);
     ov_neg.marker = SeriesMarker::Circle;
     let tb_neg = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![-20.0, -60.0, -25.0],
         forecast_start: None,
@@ -2475,11 +2643,14 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((-100.0, 0.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_neg)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_neg = render_timeline_bars(&tb_neg, vp, &theme, &shaper).unwrap();
     assert!(out_neg.diagnostics.is_empty(), "{:?}", out_neg.diagnostics);
@@ -2492,17 +2663,20 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_stk = primary_overlay(vec![Some(90.0), Some(65.0), Some(90.0)]);
     ov_stk.marker = SeriesMarker::Circle;
     let stk_tall = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![
             BarSeriesInput {
                 name: "Bot".to_owned(),
                 values: vec![10.0, 20.0, 10.0],
                 color: Some(light_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![10.0, 40.0, 10.0],
                 color: Some(dark_fill),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -2515,6 +2689,8 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_stk.clone())],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_stk_tall = render_stacked_timeline_bars(&stk_tall, vp, &theme, &shaper).unwrap();
     assert!(
@@ -2533,11 +2709,13 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
                 name: "Bot".to_owned(),
                 values: vec![10.0, 58.0, 10.0],
                 color: Some(light_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![10.0, 2.0, 10.0],
                 color: Some(dark_fill),
+                value_labels: None,
             },
         ],
         ..stk_tall
@@ -2561,15 +2739,17 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
             name: "Only".to_owned(),
             values: vec![20.0, 60.0, 20.0],
             color: Some(dark_fill),
+            value_labels: None,
         }],
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_gb.clone())],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_gb = render_grouped_bars(&gb, vp, &theme, &shaper).unwrap();
     assert!(out_gb.diagnostics.is_empty(), "{:?}", out_gb.diagnostics);
@@ -2584,16 +2764,22 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
                 label: "Start".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 20.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Gain".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 40.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "End".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 20.0,
+                color: None,
+                value_label: None,
             },
         ],
         total_color: Some(dark_fill),
@@ -2605,11 +2791,12 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_gb)],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_vb = render_variance_bridge(&vb, vp, &theme, &shaper).unwrap();
     assert!(out_vb.diagnostics.is_empty(), "{:?}", out_vb.diagnostics);
@@ -2624,6 +2811,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_m2 = primary_overlay(vec![None, Some(17.0), None]);
     ov_m2.marker = SeriesMarker::Square;
     let tb_two_markers = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![20.0, 5.0, 20.0],
         forecast_start: None,
@@ -2634,11 +2822,14 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_m1), ChartMark::LineOverlay(ov_m2)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_two_m = render_timeline_bars(&tb_two_markers, vp, &theme, &shaper).unwrap();
     assert!(
@@ -2697,6 +2888,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     let mut ov_neg_short = primary_overlay(vec![None, Some(-10.0), None]);
     ov_neg_short.marker = SeriesMarker::Circle;
     let tb_neg_short = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![-20.0, -5.0, -20.0],
         forecast_start: None,
@@ -2707,11 +2899,14 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         axis_label: None,
         value_fmt: None,
         y_lim: Some((-100.0, 0.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(ov_neg_short)],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_neg_short = render_timeline_bars(&tb_neg_short, vp, &theme, &shaper).unwrap();
     assert!(
@@ -2739,6 +2934,7 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
     // Scenario 3: multiScenarioLines (`bar_label_hosts == None`) early-ending label overlapping
     // a lineOverlay marker stays unmoved and emits CHART_LABEL_COLLISION.
     let msl_base = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -2747,6 +2943,8 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Full".to_owned(),
@@ -2754,6 +2952,8 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -2761,11 +2961,13 @@ fn bar_label_relocation_scenarios_1_2_and_3() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_msl_base = render_multi_scenario_lines(&msl_base, vp, &theme, &shaper).unwrap();
     let early_lbl = find_text(&out_msl_base, "Early");
@@ -2842,6 +3044,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let fams: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
     let style = TextMeasureStyle {
@@ -2934,7 +3137,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                     placement: VerticalLabelPlacement::Above,
                     x: x0,
                 },
-                metrics: m0,
+                metrics: crate::charts::scene::TextBlockMetrics::from_box(m0),
                 color: theme.label_color,
             }),
             PrimaryBarLabelHost::Relocatable(BarLabelHost {
@@ -2945,7 +3148,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                     placement: VerticalLabelPlacement::Above,
                     x: x0,
                 },
-                metrics: m1,
+                metrics: crate::charts::scene::TextBlockMetrics::from_box(m1),
                 color: theme.label_color,
             }),
         ];
@@ -3067,7 +3270,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 placement: VerticalLabelPlacement::Above,
                 x: x0,
             },
-            metrics: m0,
+            metrics: crate::charts::scene::TextBlockMetrics::from_box(m0),
             color: theme.label_color,
         })];
         let mut boxes = [crate::charts::marks::PrimaryLabelEntry::new(
@@ -3269,21 +3472,24 @@ fn line_overlay_relocation_rejects_candidate_b_overlapping_adjacent_taller_bars(
                 name: "Short".to_owned(),
                 values: vec![980.0, 1094.0, 1181.0, 1320.0, 1450.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Tall".to_owned(),
                 values: vec![1850.0, 1900.0, 1950.0, 1950.0, 1950.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:,.0f}").unwrap()),
         y_lim: Some((0.0, 2000.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_base = render_grouped_bars(&base, narrow_vp, &theme, &shaper).unwrap();
     let find_unclipped = |out: &crate::charts::ChartOutput, txt: &str| {
@@ -3378,21 +3584,24 @@ fn line_overlay_value_label_prefers_clearance_margin_over_near_kiss_bar_label() 
                 name: "Gross Profit".to_owned(),
                 values: vec![204.0, 290.0, 432.0, 567.0, 742.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Adj. EBITDA".to_owned(),
                 values: vec![74.0, 128.0, 220.0, 315.0, 420.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: Some("USD Millions".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![
                 Some(18.0),
                 Some(58.0),
@@ -3406,7 +3615,10 @@ fn line_overlay_value_label_prefers_clearance_margin_over_near_kiss_bar_label() 
             line_style: Some(StrokeStyle::Dashed),
             marker: SeriesMarker::Diamond,
             show_values: true,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out = render_grouped_bars(&input, vp, &theme, &shaper).unwrap();
@@ -3441,5 +3653,513 @@ fn line_overlay_value_label_prefers_clearance_margin_over_near_kiss_bar_label() 
     assert!(
         !fcf_18_pill.expand(2.0, 2.0).overlaps(bar_74),
         "$18 pill {fcf_18_pill:?} must maintain >= 2.0pt clearance from $74 {bar_74:?}"
+    );
+}
+
+#[test]
+fn editorial_tier_1a_scenario_7_line_overlay_emphasis_marker_placement_secondary_axis_and_obstacles()
+ {
+    use crate::charts::{
+        BarSeriesInput, CartesianChrome, GrowthArrowMark, MarkerPlacement, SegmentLabelMode,
+        SeriesEmphasis, StackedTimelineBarsInput, render_stacked_timeline_bars,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+
+    // 1. Secondary muted lineOverlay keeps secondary Y ticks UNMUTED (full alpha 255),
+    //    renders stroke at 0.95pt with 0.50 alpha (128), showValues at weight 400 with muted_label_color
+    //    fallback, and interior showValues uses stroke-only offset under markerPlacement: Endpoints.
+    let c_mut = rgb(140, 140, 140);
+    let mut sec_muted = LineOverlayMark {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        values: vec![Some(0.20), Some(0.50), Some(0.80)],
+        axis: LineOverlayAxis::Secondary {
+            axis_label: Some("Margin".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+            y_lim: Some((0.0, 1.0)),
+            domain_mode: None,
+        },
+        label: Some("MutedMargin".to_owned()),
+        color: Some(c_mut),
+        line_style: None,
+        marker: SeriesMarker::Circle,
+        emphasis: SeriesEmphasis::Muted,
+        marker_placement: Some(MarkerPlacement::Endpoints),
+        show_values: true,
+    };
+    let mut prim_pri = primary_overlay(vec![Some(30.0), Some(40.0), Some(60.0)]);
+    prim_pri.emphasis = SeriesEmphasis::Primary;
+    prim_pri.marker = SeriesMarker::Circle;
+    prim_pri.marker_placement = Some(MarkerPlacement::Last);
+    prim_pri.color = Some(rgb(30, 58, 138));
+    prim_pri.show_values = true;
+
+    let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        values: vec![10.0, 10.0, 10.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        highlights: Vec::new(),
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: vec![
+            ChartMark::LineOverlay(prim_pri.clone()),
+            ChartMark::LineOverlay(sec_muted.clone()),
+        ],
+    };
+    let out = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap();
+    assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+    // Secondary Y tick stays unmuted (c_mut with alpha 255, not 128).
+    let sec_tick = out
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "100%" && t.anchor == ChartTextAnchor::Start =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected secondary 100% tick");
+    assert_eq!(sec_tick.color.a, 255);
+
+    // Paint order in ClipRect: Muted stroke (0.95) & 2 endpoint markers (2.25) precede Primary stroke (2.0) & 1 last marker (3.5).
+    let clipped = clipped_children(&out.scene.primitives);
+    let overlay_prims: Vec<(&'static str, f32, u8)> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path {
+                stroke: Some(s), ..
+            } => Some(("stroke", s.width.get(), s.color.a)),
+            ChartPrimitive::Circle {
+                radius,
+                fill: Some(c),
+                ..
+            } => Some(("marker", radius.get(), c.a)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        overlay_prims,
+        vec![
+            ("stroke", 0.95, 128),
+            ("marker", 2.25, 128),
+            ("marker", 2.25, 128),
+            ("stroke", 2.0, 255),
+            ("marker", 3.5, 255),
+        ]
+    );
+
+    // Muted showValues label uses weight 400 & muted_label_color fallback; Primary showValues uses weight 600.
+    let plot_right = out.scene.plot_box.right().unwrap().get();
+    let lbl_50pct = out
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "50%" && t.position.x.get() < plot_right => {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected interior 50% showValues label");
+    assert_eq!(lbl_50pct.weight, 400);
+    assert_eq!(lbl_50pct.color, theme.muted_label_color);
+    let lbl_60 = out
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "60" && t.weight == 600 => Some(t),
+            _ => None,
+        })
+        .expect("expected primary weight-600 showValues label");
+    assert_eq!(lbl_60.weight, 600);
+
+    // 2. Interior showValues offset under markerPlacement: Endpoints is strictly closer to the line
+    //    than under markerPlacement: All (stroke-only offset vs marker-radius offset).
+    let make_offset_probe = |mp: MarkerPlacement| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        values: vec![5.0, 5.0, 5.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        highlights: Vec::new(),
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
+            values: vec![Some(50.0), Some(50.0), Some(50.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker: SeriesMarker::Circle,
+            emphasis: SeriesEmphasis::Primary,
+            marker_placement: Some(mp),
+            show_values: true,
+        })],
+    };
+    let out_ep = render_timeline_bars(
+        &make_offset_probe(MarkerPlacement::Endpoints),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let out_all = render_timeline_bars(
+        &make_offset_probe(MarkerPlacement::All),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let mid_label_y = |o: &crate::charts::ChartOutput| {
+        let mut ys: Vec<(f32, f32)> = o
+            .scene
+            .iter_leaves()
+            .filter_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == "50" && t.weight == 600 => {
+                    Some((t.position.x.get(), t.position.y.get()))
+                }
+                _ => None,
+            })
+            .collect();
+        ys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ys[1].1
+    };
+    // Unmarked interior N label sits closer to anchor (larger y) than marked N label by (3.5 + 0.375) - 1.0 = 2.875pt.
+    assert!(
+        ((mid_label_y(&out_ep) - mid_label_y(&out_all)) - 2.875).abs() < 1e-2,
+        "expected 2.875pt interior showValues offset delta, got {}",
+        mid_label_y(&out_ep) - mid_label_y(&out_all)
+    );
+
+    // 3. growthArrow pad reservation splits marked vs unmarked overlay extrema per point.
+    let make_ga_probe = |mp: MarkerPlacement| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        values: vec![20.0, 20.0, 20.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        highlights: Vec::new(),
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: vec![
+            ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
+                values: vec![Some(50.0), Some(92.0), Some(50.0)],
+                axis: LineOverlayAxis::Primary,
+                label: None,
+                color: None,
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: Some(mp),
+                show_values: false,
+            }),
+            ChartMark::GrowthArrow(GrowthArrowMark {
+                start_index: 0,
+                end_index: 2,
+                start_series_index: None,
+                end_series_index: None,
+                start_value: 20.0,
+                end_value: 20.0,
+                label: "+0%".to_owned(),
+                color: None,
+                style: crate::spec::GrowthArrowStyle::Pill,
+            }),
+        ],
+    };
+    let ga_ep = render_timeline_bars(
+        &make_ga_probe(MarkerPlacement::Endpoints),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    let ga_all =
+        render_timeline_bars(&make_ga_probe(MarkerPlacement::All), vp, &theme, &shaper).unwrap();
+    assert!(
+        ga_ep.scene.plot_box.y().get() < ga_all.scene.plot_box.y().get(),
+        "unmarked interior peak (Endpoints) must reserve strictly less growthArrow top_pad than marked peak (All)"
+    );
+
+    // 4. stackedTimelineBars segmentLabels: Fit honors filtered lineOverlay fixed marker obstacles:
+    //    interior point without marker (Endpoints) does NOT occlude segment label, whereas All DOES.
+    let make_stb = |mp: MarkerPlacement| StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        series: vec![BarSeriesInput {
+            name: "Core".to_owned(),
+            values: vec![100.0, 100.0, 100.0],
+            color: Some(rgb(30, 58, 138)),
+            value_labels: None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        show_totals: false,
+        segment_labels: SegmentLabelMode::Fit,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
+            values: vec![Some(50.0), Some(50.0), Some(50.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(rgb(180, 40, 40)),
+            line_style: None,
+            marker: SeriesMarker::Circle,
+            emphasis: SeriesEmphasis::Primary,
+            marker_placement: Some(mp),
+            show_values: false,
+        })],
+        total_labels: None,
+    };
+    let stb_ep =
+        render_stacked_timeline_bars(&make_stb(MarkerPlacement::Endpoints), vp, &theme, &shaper)
+            .unwrap();
+    let stb_all =
+        render_stacked_timeline_bars(&make_stb(MarkerPlacement::All), vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        stb_ep.scene.segment_labels.unwrap().fitted(),
+        1,
+        "Q2 unmarked interior must show segment label"
+    );
+    assert_eq!(
+        stb_all.scene.segment_labels.unwrap().fitted(),
+        0,
+        "All markers at bar centers must occlude all 3 segment labels"
+    );
+
+    // 5. Pass 3 rejects lineOverlay marker: None + explicit markerPlacement.
+    sec_muted.marker = SeriesMarker::None;
+    let bad_tb = TimelineBarsInput {
+        marks: vec![ChartMark::LineOverlay(sec_muted)],
+        ..tb
+    };
+    assert!(matches!(
+        render_timeline_bars(&bad_tb, vp, &theme, &shaper),
+        Err(ChartError::InvalidInput { field: "marks", .. })
+    ));
+}
+
+#[test]
+fn line_overlay_uses_custom_theme_line_widths_updates_label_offset_and_caps_legend_swatch() {
+    use crate::charts::{CartesianChrome, ChartLineWidthScale, ChartLineWidths, SeriesEmphasis};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let default_theme = sample_theme();
+    let mut custom_theme = sample_theme();
+    custom_theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(4.0),
+            secondary: pt(2.2),
+            muted: pt(1.2),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(2.2),
+            secondary: pt(1.5),
+            muted: pt(0.9),
+        },
+    };
+
+    let mut pri_overlay = primary_overlay(vec![Some(60.0), Some(75.0), Some(85.0)]);
+    pri_overlay.emphasis = SeriesEmphasis::Primary;
+    pri_overlay.marker = SeriesMarker::None;
+    pri_overlay.label = Some("Target".to_owned());
+    pri_overlay.show_values = true;
+
+    let tb = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
+        categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
+        values: vec![15.0, 20.0, 25.0],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        highlights: Vec::new(),
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim: Some((0.0, 100.0)),
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: vec![ChartMark::LineOverlay(pri_overlay)],
+    };
+
+    let reg_vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+    let cmp_vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
+
+    let out_default_reg = render_timeline_bars(&tb, reg_vp, &default_theme, &shaper).unwrap();
+    let out_custom_reg = render_timeline_bars(&tb, reg_vp, &custom_theme, &shaper).unwrap();
+    let out_custom_cmp = render_timeline_bars(&tb, cmp_vp, &custom_theme, &shaper).unwrap();
+
+    assert!(out_default_reg.diagnostics.is_empty());
+    assert!(out_custom_reg.diagnostics.is_empty());
+    assert!(out_custom_cmp.diagnostics.is_empty());
+
+    let stroke_width_of = |scene: &crate::charts::ChartScene| {
+        clipped_children(&scene.primitives)
+            .iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Path {
+                    stroke: Some(s), ..
+                } => Some(s.width.get()),
+                _ => None,
+            })
+            .expect("expected lineOverlay Path stroke")
+    };
+    assert_eq!(stroke_width_of(&out_default_reg.scene), 2.0);
+    assert_eq!(stroke_width_of(&out_custom_reg.scene), 4.0);
+    assert_eq!(stroke_width_of(&out_custom_cmp.scene), 2.2);
+
+    // Markerless showValues N-slot label moves upward by exact half-stroke delta: 0.5 * (4.0 - 2.0) = 1.0pt.
+    let find_val_y = |scene: &crate::charts::ChartScene, content: &str| {
+        scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == content && t.weight == 600 => {
+                    Some(t.position.y.get())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected showValues label `{content}`"))
+    };
+    let default_y = find_val_y(&out_default_reg.scene, "75");
+    let custom_y = find_val_y(&out_custom_reg.scene, "75");
+    assert!(
+        ((default_y - custom_y) - 1.0).abs() < 1e-3,
+        "expected 1.0pt upward shift from 2.0pt -> 4.0pt stroke, got {}",
+        default_y - custom_y
+    );
+
+    // Legend swatch for `regular.primary = 4.0pt` caps cleanly at `3.0pt`.
+    let custom_swatch_w =
+        crate::charts::tests::iter_unclipped_leaves(&out_custom_reg.scene.primitives)
+            .find_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if start.y == end.y
+                        && start.y.get() < out_custom_reg.scene.plot_box.y().get()
+                        && (end.x.get() - start.x.get() - 16.0).abs() < 1e-2 =>
+                {
+                    Some(stroke.width.get())
+                }
+                _ => None,
+            })
+            .expect("expected Target legend line swatch");
+    assert_eq!(custom_swatch_w, 3.0);
+
+    // Thick custom stroke exceeding marker_obstacle_extent (`8.0pt` muted -> half_stroke 4.0pt >
+    // circle muted outer radius `2.25 + 0.375 = 2.625pt`) clamps marked label clearance to
+    // `half_stroke + label_gap`, matching unmarked clearance instead of dipping inside the stroke.
+    let mut thick_muted_theme = sample_theme();
+    thick_muted_theme.line_widths.regular.muted = pt(8.0);
+    let make_muted_overlay = |marker: SeriesMarker| TimelineBarsInput {
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            values: vec![Some(55.0), Some(65.0), Some(55.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(rgb(30, 58, 138)),
+            line_style: None,
+            marker,
+            emphasis: SeriesEmphasis::Muted,
+            marker_placement: None,
+            interpolation: crate::spec::LineInterpolation::Linear,
+            show_values: true,
+        })],
+        legend_loc: Some(ChartLegendLoc::None),
+        ..tb.clone()
+    };
+    let find_muted_mid_y = |scene: &crate::charts::ChartScene| {
+        let plot_left = scene.plot_box.x().get();
+        scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.content == "65" && t.weight == 400 && t.position.x.get() > plot_left =>
+                {
+                    Some(t.position.y.get())
+                }
+                _ => None,
+            })
+            .expect("expected muted showValues label `65`")
+    };
+    let marked_default = render_timeline_bars(
+        &make_muted_overlay(SeriesMarker::Circle),
+        reg_vp,
+        &default_theme,
+        &shaper,
+    )
+    .unwrap();
+    let marked_thick = render_timeline_bars(
+        &make_muted_overlay(SeriesMarker::Circle),
+        reg_vp,
+        &thick_muted_theme,
+        &shaper,
+    )
+    .unwrap();
+    let unmarked_thick = render_timeline_bars(
+        &make_muted_overlay(SeriesMarker::None),
+        reg_vp,
+        &thick_muted_theme,
+        &shaper,
+    )
+    .unwrap();
+    let y_marked_default = find_muted_mid_y(&marked_default.scene);
+    let y_marked_thick = find_muted_mid_y(&marked_thick.scene);
+    let y_unmarked_thick = find_muted_mid_y(&unmarked_thick.scene);
+    // Expected upward shift from marker extent (2.25 + 0.375 = 2.625pt) to half_stroke (4.0pt) is 1.375pt.
+    assert!(
+        ((y_marked_default - y_marked_thick) - 1.375).abs() < 1e-3,
+        "expected marked N label to expand by 1.375pt when half_stroke (4.0pt) > marker_extent (2.625pt), got {}",
+        y_marked_default - y_marked_thick
+    );
+    assert!(
+        (y_marked_thick - y_unmarked_thick).abs() < 1e-3,
+        "marked clearance ({y_marked_thick}) must match unmarked clearance ({y_unmarked_thick}) when half_stroke dominates"
     );
 }

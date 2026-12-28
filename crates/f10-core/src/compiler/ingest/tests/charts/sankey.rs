@@ -183,12 +183,25 @@ fn sankey_pass1_scenario_7_rejects_cardinality_text_topology_and_value_violation
             json!({
                 "type": "sankey",
                 "stages": [
-                    { "label": "Col\n1", "nodes": [{ "id": "a", "label": "A" }] },
+                    { "label": "Col\r1", "nodes": [{ "id": "a", "label": "A" }] },
                     { "nodes": [{ "id": "b", "label": "B" }] }
                 ],
                 "links": [{ "source": "a", "target": "b", "value": 10.0 }]
             }),
             ErrorCode::ControlCharacter,
+            "pages[0].root.spec.stages[0].label",
+        ),
+        (
+            "blank line in stage label",
+            json!({
+                "type": "sankey",
+                "stages": [
+                    { "label": "Col\n\n1", "nodes": [{ "id": "a", "label": "A" }] },
+                    { "nodes": [{ "id": "b", "label": "B" }] }
+                ],
+                "links": [{ "source": "a", "target": "b", "value": 10.0 }]
+            }),
+            ErrorCode::InvalidValue,
             "pages[0].root.spec.stages[0].label",
         ),
         (

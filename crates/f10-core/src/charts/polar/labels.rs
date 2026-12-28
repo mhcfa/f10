@@ -8,8 +8,10 @@ use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
 use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
 use crate::charts::scene::{
     ChartDiagnostic, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, CollisionDetailList, PathCommand, TextBoxMetrics,
-    chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
+    ChartTextBaseline, ChartTextRenderStyle, ChartViewport, CollisionDetailList,
+    MeasuredMultilineText, PathCommand, TextBlockMetrics, TextBoxMetrics, chart_text_aabb,
+    chart_text_block_aabb, layout_multiline_text, measure_multiline_text, point_from_f64,
+    pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
@@ -115,20 +117,28 @@ impl PreparedSlice {
     }
 }
 
-/// Pre-measured slice label text and exact `CapCenter` vertical extents.
+/// Pre-measured single- or multi-line slice label text and exact `CapCenter` vertical extents.
 #[derive(Debug, Clone)]
 pub(super) struct PreparedSliceLabel {
-    pub(super) text: String,
-    pub(super) metrics: TextBoxMetrics,
+    pub(super) measured: MeasuredMultilineText,
     pub(super) top_offset: f64,
     pub(super) bottom_offset: f64,
 }
 
-/// Pre-measured optional donut center value and subtitle strings.
+/// Pre-measured optional donut center value (single-line) and subtitle (single- or multi-line).
 #[derive(Debug, Clone, Default)]
 pub(super) struct PreparedCenterText {
     pub(super) value: Option<(String, Pt, TextBoxMetrics)>,
-    pub(super) label: Option<(String, Pt, TextBoxMetrics)>,
+    pub(super) label: Option<(Pt, MeasuredMultilineText)>,
+}
+
+fn block_cap_center_offsets(block: TextBlockMetrics) -> (f64, f64) {
+    if block.line_count >= 2 {
+        let half = 0.5 * f64::from(block.height.get());
+        (half, half)
+    } else {
+        cap_center_offsets(block.single_line_box())
+    }
 }
 
 /// Solved polar circle center and outer/inner radii inside `plot_box`.
@@ -181,21 +191,26 @@ pub(super) fn format_and_measure_slice_labels(
                     Some(fmt) => fmt.format(share)?,
                     None => format_number(share, None)?,
                 };
-                format!("{} {pct}", slice.label)
+                if slice.label.contains('\n') {
+                    format!("{}\n{pct}", slice.label)
+                } else {
+                    format!("{} {pct}", slice.label)
+                }
             }
             SliceLabelMode::NameAndValue => {
                 let val = format_number(slice.value, common.value_fmt)?;
-                format!("{} {val}", slice.label)
+                if slice.label.contains('\n') {
+                    format!("{}\n{val}", slice.label)
+                } else {
+                    format!("{} {val}", slice.label)
+                }
             }
             SliceLabelMode::None => continue,
         };
-        let measured = fonts.measure_text(&text, label_style);
-        let metrics = TextBoxMetrics::from_measured(&measured);
-        let (top_offset, bottom_offset) = cap_center_offsets(metrics);
-        missing_glyphs.extend(measured.missing_glyphs);
+        let measured = measure_multiline_text(&text, label_style, fonts, missing_glyphs)?;
+        let (top_offset, bottom_offset) = block_cap_center_offsets(measured.block);
         out.push(Some(PreparedSliceLabel {
-            text,
-            metrics,
+            measured,
             top_offset,
             bottom_offset,
         }));
@@ -244,10 +259,8 @@ pub(super) fn measure_donut_center_text(
             letter_spacing: Pt::ZERO,
             tnum: false,
         };
-        let measured = fonts.measure_text(text, &style);
-        let metrics = TextBoxMetrics::from_measured(&measured);
-        missing_glyphs.extend(measured.missing_glyphs);
-        Some((text.to_owned(), size, metrics))
+        let measured = measure_multiline_text(text, &style, fonts, missing_glyphs)?;
+        Some((size, measured))
     } else {
         None
     };
@@ -479,7 +492,7 @@ fn compute_circle_for_mask(
             continue;
         };
         any_outside = true;
-        let w = f64::from(lbl.metrics.width.get());
+        let w = f64::from(lbl.measured.block.width.get());
         match slice.hemisphere() {
             Hemisphere::Right => right_max_w = right_max_w.max(w),
             Hemisphere::Left => left_max_w = left_max_w.max(w),
@@ -630,11 +643,11 @@ fn try_place_inside_label(
             circle_point(circle.cx, circle.cy, r_cand, slice.mid_theta)
         };
         let pos = point_from_f64("slice_label.inside", lx, ly)?;
-        let raw_rect = chart_text_aabb(
+        let raw_rect = chart_text_block_aabb(
             pos,
             ChartTextAnchor::Middle,
             ChartTextBaseline::CapCenter,
-            label.metrics,
+            label.measured.block,
         )?;
         let expanded =
             Aabb::from_rect(raw_rect).expand(density.inside_expand_pad, density.inside_expand_pad);
@@ -764,16 +777,16 @@ pub(super) fn emit_polar_labels(
                 None => {
                     match env.placement {
                         SliceLabelPlacement::Inside => {
-                            inside_overflows.record(|| quote_collision_text(&lbl.text));
+                            inside_overflows.record(|| quote_collision_text(&lbl.measured.text));
                         }
                         SliceLabelPlacement::Auto | SliceLabelPlacement::Outside => {}
                     }
                     let fallback_pos = default_inside_position(slice, env.circle, cardinality)?;
-                    let rect = chart_text_aabb(
+                    let rect = chart_text_block_aabb(
                         fallback_pos,
                         ChartTextAnchor::Middle,
                         ChartTextBaseline::CapCenter,
-                        lbl.metrics,
+                        lbl.measured.block,
                     )?;
                     (fallback_pos, rect)
                 }
@@ -787,10 +800,24 @@ pub(super) fn emit_polar_labels(
         );
         slice_label_boxes.push(PolarSliceLabelBox {
             slice_idx: slice.idx,
-            text: lbl.text.clone(),
+            text: lbl.measured.text.clone(),
             aabb: Aabb::from_rect(raw_rect),
         });
-        text_primitives.push(ChartPrimitive::tagged_one(
+        let (leaves, _) = layout_multiline_text(
+            &lbl.measured,
+            pos,
+            ChartTextAnchor::Middle,
+            ChartTextBaseline::CapCenter,
+            ChartTextRenderStyle {
+                size: value_size,
+                weight: SLICE_LABEL_WEIGHT,
+                italic: false,
+                tnum: true,
+                color: text_color,
+            },
+        )?;
+        ChartPrimitive::push_tagged(
+            &mut text_primitives,
             ChartTag::target(
                 ChartTarget::Slice {
                     slice_index: slice.idx,
@@ -798,18 +825,8 @@ pub(super) fn emit_polar_labels(
                 ChartPart::Label,
                 None,
             ),
-            ChartPrimitive::Text(ChartText {
-                content: lbl.text.clone(),
-                position: pos,
-                anchor: ChartTextAnchor::Middle,
-                baseline: ChartTextBaseline::CapCenter,
-                size: value_size,
-                weight: SLICE_LABEL_WEIGHT,
-                italic: false,
-                tnum: true,
-                color: text_color,
-            }),
-        ));
+            leaves,
+        );
     }
 
     emit_hemisphere_callouts(
@@ -959,7 +976,7 @@ fn emit_hemisphere_callouts(
             ));
             outside_leaders.push(PolarOutsideLeader {
                 slice_idx: slice.idx,
-                text: lbl.text.clone(),
+                text: lbl.measured.text.clone(),
                 segments: segs,
             });
         }
@@ -968,26 +985,29 @@ fn emit_hemisphere_callouts(
             x: label_x_pt,
             y: pt_from_f64("callout.label_y", relaxed_y)?,
         };
-        let raw_rect = chart_text_aabb(pos, anchor, ChartTextBaseline::CapCenter, lbl.metrics)?;
-        slice_label_boxes.push(PolarSliceLabelBox {
-            slice_idx: slice.idx,
-            text: lbl.text.clone(),
-            aabb: Aabb::from_rect(raw_rect),
-        });
-        text_primitives.push(ChartPrimitive::tagged_one(
-            ChartTag::target(slice_target, ChartPart::Label, None),
-            ChartPrimitive::Text(ChartText {
-                content: lbl.text.clone(),
-                position: pos,
-                anchor,
-                baseline: ChartTextBaseline::CapCenter,
+        let (leaves, raw_rect) = layout_multiline_text(
+            &lbl.measured,
+            pos,
+            anchor,
+            ChartTextBaseline::CapCenter,
+            ChartTextRenderStyle {
                 size: value_size,
                 weight: SLICE_LABEL_WEIGHT,
                 italic: false,
                 tnum: true,
                 color: env.theme.label_color,
-            }),
-        ));
+            },
+        )?;
+        slice_label_boxes.push(PolarSliceLabelBox {
+            slice_idx: slice.idx,
+            text: lbl.measured.text.clone(),
+            aabb: Aabb::from_rect(raw_rect),
+        });
+        ChartPrimitive::push_tagged(
+            text_primitives,
+            ChartTag::target(slice_target, ChartPart::Label, None),
+            leaves,
+        );
     }
 
     Ok(())
@@ -1069,13 +1089,13 @@ fn emit_donut_center_readout(
     let safe_r = (r_inner - density.center_pad).max(0.0);
 
     let circle_center = point_from_f64("donut.center", cx, cy)?;
-    let mut emit_line = |text: &str,
-                         y: f64,
-                         size: Pt,
-                         weight: u16,
-                         tnum: bool,
-                         color: Rgba,
-                         metrics: TextBoxMetrics|
+    let emit_value_line = |text: &str,
+                           y: f64,
+                           size: Pt,
+                           metrics: TextBoxMetrics,
+                           text_primitives: &mut Vec<ChartPrimitive>,
+                           center_label_boxes: &mut Vec<PolarCenterLabelBox>,
+                           center_overflows: &mut CollisionDetailList|
      -> Result<(), ChartError> {
         let pos = point_from_f64("donut.center_text", cx, y)?;
         let rect = chart_text_aabb(
@@ -1104,62 +1124,101 @@ fn emit_donut_center_readout(
                 anchor: ChartTextAnchor::Middle,
                 baseline: ChartTextBaseline::CapCenter,
                 size,
-                weight,
+                weight: CENTER_VALUE_WEIGHT,
                 italic: false,
-                tnum,
-                color,
+                tnum: true,
+                color: theme.label_color,
             }),
         ));
         Ok(())
     };
 
+    let emit_label_block = |measured: &MeasuredMultilineText,
+                            y: f64,
+                            size: Pt,
+                            text_primitives: &mut Vec<ChartPrimitive>,
+                            center_label_boxes: &mut Vec<PolarCenterLabelBox>,
+                            center_overflows: &mut CollisionDetailList|
+     -> Result<(), ChartError> {
+        let pos = point_from_f64("donut.center_text", cx, y)?;
+        let (leaves, rect) = layout_multiline_text(
+            measured,
+            pos,
+            ChartTextAnchor::Middle,
+            ChartTextBaseline::CapCenter,
+            ChartTextRenderStyle {
+                size,
+                weight: CENTER_LABEL_WEIGHT,
+                italic: false,
+                tnum: false,
+                color: theme.muted_label_color,
+            },
+        )?;
+        let aabb = Aabb::from_rect(rect);
+        if !aabb_corners_within_circle(aabb, cx, cy, safe_r) {
+            center_overflows.record(|| quote_collision_text(&measured.text));
+        }
+        center_label_boxes.push(PolarCenterLabelBox {
+            text: measured.text.clone(),
+            aabb,
+        });
+        ChartPrimitive::push_tagged(
+            text_primitives,
+            ChartTag::target(
+                ChartTarget::DonutCenter {},
+                ChartPart::Label,
+                Some(ChartGeometryAnchor::Center(circle_center)),
+            ),
+            leaves,
+        );
+        Ok(())
+    };
+
     match (&center.value, &center.label) {
-        (Some((val_text, val_size, val_m)), Some((lbl_text, lbl_size, lbl_m))) => {
+        (Some((val_text, val_size, val_m)), Some((lbl_size, lbl_measured))) => {
             let (val_top, val_bot) = cap_center_offsets(*val_m);
-            let (lbl_top, lbl_bot) = cap_center_offsets(*lbl_m);
+            let (lbl_top, lbl_bot) = block_cap_center_offsets(lbl_measured.block);
             let total_h = val_top + val_bot + density.center_line_gap + lbl_top + lbl_bot;
             let top_y = cy - 0.5 * total_h;
             let val_y = top_y + val_top;
             let lbl_y = top_y + val_top + val_bot + density.center_line_gap + lbl_top;
-            emit_line(
+            emit_value_line(
                 val_text,
                 val_y,
                 *val_size,
-                CENTER_VALUE_WEIGHT,
-                true,
-                theme.label_color,
                 *val_m,
+                text_primitives,
+                center_label_boxes,
+                center_overflows,
             )?;
-            emit_line(
-                lbl_text,
+            emit_label_block(
+                lbl_measured,
                 lbl_y,
                 *lbl_size,
-                CENTER_LABEL_WEIGHT,
-                false,
-                theme.muted_label_color,
-                *lbl_m,
+                text_primitives,
+                center_label_boxes,
+                center_overflows,
             )?;
         }
         (Some((val_text, val_size, val_m)), None) => {
-            emit_line(
+            emit_value_line(
                 val_text,
                 cy,
                 *val_size,
-                CENTER_VALUE_WEIGHT,
-                true,
-                theme.label_color,
                 *val_m,
+                text_primitives,
+                center_label_boxes,
+                center_overflows,
             )?;
         }
-        (None, Some((lbl_text, lbl_size, lbl_m))) => {
-            emit_line(
-                lbl_text,
+        (None, Some((lbl_size, lbl_measured))) => {
+            emit_label_block(
+                lbl_measured,
                 cy,
                 *lbl_size,
-                CENTER_LABEL_WEIGHT,
-                false,
-                theme.muted_label_color,
-                *lbl_m,
+                text_primitives,
+                center_label_boxes,
+                center_overflows,
             )?;
         }
         (None, None) => {}

@@ -3,6 +3,8 @@ import type { EdgesInput, FillInput } from "./shorthands.js";
 import { normalizeEdgesInput, normalizeFillInput } from "./shorthands.js";
 import type {
   ChartCompactThresholdsSpec,
+  ChartLineWidthScaleSpec,
+  ChartLineWidthsSpec,
   ChartMinPlotSizeSpec,
   ChartThemeSpec,
   ChartTypographyScaleSpec,
@@ -137,6 +139,17 @@ export interface ChartTypographyPatch {
   readonly compact?: ChartTypographyScalePatch;
 }
 
+export interface ChartLineWidthScalePatch {
+  readonly primary?: number;
+  readonly secondary?: number;
+  readonly muted?: number;
+}
+
+export interface ChartLineWidthsPatch {
+  readonly regular?: ChartLineWidthScalePatch;
+  readonly compact?: ChartLineWidthScalePatch;
+}
+
 export interface ChartThemePatch {
   readonly fontRole?: string;
   readonly series?: readonly string[];
@@ -158,6 +171,7 @@ export interface ChartThemePatch {
   readonly compactThresholds?: ChartCompactThresholdsPatch;
   readonly minPlotSize?: ChartMinPlotSizePatch;
   readonly typography?: ChartTypographyPatch;
+  readonly lineWidths?: ChartLineWidthsPatch | null;
 }
 
 export interface ThemeInput {
@@ -311,6 +325,7 @@ const CHART_THEME_KEYS = keysOf<ChartThemeSpec>({
   compactThresholds: true,
   minPlotSize: true,
   typography: true,
+  lineWidths: true,
 });
 const CHART_COMPACT_THRESHOLDS_KEYS = keysOf<ChartCompactThresholdsSpec>({
   narrowWidth: true,
@@ -329,6 +344,15 @@ const CHART_TYPOGRAPHY_SCALE_KEYS = keysOf<ChartTypographyScaleSpec>({
   axisLabelSize: true,
   valueSize: true,
   legendSize: true,
+});
+const CHART_LINE_WIDTHS_KEYS = keysOf<ChartLineWidthsSpec>({
+  regular: true,
+  compact: true,
+});
+const CHART_LINE_WIDTH_SCALE_KEYS = keysOf<ChartLineWidthScaleSpec>({
+  primary: true,
+  secondary: true,
+  muted: true,
 });
 
 const VALIGN_KEYS = [
@@ -415,6 +439,23 @@ type MutableChartTypography = CheckedDraft<
   }
 >;
 
+type MutableChartLineWidthScale = CheckedDraft<
+  ChartLineWidthScaleSpec,
+  {
+    primary: number;
+    secondary: number;
+    muted: number;
+  }
+>;
+
+type MutableChartLineWidths = CheckedDraft<
+  ChartLineWidthsSpec,
+  {
+    regular: ChartLineWidthScaleSpec;
+    compact: ChartLineWidthScaleSpec;
+  }
+>;
+
 type MutableChartTheme = CheckedDraft<
   ChartThemeSpec,
   {
@@ -438,6 +479,7 @@ type MutableChartTheme = CheckedDraft<
     compactThresholds: ChartCompactThresholdsSpec;
     minPlotSize: ChartMinPlotSizeSpec;
     typography: ChartTypographySpec;
+    lineWidths?: ChartLineWidthsSpec;
   }
 >;
 
@@ -883,10 +925,63 @@ function finalizeTypographyScale(
   };
 }
 
+interface ResolvedLineWidthScaleDraft {
+  readonly primary: number | undefined;
+  readonly secondary: number | undefined;
+  readonly muted: number | undefined;
+}
+
+function resolveLineWidthScaleDraft(
+  base: ChartLineWidthScaleSpec | undefined,
+  patch: ChartLineWidthScalePatch | undefined,
+  scalePath: string,
+): ResolvedLineWidthScaleDraft {
+  return {
+    primary: resolveRequiredField(base?.primary, patch?.primary, "primary", scalePath),
+    secondary: resolveRequiredField(base?.secondary, patch?.secondary, "secondary", scalePath),
+    muted: resolveRequiredField(base?.muted, patch?.muted, "muted", scalePath),
+  };
+}
+
+function collectMissingLineWidthScaleFields(
+  patch: ChartLineWidthScalePatch | undefined,
+  draft: ResolvedLineWidthScaleDraft,
+  prefix: string,
+  missing: string[],
+): void {
+  if (patch === undefined) {
+    missing.push(prefix);
+    return;
+  }
+  if (draft.primary === undefined) missing.push(`${prefix}.primary`);
+  if (draft.secondary === undefined) missing.push(`${prefix}.secondary`);
+  if (draft.muted === undefined) missing.push(`${prefix}.muted`);
+}
+
+function finalizeLineWidthScale(
+  draft: ResolvedLineWidthScaleDraft,
+  scalePath: string,
+  lineWidthsPath: string,
+): MutableChartLineWidthScale {
+  if (draft.primary === undefined || draft.secondary === undefined || draft.muted === undefined) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `chart lineWidths at \`${lineWidthsPath}\` is missing required fields`,
+      { astPath: lineWidthsPath },
+    );
+  }
+  return {
+    primary: normalizeFiniteNumber(draft.primary, `${scalePath}.primary`),
+    secondary: normalizeFiniteNumber(draft.secondary, `${scalePath}.secondary`),
+    muted: normalizeFiniteNumber(draft.muted, `${scalePath}.muted`),
+  };
+}
+
 function buildChartTheme(
   base: ChartThemeSpec | undefined,
   patch: ChartThemePatch,
   astPath: string,
+  nullPolicy: NullFieldPolicy,
 ): ChartThemeSpec {
   assertObjectWithKeys(patch, CHART_THEME_KEYS, "chart theme", astPath);
 
@@ -1065,6 +1160,70 @@ function buildChartTheme(
     compactScalePath,
   );
 
+  const lineWidthsPath = `${astPath}.lineWidths`;
+  const rawLineWidths: unknown = patch.lineWidths;
+  let lineWidthsPatch: ChartLineWidthsPatch | null | undefined;
+  if (rawLineWidths === undefined) {
+    lineWidthsPatch = undefined;
+  } else if (rawLineWidths === null) {
+    if (nullPolicy === "forbid") {
+      rejectForbiddenNull(lineWidthsPath);
+    }
+    lineWidthsPatch = null;
+  } else {
+    assertObjectWithKeys(rawLineWidths, CHART_LINE_WIDTHS_KEYS, "lineWidths", lineWidthsPath);
+    lineWidthsPatch = patch.lineWidths;
+  }
+
+  const lineWidthsRegularPath = `${lineWidthsPath}.regular`;
+  const lineWidthsCompactPath = `${lineWidthsPath}.compact`;
+  let lineWidthsRegularPatch: ChartLineWidthScalePatch | undefined;
+  let lineWidthsCompactPatch: ChartLineWidthScalePatch | undefined;
+  let lineWidthsRegularDraft: ResolvedLineWidthScaleDraft | undefined;
+  let lineWidthsCompactDraft: ResolvedLineWidthScaleDraft | undefined;
+
+  if (
+    lineWidthsPatch !== null &&
+    (lineWidthsPatch !== undefined || base?.lineWidths !== undefined)
+  ) {
+    lineWidthsRegularPatch = assertOptionalPatchRecord(
+      lineWidthsPatch?.regular,
+      "regular",
+      lineWidthsPath,
+    );
+    lineWidthsCompactPatch = assertOptionalPatchRecord(
+      lineWidthsPatch?.compact,
+      "compact",
+      lineWidthsPath,
+    );
+    if (lineWidthsRegularPatch !== undefined) {
+      assertAllowedKeys(
+        lineWidthsRegularPatch,
+        CHART_LINE_WIDTH_SCALE_KEYS,
+        "lineWidths.regular",
+        lineWidthsRegularPath,
+      );
+    }
+    if (lineWidthsCompactPatch !== undefined) {
+      assertAllowedKeys(
+        lineWidthsCompactPatch,
+        CHART_LINE_WIDTH_SCALE_KEYS,
+        "lineWidths.compact",
+        lineWidthsCompactPath,
+      );
+    }
+    lineWidthsRegularDraft = resolveLineWidthScaleDraft(
+      base?.lineWidths?.regular,
+      lineWidthsRegularPatch,
+      lineWidthsRegularPath,
+    );
+    lineWidthsCompactDraft = resolveLineWidthScaleDraft(
+      base?.lineWidths?.compact,
+      lineWidthsCompactPatch,
+      lineWidthsCompactPath,
+    );
+  }
+
   if (base === undefined) {
     const missing: string[] = [];
     if (fontRole === undefined) missing.push("fontRole");
@@ -1195,6 +1354,48 @@ function buildChartTheme(
     typography,
   };
 
+  if (
+    lineWidthsPatch !== null &&
+    lineWidthsRegularDraft !== undefined &&
+    lineWidthsCompactDraft !== undefined
+  ) {
+    if (base?.lineWidths === undefined) {
+      const missingLineWidths: string[] = [];
+      collectMissingLineWidthScaleFields(
+        lineWidthsRegularPatch,
+        lineWidthsRegularDraft,
+        "regular",
+        missingLineWidths,
+      );
+      collectMissingLineWidthScaleFields(
+        lineWidthsCompactPatch,
+        lineWidthsCompactDraft,
+        "compact",
+        missingLineWidths,
+      );
+      if (missingLineWidths.length > 0) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `chart lineWidths at \`${lineWidthsPath}\` is missing required field(s): ${missingLineWidths.join(", ")}`,
+          { astPath: lineWidthsPath },
+        );
+      }
+    }
+    const lineWidths: MutableChartLineWidths = {
+      regular: finalizeLineWidthScale(
+        lineWidthsRegularDraft,
+        lineWidthsRegularPath,
+        lineWidthsPath,
+      ),
+      compact: finalizeLineWidthScale(
+        lineWidthsCompactDraft,
+        lineWidthsCompactPath,
+        lineWidthsPath,
+      ),
+    };
+    out.lineWidths = lineWidths;
+  }
+
   return out;
 }
 
@@ -1249,7 +1450,7 @@ function buildMutableTheme(input: ThemeInput): MutableTheme {
     rejectForbiddenNull("chart");
   }
   if (input.chart !== undefined) {
-    out.chart = buildChartTheme(undefined, input.chart, "chart");
+    out.chart = buildChartTheme(undefined, input.chart, "chart", "forbid");
   }
 
   return out;
@@ -1422,7 +1623,7 @@ export function extendTheme(base: ThemeSpec, patch: ThemePatch): ThemeSpec {
   if (patch.chart === null) {
     delete next.chart;
   } else if (patch.chart !== undefined) {
-    next.chart = buildChartTheme(next.chart, patch.chart, "chart");
+    next.chart = buildChartTheme(next.chart, patch.chart, "chart", "clear");
   }
 
   return next;

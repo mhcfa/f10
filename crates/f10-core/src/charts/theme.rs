@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 use crate::charts::scene::{ChartCompactMode, ChartError, ChartViewport};
 use crate::geometry::Pt;
-use crate::spec::Rgba;
+use crate::spec::{Rgba, SeriesEmphasis};
 
 const SRGB_LINEAR_THRESHOLD: f64 = 0.04045;
 
@@ -25,6 +25,55 @@ pub struct ChartTypographyScale {
 pub struct ChartTypography {
     pub regular: ChartTypographyScale,
     pub compact: ChartTypographyScale,
+}
+
+/// Line stroke widths in `pt` for one viewport density mode across `SeriesEmphasis` tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChartLineWidthScale {
+    pub primary: Pt,
+    pub secondary: Pt,
+    pub muted: Pt,
+}
+
+impl ChartLineWidthScale {
+    /// Returns the stroke width for `emphasis`.
+    pub const fn for_emphasis(self, emphasis: SeriesEmphasis) -> Pt {
+        match emphasis {
+            SeriesEmphasis::Primary => self.primary,
+            SeriesEmphasis::Secondary => self.secondary,
+            SeriesEmphasis::Muted => self.muted,
+        }
+    }
+}
+
+/// Regular and compact chart line stroke width scales.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChartLineWidths {
+    pub regular: ChartLineWidthScale,
+    pub compact: ChartLineWidthScale,
+}
+
+impl ChartLineWidths {
+    /// Built-in editorial default line stroke widths (`2.0 / 1.4 / 0.95pt` regular;
+    /// `1.6 / 1.15 / 0.8pt` compact).
+    pub const DEFAULT: Self = Self {
+        regular: ChartLineWidthScale {
+            primary: Pt::from_positive_const(2.0),
+            secondary: Pt::from_positive_const(1.4),
+            muted: Pt::from_positive_const(0.95),
+        },
+        compact: ChartLineWidthScale {
+            primary: Pt::from_positive_const(1.6),
+            secondary: Pt::from_positive_const(1.15),
+            muted: Pt::from_positive_const(0.8),
+        },
+    };
+}
+
+impl Default for ChartLineWidths {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 /// Explicit viewport width/height thresholds (`<` triggers compact typography).
@@ -64,9 +113,10 @@ pub struct ChartTheme {
     pub compact_thresholds: ChartCompactThresholds,
     pub min_plot_size: ChartMinPlotSize,
     pub typography: ChartTypography,
+    pub line_widths: ChartLineWidths,
 }
 
-/// Resolved viewport compactness flags and active typography scale.
+/// Resolved viewport compactness flags, active typography scale, and active line stroke widths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResolvedChartViewport {
     pub viewport: ChartViewport,
@@ -74,6 +124,7 @@ pub struct ResolvedChartViewport {
     pub is_short: bool,
     pub is_compact: bool,
     pub typography: ChartTypographyScale,
+    pub line_widths: ChartLineWidthScale,
 }
 
 impl ResolvedChartViewport {
@@ -132,6 +183,8 @@ impl ChartTheme {
 
         validate_typography_scale("typography.regular", self.typography.regular)?;
         validate_typography_scale("typography.compact", self.typography.compact)?;
+        validate_line_width_scale("line_widths.regular", self.line_widths.regular)?;
+        validate_line_width_scale("line_widths.compact", self.line_widths.compact)?;
 
         Ok(())
     }
@@ -150,12 +203,18 @@ impl ChartTheme {
         } else {
             self.typography.regular
         };
+        let line_widths = if is_compact {
+            self.line_widths.compact
+        } else {
+            self.line_widths.regular
+        };
         Ok(ResolvedChartViewport {
             viewport,
             is_narrow,
             is_short,
             is_compact,
             typography,
+            line_widths,
         })
     }
 }
@@ -165,6 +224,13 @@ fn validate_typography_scale(prefix: &str, scale: ChartTypographyScale) -> Resul
     validate_positive_pt(prefix, "axis_label_size", scale.axis_label_size)?;
     validate_positive_pt(prefix, "value_size", scale.value_size)?;
     validate_positive_pt(prefix, "legend_size", scale.legend_size)?;
+    Ok(())
+}
+
+fn validate_line_width_scale(prefix: &str, scale: ChartLineWidthScale) -> Result<(), ChartError> {
+    validate_positive_pt(prefix, "primary", scale.primary)?;
+    validate_positive_pt(prefix, "secondary", scale.secondary)?;
+    validate_positive_pt(prefix, "muted", scale.muted)?;
     Ok(())
 }
 
@@ -272,10 +338,11 @@ pub(crate) fn resolve_legible_label_color(
 mod tests {
     use crate::charts::scene::{ChartCompactMode, ChartError, ChartViewport};
     use crate::charts::theme::{
-        ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
+        ChartCompactThresholds, ChartLineWidthScale, ChartLineWidths, ChartMinPlotSize, ChartTheme,
+        ChartTypography, ChartTypographyScale,
     };
     use crate::geometry::Pt;
-    use crate::spec::Rgba;
+    use crate::spec::{Rgba, SeriesEmphasis};
 
     fn pt(v: f32) -> Pt {
         Pt::new("test", v).unwrap()
@@ -336,6 +403,7 @@ mod tests {
                     legend_size: pt(7.0),
                 },
             },
+            line_widths: ChartLineWidths::default(),
         }
     }
 
@@ -351,6 +419,7 @@ mod tests {
         assert!(narrow.is_compact);
         assert_eq!(narrow.compact_mode(), ChartCompactMode::Narrow);
         assert_eq!(narrow.typography, theme.typography.compact);
+        assert_eq!(narrow.line_widths, theme.line_widths.compact);
 
         let short = theme
             .resolve_viewport(ChartViewport::new(pt(400.0), pt(160.0)).unwrap())
@@ -360,6 +429,7 @@ mod tests {
         assert!(short.is_compact);
         assert_eq!(short.compact_mode(), ChartCompactMode::Short);
         assert_eq!(short.typography, theme.typography.compact);
+        assert_eq!(short.line_widths, theme.line_widths.compact);
 
         let narrow_and_short = theme
             .resolve_viewport(ChartViewport::new(pt(260.0), pt(160.0)).unwrap())
@@ -372,6 +442,7 @@ mod tests {
             ChartCompactMode::NarrowAndShort
         );
         assert_eq!(narrow_and_short.typography, theme.typography.compact);
+        assert_eq!(narrow_and_short.line_widths, theme.line_widths.compact);
 
         let boundary = theme
             .resolve_viewport(ChartViewport::new(pt(300.0), pt(190.0)).unwrap())
@@ -381,6 +452,7 @@ mod tests {
         assert!(!boundary.is_compact);
         assert_eq!(boundary.compact_mode(), ChartCompactMode::Regular);
         assert_eq!(boundary.typography, theme.typography.regular);
+        assert_eq!(boundary.line_widths, theme.line_widths.regular);
 
         let regular = theme
             .resolve_viewport(ChartViewport::new(pt(420.0), pt(240.0)).unwrap())
@@ -390,6 +462,52 @@ mod tests {
         assert!(!regular.is_compact);
         assert_eq!(regular.compact_mode(), ChartCompactMode::Regular);
         assert_eq!(regular.typography, theme.typography.regular);
+        assert_eq!(regular.line_widths, theme.line_widths.regular);
+    }
+
+    #[test]
+    fn default_line_widths_and_for_emphasis_match_editorial_contract() {
+        let defaults = ChartLineWidths::default();
+        assert_eq!(
+            defaults.regular,
+            ChartLineWidthScale {
+                primary: pt(2.0),
+                secondary: pt(1.4),
+                muted: pt(0.95),
+            }
+        );
+        assert_eq!(
+            defaults.compact,
+            ChartLineWidthScale {
+                primary: pt(1.6),
+                secondary: pt(1.15),
+                muted: pt(0.8),
+            }
+        );
+        assert_eq!(
+            defaults.regular.for_emphasis(SeriesEmphasis::Primary),
+            pt(2.0)
+        );
+        assert_eq!(
+            defaults.regular.for_emphasis(SeriesEmphasis::Secondary),
+            pt(1.4)
+        );
+        assert_eq!(
+            defaults.regular.for_emphasis(SeriesEmphasis::Muted),
+            pt(0.95)
+        );
+        assert_eq!(
+            defaults.compact.for_emphasis(SeriesEmphasis::Primary),
+            pt(1.6)
+        );
+        assert_eq!(
+            defaults.compact.for_emphasis(SeriesEmphasis::Secondary),
+            pt(1.15)
+        );
+        assert_eq!(
+            defaults.compact.for_emphasis(SeriesEmphasis::Muted),
+            pt(0.8)
+        );
     }
 
     #[test]
@@ -456,6 +574,46 @@ mod tests {
             bad_cmp_typo.validate(),
             Err(ChartError::InvalidTheme { .. })
         ));
+
+        for (mutator, expected_field) in [
+            (
+                (|t: &mut ChartTheme| t.line_widths.regular.primary = Pt::ZERO)
+                    as fn(&mut ChartTheme),
+                "line_widths.regular.primary",
+            ),
+            (
+                |t: &mut ChartTheme| t.line_widths.regular.secondary = pt(-0.5),
+                "line_widths.regular.secondary",
+            ),
+            (
+                |t: &mut ChartTheme| t.line_widths.regular.muted = Pt::ZERO,
+                "line_widths.regular.muted",
+            ),
+            (
+                |t: &mut ChartTheme| t.line_widths.compact.primary = pt(-1.0),
+                "line_widths.compact.primary",
+            ),
+            (
+                |t: &mut ChartTheme| t.line_widths.compact.secondary = Pt::ZERO,
+                "line_widths.compact.secondary",
+            ),
+            (
+                |t: &mut ChartTheme| t.line_widths.compact.muted = pt(-0.2),
+                "line_widths.compact.muted",
+            ),
+        ] {
+            let mut bad_lw = sample_theme();
+            mutator(&mut bad_lw);
+            match bad_lw.validate() {
+                Err(ChartError::InvalidTheme { message }) => {
+                    assert!(
+                        message.contains(expected_field),
+                        "expected `{expected_field}` in error: {message}"
+                    );
+                }
+                other => panic!("expected InvalidTheme for `{expected_field}`, got {other:?}"),
+            }
+        }
     }
 
     #[test]

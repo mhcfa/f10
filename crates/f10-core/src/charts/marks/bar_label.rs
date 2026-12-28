@@ -3,15 +3,16 @@
 //! `callout` routing.
 
 use crate::charts::bars::{
-    HorizontalLabelPlacement, INSIDE_BAR_INSET_COMPACT_PT, INSIDE_BAR_INSET_REGULAR_PT,
-    VerticalLabelPlacement, bar_label_gap_pt,
+    HorizontalLabelPlacement, InsideBarLabelPlacement, VerticalLabelPlacement,
+    compute_inside_bar_label,
 };
+use crate::charts::cartesian::ChartOrientation;
 use crate::charts::marks::common::mark_label_gap_pt;
 use crate::charts::marks::geom::{Aabb, Segment2D, segment_interior_overlap_length};
 use crate::charts::marks::scoring::{emit_label_backdrop, expand_label_backdrop};
 use crate::charts::scene::{
-    ChartError, ChartPrimitive, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
-    chart_text_aabb, pt_from_f64,
+    ChartError, ChartPrimitive, ChartTextAnchor, ChartTextBaseline, TextBlockMetrics,
+    chart_text_block_aabb, pt_from_f64,
 };
 use crate::charts::tag::ChartTarget;
 use crate::charts::theme::{
@@ -113,7 +114,7 @@ pub(crate) struct BarLabelHost {
     pub(crate) own_rects: BarObstacleSpan,
     pub(crate) bar_color: Rgba,
     pub(crate) placement: BarLabelPlacement,
-    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) metrics: TextBlockMetrics,
     pub(crate) color: Rgba,
 }
 
@@ -350,16 +351,19 @@ impl<'a> PrimaryLabelTable<'a> {
     ) {
         let obs_idx = self.obs_idx(label_idx);
         let text_prim_idx = self.text_prim_idx(label_idx);
+        let old_rect = self.rect(label_idx);
         if let Some(slot) = self.slots.get_mut(label_idx) {
-            if let Some(t_idx) = text_prim_idx
-                && let Some(text) = unclipped_primitives
-                    .get_mut(t_idx)
-                    .and_then(ChartPrimitive::as_text_mut)
+            if let (Some(t_idx), Some(prev_rect)) = (text_prim_idx, old_rect)
+                && let Some(prim) = unclipped_primitives.get_mut(t_idx)
             {
-                text.position = relocated.position;
-                text.anchor = relocated.anchor;
-                text.baseline = relocated.baseline;
-                text.color = relocated.color;
+                prim.relocate_texts_mut(
+                    relocated.position,
+                    relocated.anchor,
+                    relocated.baseline,
+                    relocated.color,
+                    prev_rect,
+                    relocated.cand_rect,
+                );
             }
             slot.backdrop_rect = relocated.backdrop_rect;
             slot.state = state;
@@ -479,112 +483,35 @@ pub(super) fn try_relocate_bar_label_crown(
     let Some(bar) = host.bar_rect.crown_aabb() else {
         return Ok(None);
     };
-    let is_compact = env.resolved_vp.is_compact;
-    let inset_along = bar_label_gap_pt(env.resolved_vp);
 
-    let (pos, anchor, baseline, cand_rect, fits_inside) = match host.placement {
-        BarLabelPlacement::Vertical { placement, x } => {
-            let cap_h = f64::from(host.metrics.cap_height.get());
-            let asc = f64::from(host.metrics.ascent.get()).max(cap_h);
-            let desc = f64::from(host.metrics.descent.get());
-            let inset_x = if is_compact {
-                INSIDE_BAR_INSET_COMPACT_PT
-            } else {
-                INSIDE_BAR_INSET_REGULAR_PT
-            };
-            let inset_y = inset_along;
-            let (y_f64, baseline) = match placement {
-                VerticalLabelPlacement::Above => (
-                    bar.top + inset_y + (asc - cap_h),
-                    ChartTextBaseline::Hanging,
-                ),
-                VerticalLabelPlacement::Below => {
-                    (bar.bottom - inset_y - desc, ChartTextBaseline::Alphabetic)
-                }
-            };
-            let mut y_pt = pt_from_f64("value_label.y", y_f64)?;
-            let mut pos = Point { x, y: y_pt };
-            let mut cand_rect =
-                chart_text_aabb(pos, ChartTextAnchor::Middle, baseline, host.metrics)?;
-            let mut cand = Aabb::from_rect(cand_rect);
-            // Compensate at most 2 ULPs of f32 quantization on the anchored inset edge so tall bars
-            // never fail strict `>= bar.top + inset_y` / `<= bar.bottom - inset_y` due to rounding.
-            for _ in 0..2 {
-                let needs_nudge = match placement {
-                    VerticalLabelPlacement::Above => cand.top < bar.top + inset_y,
-                    VerticalLabelPlacement::Below => cand.bottom > bar.bottom - inset_y,
-                };
-                if !needs_nudge {
-                    break;
-                }
-                let nudged = match placement {
-                    VerticalLabelPlacement::Above => y_pt.get().next_up(),
-                    VerticalLabelPlacement::Below => y_pt.get().next_down(),
-                };
-                if !nudged.is_finite() {
-                    break;
-                }
-                y_pt = Pt::new("value_label.y", nudged)?;
-                pos = Point { x, y: y_pt };
-                cand_rect = chart_text_aabb(pos, ChartTextAnchor::Middle, baseline, host.metrics)?;
-                cand = Aabb::from_rect(cand_rect);
-            }
-            let fits = cand.left >= bar.left + inset_x
-                && cand.right <= bar.right - inset_x
-                && cand.top >= bar.top + inset_y
-                && cand.bottom <= bar.bottom - inset_y;
-            (pos, ChartTextAnchor::Middle, baseline, cand_rect, fits)
-        }
+    let (inside_placement, orientation, inner_obstacle_x) = match host.placement {
+        BarLabelPlacement::Vertical { placement, .. } => (
+            InsideBarLabelPlacement::VerticalEnd(placement),
+            ChartOrientation::Vertical,
+            None,
+        ),
         BarLabelPlacement::Horizontal {
             placement,
-            y,
             inner_obstacle_x,
-        } => {
-            let (x_f64, anchor) = match placement {
-                HorizontalLabelPlacement::Right => (bar.right - inset_along, ChartTextAnchor::End),
-                HorizontalLabelPlacement::Left => (bar.left + inset_along, ChartTextAnchor::Start),
-            };
-            let baseline = ChartTextBaseline::CapCenter;
-            let mut x_pt = pt_from_f64("value_label.x", x_f64)?;
-            let mut pos = Point { x: x_pt, y };
-            let mut cand_rect = chart_text_aabb(pos, anchor, baseline, host.metrics)?;
-            let mut cand = Aabb::from_rect(cand_rect);
-            // Compensate at most 2 ULPs of f32 quantization on the anchored inset edge along X.
-            for _ in 0..2 {
-                let needs_nudge = match placement {
-                    HorizontalLabelPlacement::Right => cand.right > bar.right - inset_along,
-                    HorizontalLabelPlacement::Left => cand.left < bar.left + inset_along,
-                };
-                if !needs_nudge {
-                    break;
-                }
-                let nudged = match placement {
-                    HorizontalLabelPlacement::Right => x_pt.get().next_down(),
-                    HorizontalLabelPlacement::Left => x_pt.get().next_up(),
-                };
-                if !nudged.is_finite() {
-                    break;
-                }
-                x_pt = Pt::new("value_label.x", nudged)?;
-                pos = Point { x: x_pt, y };
-                cand_rect = chart_text_aabb(pos, anchor, baseline, host.metrics)?;
-                cand = Aabb::from_rect(cand_rect);
-            }
-            let clears_inner = inner_obstacle_x.is_none_or(|(ol, or)| {
-                cand.right + inset_along <= ol || cand.left >= or + inset_along
-            });
-            let fits = cand.left >= bar.left + inset_along
-                && cand.right <= bar.right - inset_along
-                && cand.top >= bar.top
-                && cand.bottom <= bar.bottom
-                && clears_inner;
-            (pos, anchor, baseline, cand_rect, fits)
-        }
+            ..
+        } => (
+            InsideBarLabelPlacement::HorizontalEnd(placement),
+            ChartOrientation::Horizontal,
+            inner_obstacle_x,
+        ),
     };
 
-    if !fits_inside {
+    let Some((pos, anchor, baseline, cand_rect)) = compute_inside_bar_label(
+        bar,
+        host.metrics,
+        inside_placement,
+        orientation,
+        env.resolved_vp,
+        inner_obstacle_x,
+    )?
+    else {
         return Ok(None);
-    }
+    };
 
     let inside_color = choose_contrasting_color(
         host.bar_color,
@@ -632,9 +559,8 @@ pub(super) fn try_relocate_bar_label_off_markers(
 
     match host.placement {
         BarLabelPlacement::Vertical { placement, x } => {
-            let cap_h = f64::from(host.metrics.cap_height.get());
-            let asc = f64::from(host.metrics.ascent.get()).max(cap_h);
-            let desc = f64::from(host.metrics.descent.get());
+            let above_cap = host.metrics.first_above_cap_pt();
+            let desc = f64::from(host.metrics.last_descent.get());
             for _ in 0..env.marker_obstacles.len() {
                 let mut min_top = f64::INFINITY;
                 let mut max_bottom = f64::NEG_INFINITY;
@@ -654,7 +580,7 @@ pub(super) fn try_relocate_bar_label_off_markers(
                         (min_top - shift_gap - desc, ChartTextBaseline::Alphabetic)
                     }
                     VerticalLabelPlacement::Below => (
-                        max_bottom + shift_gap + (asc - cap_h),
+                        max_bottom + shift_gap + above_cap,
                         ChartTextBaseline::Hanging,
                     ),
                 };
@@ -662,7 +588,8 @@ pub(super) fn try_relocate_bar_label_off_markers(
                     x,
                     y: pt_from_f64("value_label.y", y_f64)?,
                 };
-                cur_rect = chart_text_aabb(pos, ChartTextAnchor::Middle, baseline, host.metrics)?;
+                cur_rect =
+                    chart_text_block_aabb(pos, ChartTextAnchor::Middle, baseline, host.metrics)?;
                 cur_aabb = Aabb::from_rect(cur_rect);
                 cur_placement = Some((pos, ChartTextAnchor::Middle, baseline));
             }
@@ -693,7 +620,7 @@ pub(super) fn try_relocate_bar_label_off_markers(
                     y,
                 };
                 cur_rect =
-                    chart_text_aabb(pos, anchor, ChartTextBaseline::CapCenter, host.metrics)?;
+                    chart_text_block_aabb(pos, anchor, ChartTextBaseline::CapCenter, host.metrics)?;
                 cur_aabb = Aabb::from_rect(cur_rect);
                 cur_placement = Some((pos, anchor, ChartTextBaseline::CapCenter));
             }
@@ -729,16 +656,18 @@ mod tests {
     use crate::charts::bars::{HorizontalLabelPlacement, VerticalLabelPlacement, bar_label_gap_pt};
     use crate::charts::marks::callout::callout_dot_outer_radius_pt;
     use crate::charts::marks::geom::{Aabb, Segment2D};
-    use crate::charts::scene::{ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics};
+    use crate::charts::scene::{
+        ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBlockMetrics, TextBoxMetrics,
+    };
     use crate::charts::tests::{pt, rgb, sample_theme};
 
-    fn sample_metrics() -> TextBoxMetrics {
-        TextBoxMetrics {
+    fn sample_metrics() -> TextBlockMetrics {
+        TextBlockMetrics::from_box(TextBoxMetrics {
             width: pt(24.0),
             ascent: pt(7.0),
             descent: pt(2.0),
             cap_height: pt(6.0),
-        }
+        })
     }
 
     #[test]

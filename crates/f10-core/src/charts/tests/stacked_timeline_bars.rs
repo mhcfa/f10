@@ -24,22 +24,26 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
     let explicit_color = rgb(147, 51, 234);
 
     let spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["FY22".to_owned(), "FY23".to_owned(), "FY24".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![40.0, 50.0, 60.0],
                 color: Some(explicit_color),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![20.0, 25.0, 30.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Services".to_owned(),
                 values: vec![10.0, 15.0, 20.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -52,6 +56,8 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
 
@@ -188,6 +194,7 @@ fn stacked_timeline_bars_scenario_1_positive_stack_colors_separators_legend_and_
         name: "Other".to_owned(),
         values: vec![5.0, 5.0, 5.0],
         color: None,
+        value_labels: None,
     });
     let out_four = render_stacked_timeline_bars(&four_series, vp, &theme, &shaper).unwrap();
     let fourth_fill =
@@ -210,6 +217,7 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
     // Col 3: all zero           [0, 0, 0]     -> 0 rects, 0 seps, net=0 (Above 0)
     // Col 4: positive w/ gap 0  [15, 0, 25]   -> 2 rects, 1 sep at 15, net=40 (Above 40)
     let spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["C0", "C1", "C2", "C3", "C4"]
             .into_iter()
             .map(str::to_owned)
@@ -219,16 +227,19 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
                 name: "S0".to_owned(),
                 values: vec![30.0, 10.0, 0.0, 0.0, 15.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S1".to_owned(),
                 values: vec![-10.0, -40.0, -15.0, 0.0, 0.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![20.0, 0.0, -25.0, 0.0, 25.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -241,6 +252,8 @@ fn stacked_timeline_bars_scenario_2_diverging_stacks_and_zero_omission() {
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let vp = ChartViewport::new(pt(480.0), pt(260.0)).unwrap();
     let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -355,6 +368,7 @@ fn stacked_timeline_bars_scenario_3_forecast_zone_preserves_series_colors_and_le
     let theme = sample_theme();
 
     let spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["FY22", "FY23", "FY24E", "FY25E"]
             .into_iter()
             .map(str::to_owned)
@@ -364,11 +378,13 @@ fn stacked_timeline_bars_scenario_3_forecast_zone_preserves_series_colors_and_le
                 name: "NA".to_owned(),
                 values: vec![30.0, 35.0, 42.0, 50.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "EMEA".to_owned(),
                 values: vec![20.0, 22.0, 28.0, 34.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: Some(2),
@@ -381,6 +397,8 @@ fn stacked_timeline_bars_scenario_3_forecast_zone_preserves_series_colors_and_le
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
     let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -445,17 +463,20 @@ fn stacked_timeline_bars_scenario_4_auto_domain_headroom_and_show_totals_false()
     let vp = ChartViewport::new(pt(440.0), pt(260.0)).unwrap();
 
     let make = |show_totals: bool| StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Pos".to_owned(), "Neg".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "A".to_owned(),
                 values: vec![60.0, -40.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![40.0, -60.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -468,6 +489,8 @@ fn stacked_timeline_bars_scenario_4_auto_domain_headroom_and_show_totals_false()
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
 
     let out_with = render_stacked_timeline_bars(&make(true), vp, &theme, &shaper).unwrap();
@@ -513,17 +536,20 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
 
     // 1. Exact boundary equality stays Unclipped.
     let exact = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "A".to_owned(),
                 values: vec![20.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![40.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -536,6 +562,8 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_exact = render_stacked_timeline_bars(&exact, vp, &theme, &shaper).unwrap();
     assert_eq!(out_exact.scene.clip_state, ChartClipState::Unclipped);
@@ -554,22 +582,26 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
 
     // 2. Narrower yLim skips fully out-of-range segment [50..80], clamps [20..50], keeps only sep at 20.
     let narrow = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "S0".to_owned(),
                 values: vec![20.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S1".to_owned(),
                 values: vec![30.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![30.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -582,6 +614,8 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_narrow = render_stacked_timeline_bars(&narrow, vp, &theme, &shaper).unwrap();
     assert_eq!(out_narrow.scene.clip_state, ChartClipState::Clipped);
@@ -636,17 +670,20 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
 
     // 5. Extreme ±1e308 crossing segments clamp safely without overflow.
     let extreme = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Pos".to_owned(),
                 values: vec![1.0e308],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Neg".to_owned(),
                 values: vec![-1.0e308],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -659,6 +696,8 @@ fn stacked_timeline_bars_scenario_5_explicit_ylim_clipping_top_pad_and_missing_g
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_extreme = render_stacked_timeline_bars(&extreme, vp, &theme, &shaper).unwrap();
     assert_eq!(out_extreme.scene.clip_state, ChartClipState::Clipped);
@@ -765,6 +804,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
     //    (3, 60.0) clears the `"60"` total label AABB (with 6 narrower bars so West clears the bar
     //    and beats tier-1 North, which would cross `"60"` if `label_boxes` were omitted).
     let with_marks = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E"]
             .into_iter()
             .map(str::to_owned)
@@ -774,11 +814,13 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
                 name: "Core".to_owned(),
                 values: vec![15.0, 20.0, 25.0, 40.0, 45.0, 55.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Add".to_owned(),
                 values: vec![5.0, 10.0, 15.0, 20.0, 30.0, 35.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -803,8 +845,13 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
                 value: 60.0,
                 text: "Inflection".to_owned(),
                 color: Some(callout_color),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_marks = render_stacked_timeline_bars(&with_marks, vp, &theme, &shaper).unwrap();
     assert!(
@@ -871,6 +918,9 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         value: 240.0,
         text: "Stretch".to_owned(),
         color: Some(callout_color),
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     })];
     let out_callout_domain =
         render_stacked_timeline_bars(&callout_only_domain, vp, &theme, &shaper).unwrap();
@@ -889,17 +939,20 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
     //     with an empty left-hand column flips its label away from default `RightAbove` (`End`) to
     //     the open left side (`Start`).
     let ref_obstacle_spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Base".to_owned(),
                 values: vec![0.0, 50.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![0.0, 50.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -918,6 +971,8 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
             color: None,
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_ref_obs =
         render_stacked_timeline_bars(&ref_obstacle_spec, vp, &theme, &shaper).unwrap();
@@ -942,6 +997,7 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
 
     // 2. Crowded total labels emit CHART_LABEL_COLLISION with `"chart total labels overlap"`.
     let crowded_totals = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["A", "B", "C", "D", "E", "F", "G", "H"]
             .into_iter()
             .map(str::to_owned)
@@ -951,11 +1007,13 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
                 name: "S1".to_owned(),
                 values: vec![100_000.0; 8],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![23_456.0; 8],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -968,6 +1026,8 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let narrow_vp = ChartViewport::new(pt(200.0), pt(160.0)).unwrap();
     let out_crowded =
@@ -987,11 +1047,13 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
 
     // 3. When show_totals == false and referenceLine labels overlap, prefix is `"chart labels overlap"`.
     let crowded_marks = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![BarSeriesInput {
             name: "S1".to_owned(),
             values: vec![20.0, 30.0],
             color: None,
+            value_labels: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -1013,6 +1075,8 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
                 })
             })
             .collect(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_crowded_marks =
         render_stacked_timeline_bars(&crowded_marks, narrow_vp, &theme, &shaper).unwrap();
@@ -1051,11 +1115,13 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
 
     // Headroom & span overflow report `field: "series"` (not `"values"`).
     let headroom_overflow = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![BarSeriesInput {
             name: "Big".to_owned(),
             values: vec![1.7e308],
             color: None,
+            value_labels: None,
         }],
         forecast_start: None,
         axis_label: None,
@@ -1067,6 +1133,8 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     assert!(matches!(
         render_stacked_timeline_bars(&headroom_overflow, vp, &theme, &shaper),
@@ -1077,17 +1145,20 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
     ));
 
     let span_overflow = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Pos".to_owned(),
                 values: vec![1.0e308],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Neg".to_owned(),
                 values: vec![-1.0e308],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1100,6 +1171,8 @@ fn stacked_timeline_bars_scenario_6_marks_domain_expansion_and_collision_prefixe
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     assert!(matches!(
         render_stacked_timeline_bars(&span_overflow, vp, &theme, &shaper),
@@ -1121,22 +1194,26 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
     // 1. f64 absorption (`1e20 + 1.0 == 1e20`): middle absorbed segment skipped; touching drawn
     //    segments `1e20` and `5e19` still get a single interior separator at `1e20`.
     let absorbed = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "A".to_owned(),
                 values: vec![1.0e20],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Absorbed".to_owned(),
                 values: vec![1.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![5.0e19],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1149,6 +1226,8 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_abs = render_stacked_timeline_bars(&absorbed, vp, &theme, &shaper).unwrap();
     let abs_children = clipped_children_for_plot(&out_abs.scene.primitives, out_abs.scene.plot_box);
@@ -1170,17 +1249,20 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
     // 2. Quantized zero-height outer segment (`1e20 + 1e11 > 1e20` in f64, same Pt in f32):
     //    must emit 1 rect and 0 separators (no dead 0pt rect or exterior edge separator).
     let quant_outer = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "A".to_owned(),
                 values: vec![1.0e20],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Tiny".to_owned(),
                 values: vec![1.0e11],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1193,6 +1275,8 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_qo = render_stacked_timeline_bars(&quant_outer, vp, &theme, &shaper).unwrap();
     let qo_children = clipped_children_for_plot(&out_qo.scene.primitives, out_qo.scene.plot_box);
@@ -1214,17 +1298,20 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
     // 3. Quantized zero-height positive sliver opposing a real negative segment (`[1e-10, -100]`
     //    under `(-100, 100)`): must emit 1 rect and 0 separators (no exterior separator at `0.0`).
     let quant_zero = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Sliver".to_owned(),
                 values: vec![1.0e-10],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Neg".to_owned(),
                 values: vec![-100.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1237,6 +1324,8 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_qz = render_stacked_timeline_bars(&quant_zero, vp, &theme, &shaper).unwrap();
     let qz_children = clipped_children_for_plot(&out_qz.scene.primitives, out_qz.scene.plot_box);
@@ -1258,22 +1347,26 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
     // 4. Quantized zero-height middle segment (`[100.0, 1e-10, 50.0]` under `(0, 200)`):
     //    skipped, while visually touching drawn segments `100.0` and `50.0` retain their separator.
     let quant_mid = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "A".to_owned(),
                 values: vec![100.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Mid".to_owned(),
                 values: vec![1.0e-10],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![50.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1286,6 +1379,8 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_qm = render_stacked_timeline_bars(&quant_mid, vp, &theme, &shaper).unwrap();
     let qm_children = clipped_children_for_plot(&out_qm.scene.primitives, out_qm.scene.plot_box);
@@ -1307,17 +1402,20 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
     // 5. Explicit-yLim `Clipped` state is still recorded even when an out-of-range crossing segment
     //    has zero visible height inside `plot_box` (`[100 - 1e-10, 150]` under `(0, 100)`).
     let quant_clip = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "A".to_owned(),
                 values: vec![100.0 - 1.0e-10],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![50.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1330,6 +1428,8 @@ fn stacked_timeline_bars_skips_absorbed_and_quantized_zero_height_segments_witho
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_qc = render_stacked_timeline_bars(&quant_clip, vp, &theme, &shaper).unwrap();
     assert_eq!(out_qc.scene.clip_state, ChartClipState::Clipped);
@@ -1357,17 +1457,20 @@ fn polish_scenario_2_stacked_timeline_bars_zero_boundary_and_normal_parity() {
     let theme = sample_theme();
 
     let all_neg = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "A".to_owned(),
                 values: vec![-60.0, -30.0, 0.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![-40.0, -20.0, 0.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1380,6 +1483,8 @@ fn polish_scenario_2_stacked_timeline_bars_zero_boundary_and_normal_parity() {
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_neg = render_stacked_timeline_bars(
         &all_neg,
@@ -1403,6 +1508,7 @@ fn polish_scenario_2_stacked_timeline_bars_zero_boundary_and_normal_parity() {
             name: "A".to_owned(),
             values: vec![30.0, 60.0, 90.0],
             color: None,
+            value_labels: None,
         }],
         ..all_neg
     };
@@ -1438,22 +1544,26 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     //    - marker sitting `0.1..0.75pt` vertically from a segment label with a sloped polyline crossing (cat 2)
     let vp_wide = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
     let base_fit = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![50.0, 50.0, 50.0],
                 color: Some(dark_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![40.0, 4.0, 40.0], // Q2 Cloud=4 is narrow sliver -> omitted
                 color: Some(light_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Zero".to_owned(),
                 values: vec![0.0, 0.0, 0.0],
                 color: Some(rgb(16, 185, 129)),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1466,6 +1576,8 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_plain = render_stacked_timeline_bars(&base_fit, vp_wide, &theme, &shaper).unwrap();
     assert!(
@@ -1547,6 +1659,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     //    - cat 0: no marker (None -> polyline spans cat 1..cat 2? Better: 4 categories so cat 1 has
     //      polyline-only crossing without a marker, cat 0 & cat 2 have markers!)
     let with_overlay = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -1558,11 +1671,13 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
                 name: "Core".to_owned(),
                 values: vec![50.0, 50.0, 50.0, 50.0],
                 color: Some(dark_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![40.0, 40.0, 40.0, 40.0],
                 color: Some(light_fill),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1580,6 +1695,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
             // - Q2: None (no marker on Q2 Core).
             // - Q3: marker sitting ~0.4pt above Core label top edge with sloped polyline down to Q4 (10.0) -> omits Q3 "50" via pad_y expansion!
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(25.0), None, Some(near_marker_val), Some(10.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -1587,10 +1703,13 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
                 line_style: None,
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             // Overlay 1 (polyline-only, marker: None): crosses Q2 Core center (25.0) -> emits Q2 "50"
             // WITH `calloutFill` backdrop + contrast re-gating!
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![None, Some(25.0), Some(80.0), None],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -1598,8 +1717,12 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
                 line_style: None,
                 marker: SeriesMarker::None,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_ov = render_stacked_timeline_bars(&with_overlay, vp_wide, &theme, &shaper).unwrap();
     assert!(
@@ -1693,17 +1816,20 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     let dense_cats: Vec<String> = (1..=12).map(|i| format!("C{i}")).collect();
     let dense_ov_vals = vec![Some(25.0); 12];
     let dense_spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: dense_cats,
         series: vec![
             BarSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![50.0; 12],
                 color: Some(dark_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![50.0; 12],
                 color: Some(light_fill),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1716,6 +1842,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: dense_ov_vals,
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -1723,7 +1850,11 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
             line_style: None,
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     // Tune viewport width so bar_width yields `1.5pt <= margin_x < 2.5pt` for "50%".
     let text_50_w = {
@@ -1790,17 +1921,20 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     //    so the callout dot at the top edge omits that top segment's `"fit"` label cleanly
     //    without `CHART_LABEL_COLLISION`.
     let tight_top_spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Base".to_owned(),
                 values: vec![50.0, 50.0, 50.0],
                 color: Some(dark_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![8.5, 8.5, 8.5], // at plot_h ≈ 160pt, 8.5% ≈ 13.6pt -> 1.5pt <= top_margin < 2.875pt
                 color: Some(light_fill),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1813,6 +1947,8 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let vp_tight = ChartViewport::new(pt(360.0), pt(195.0)).unwrap();
     let out_tight_plain =
@@ -1859,6 +1995,9 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
             value: 58.5,
             text: "Cap".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }));
     let out_tight_callout =
         render_stacked_timeline_bars(&tight_with_callout, vp_tight, &theme, &shaper).unwrap();
@@ -1880,17 +2019,20 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
     // 5. Marker-hit total label above an ALREADY-LABELED outermost segment stays OUTSIDE
     //    (Candidate B outward shift) rather than crown-relocating inside that segment!
     let marker_hit_total_spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Base".to_owned(),
                 values: vec![20.0, 20.0, 20.0],
                 color: Some(dark_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![40.0, 40.0, 40.0], // tall outermost segment -> emits inside "40"
                 color: Some(light_fill),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1903,6 +2045,7 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             // Q2 total = 60 sits just above y=60; place marker at 65 to directly hit Q2's total "60".
             values: vec![Some(85.0), Some(65.0), Some(85.0)],
             axis: LineOverlayAxis::Primary,
@@ -1911,7 +2054,11 @@ fn stacked_timeline_bars_scenario_8_segment_labels_fit_line_overlay_callout_and_
             line_style: None,
             marker: SeriesMarker::Circle,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_mht =
         render_stacked_timeline_bars(&marker_hit_total_spec, vp_wide, &theme, &shaper).unwrap();
@@ -2014,17 +2161,20 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
     //      `collect_fixed_mark_marker_obstacles` applies `pad_y` to callout dots whenever a `lineOverlay` exists.
     let vp = ChartViewport::new(pt(360.0), pt(200.0)).unwrap();
     let base_callout = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![50.0, 50.0, 50.0],
                 color: Some(dark_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Top".to_owned(),
                 values: vec![10.5, 10.5, 10.5],
                 color: Some(light_fill),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -2041,7 +2191,12 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
             value: 60.5,
             text: "Peak".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
 
     let out_no_overlay = render_stacked_timeline_bars(&base_callout, vp, &theme, &shaper).unwrap();
@@ -2088,6 +2243,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
     with_overlay.marks.insert(
         0,
         ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(55.25), Some(55.25), Some(55.25)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -2095,6 +2251,8 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
             line_style: None,
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }),
     );
     let out_with_overlay =
@@ -2119,17 +2277,20 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
     //    paints over the `pointMarker`.
     let vp_wide = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
     let pm_base = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![50.0, 50.0, 50.0],
                 color: Some(dark_fill),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![40.0, 40.0, 40.0],
                 color: Some(light_fill),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -2142,6 +2303,8 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_pm_probe = render_stacked_timeline_bars(&pm_base, vp_wide, &theme, &shaper).unwrap();
     let band_pm = BandScale::new(
@@ -2211,6 +2374,7 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
     pm_with_overlay
         .marks
         .push(ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(25.0), Some(25.0), Some(25.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -2218,6 +2382,8 @@ fn stacked_timeline_bars_line_overlay_backdrop_pads_callout_and_point_marker_occ
             line_style: None,
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }));
     let out_pm_ov =
         render_stacked_timeline_bars(&pm_with_overlay, vp_wide, &theme, &shaper).unwrap();
@@ -2253,6 +2419,7 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                      y_lim: Option<(f64, f64)>,
                      segment_labels: SegmentLabelMode,
                      marks: Vec<ChartMark>| StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series,
         forecast_start: None,
@@ -2265,6 +2432,8 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
 
     // 1. SegmentLabelMode::None -> segment_labels is None.
@@ -2275,11 +2444,13 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                     name: "A".to_owned(),
                     values: vec![50.0, 50.0],
                     color: None,
+                    value_labels: None,
                 },
                 BarSeriesInput {
                     name: "B".to_owned(),
                     values: vec![50.0, 50.0],
                     color: None,
+                    value_labels: None,
                 },
             ],
             Some((0.0, 100.0)),
@@ -2301,11 +2472,13 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                     name: "A".to_owned(),
                     values: vec![50.0, 60.0],
                     color: None,
+                    value_labels: None,
                 },
                 BarSeriesInput {
                     name: "B".to_owned(),
                     values: vec![50.0, 40.0],
                     color: None,
+                    value_labels: None,
                 },
             ],
             Some((0.0, 100.0)),
@@ -2335,11 +2508,13 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                     name: "A".to_owned(),
                     values: vec![50.0, 50.0],
                     color: None,
+                    value_labels: None,
                 },
                 BarSeriesInput {
                     name: "B".to_owned(),
                     values: vec![1.0, 40.0],
                     color: None,
+                    value_labels: None,
                 },
             ],
             Some((0.0, 100.0)),
@@ -2376,11 +2551,13 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                     name: "A".to_owned(),
                     values: vec![50.0, 0.0],
                     color: None,
+                    value_labels: None,
                 },
                 BarSeriesInput {
                     name: "B".to_owned(),
                     values: vec![-0.0, 50.0],
                     color: None,
+                    value_labels: None,
                 },
             ],
             Some((0.0, 100.0)),
@@ -2403,6 +2580,7 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                 name: "A".to_owned(),
                 values: vec![0.0, -0.0],
                 color: None,
+                value_labels: None,
             }],
             Some((0.0, 100.0)),
             SegmentLabelMode::Fit,
@@ -2427,11 +2605,13 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                     name: "A".to_owned(),
                     values: vec![60.0, 60.0],
                     color: None,
+                    value_labels: None,
                 },
                 BarSeriesInput {
                     name: "B".to_owned(),
                     values: vec![40.0, 40.0],
                     color: None,
+                    value_labels: None,
                 },
             ],
             Some((0.0, 50.0)),
@@ -2455,6 +2635,7 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                 name: "A".to_owned(),
                 values: vec![20.0, 30.0],
                 color: None,
+                value_labels: None,
             }],
             Some((50.0, 100.0)),
             SegmentLabelMode::Fit,
@@ -2478,6 +2659,7 @@ fn stacked_timeline_bars_records_segment_label_stats_across_fit_omission_zero_cl
                 name: "A".to_owned(),
                 values: vec![50.0, 50.0],
                 color: None,
+                value_labels: None,
             }],
             Some((0.0, 100.0)),
             SegmentLabelMode::Fit,
@@ -2514,22 +2696,26 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_timeline_bars(
     let vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
 
     let base_spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "A".to_owned(),
                 values: vec![0.33, 0.33],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![0.56, 0.56],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "C".to_owned(),
                 values: vec![0.11, 0.11],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -2542,6 +2728,8 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_timeline_bars(
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
 
     let out_auto = render_stacked_timeline_bars(&base_spec, vp, &theme, &shaper).unwrap();
@@ -2586,6 +2774,7 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_timeline_bars(
                     name: format!("S{i}"),
                     values: vec![v, v],
                     color: None,
+                    value_labels: None,
                 })
                 .collect(),
             ..base_spec.clone()
@@ -2618,11 +2807,13 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_timeline_bars(
                 name: "A".to_owned(),
                 values: vec![0.50, 0.50],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![0.501, 0.50],
                 color: None,
+                value_labels: None,
             },
         ],
         ..base_spec

@@ -21,44 +21,54 @@ use crate::charts::marks::{
 };
 use crate::charts::multi_scenario_lines::category_center;
 use crate::charts::multi_scenario_lines::series::{
-    MARKER_HALO_STROKE_PT, SparseLineSeriesView, clamped_sparse_marker_aabb, emit_sparse_markers,
-    emit_sparse_polyline, line_marker_radius_pt, line_stroke_width_pt, marker_obstacle_extent,
+    EMPHASIS_PAINT_TIERS, MARKER_HALO_STROKE_PT, SparseLineSeriesView, clamped_sparse_marker_aabb,
+    emit_sparse_markers, emit_sparse_polyline, emphasis_color, emphasis_label_fallback_color,
+    emphasis_label_weight, emphasis_marker_radius_pt, marker_obstacle_extent,
+    should_draw_series_marker, sparse_non_null_bounds,
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, ChartTextAnchor,
-    ChartTextBaseline, pt_non_neg_from_f64, quote_collision_text,
+    ChartClipState, ChartError, ChartMarkerShape, ChartStroke, ChartTextAnchor, ChartTextBaseline,
+    pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::ChartTarget;
-use crate::charts::theme::{ChartTheme, resolve_legible_label_color};
+use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::format::format_number;
 use crate::geometry::Point;
-use crate::spec::{Rgba, StrokeStyle, ValueDomainMode};
+use crate::spec::{
+    LineGapMode, MarkerPlacement, Rgba, SeriesEmphasis, StrokeStyle, ValueDomainMode,
+};
 
-/// Resolved stroke and marker styling shared across secondary-axis tinting, legend entries,
-/// and `lineOverlay` primitive emission.
+/// Resolved stroke, emphasis, and marker styling shared across legend entries and `lineOverlay`
+/// primitive emission (secondary-axis tick tinting uses unmuted `resolve_line_overlay_color`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ResolvedLineOverlayStyle {
     pub(super) color: Rgba,
     pub(super) line_style: StrokeStyle,
     pub(super) marker: Option<ChartMarkerShape>,
+    pub(super) emphasis: SeriesEmphasis,
+    pub(super) marker_placement: MarkerPlacement,
 }
 
-/// Resolves the overlay color, defaulting to `theme.reference_line_color`.
+/// Resolves the unmuted overlay color, defaulting to `theme.reference_line_color`.
 pub(super) fn resolve_line_overlay_color(color: Option<Rgba>, theme: &ChartTheme) -> Rgba {
     color.unwrap_or(theme.reference_line_color)
 }
 
-/// Resolves `(color, line_style, marker)` for a `lineOverlay` mark at 0-based `overlay_idx`.
+/// Resolves `(color, line_style, marker, emphasis, marker_placement)` for a `lineOverlay` mark
+/// at 0-based `overlay_idx`.
 pub(super) fn resolve_line_overlay_style(
     mark: &LineOverlayMark,
     overlay_idx: usize,
     theme: &ChartTheme,
 ) -> ResolvedLineOverlayStyle {
+    let base_color = resolve_line_overlay_color(mark.color, theme);
     ResolvedLineOverlayStyle {
-        color: resolve_line_overlay_color(mark.color, theme),
+        color: emphasis_color(base_color, mark.emphasis),
         line_style: mark.line_style.unwrap_or(StrokeStyle::Solid),
         marker: mark.marker.resolve(overlay_idx),
+        emphasis: mark.emphasis,
+        marker_placement: mark.marker_placement.unwrap_or(MarkerPlacement::All),
     }
 }
 
@@ -81,16 +91,15 @@ fn resolve_line_overlay_scale<'a>(
     }
 }
 
-/// Appends `plot_aabb`-clamped optical `lineOverlay` marker AABBs without mutating clip state.
-pub(super) fn collect_line_overlay_fixed_marker_obstacles(
-    ctx: &CartesianPlotContext<'_>,
+/// Appends `plot_aabb`-clamped optical `lineOverlay` marker AABBs from explicit scales without
+/// mutating clip state (shared by Pass 3 obstacle collection and inside-bar fallback probing).
+pub(super) fn collect_line_overlay_fixed_marker_obstacles_from_scales(
+    scales: crate::charts::marks::FixedMarkObstacleScales<'_>,
     lo: &LineOverlayMark,
     overlay_idx: usize,
-    marker_radius_f64: f64,
-    plot_aabb: Aabb,
     out: &mut Vec<Aabb>,
 ) -> Result<(), ChartError> {
-    match ctx.orientation {
+    match scales.orientation {
         ChartOrientation::Vertical => {}
         ChartOrientation::Horizontal => {
             return Err(ChartError::InvalidInput {
@@ -99,23 +108,37 @@ pub(super) fn collect_line_overlay_fixed_marker_obstacles(
             });
         }
     }
-    let style = resolve_line_overlay_style(lo, overlay_idx, ctx.theme);
+    let style = resolve_line_overlay_style(lo, overlay_idx, scales.theme);
     let Some(shape) = style.marker else {
         return Ok(());
     };
-    let scale = resolve_line_overlay_scale(lo, ctx.value_scale, ctx.secondary_value_scale)?;
+    let Some((first_idx, last_idx)) = sparse_non_null_bounds(&lo.values) else {
+        return Ok(());
+    };
+    let marker_radius_f64 = emphasis_marker_radius_pt(style.emphasis, scales.is_compact);
+    let scale = resolve_line_overlay_scale(lo, scales.primary_scale, scales.secondary_scale)?;
     let (d_min, d_max) = scale.domain();
     for (idx, opt_val) in lo.values.iter().enumerate() {
         let Some(raw_val) = opt_val else {
             continue;
         };
+        if !should_draw_series_marker(idx, first_idx, last_idx, style.marker_placement) {
+            continue;
+        }
         let val = normalize_f64_zero(*raw_val);
         if val < d_min || val > d_max {
             continue;
         }
-        let cx = category_center(ctx, idx)?;
+        let cx = scales
+            .category_scale
+            .center(idx)
+            .ok_or_else(|| ChartError::InvalidInput {
+                field: "categories",
+                message: format!("category index {idx} out of band scale bounds"),
+            })?;
         let cy = scale.map(val)?;
-        if let Some(aabb) = clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, plot_aabb)
+        if let Some(aabb) =
+            clamped_sparse_marker_aabb(shape, cx, cy, marker_radius_f64, scales.plot_aabb)
         {
             out.push(aabb);
         }
@@ -281,13 +304,20 @@ fn line_overlay_label_candidates(
 /// `lineOverlay` `showValues` label placement and `growthArrow` deficit pad reservation.
 pub(super) fn line_overlay_label_offset_pt(
     marker: Option<ChartMarkerShape>,
-    is_compact: bool,
+    emphasis: SeriesEmphasis,
+    resolved_vp: ResolvedChartViewport,
 ) -> f64 {
-    let label_gap = mark_label_gap_pt(is_compact);
-    match marker {
-        Some(shape) => marker_obstacle_extent(shape, line_marker_radius_pt(is_compact)) + label_gap,
-        None => 0.5 * line_stroke_width_pt(is_compact) + label_gap,
-    }
+    let label_gap = mark_label_gap_pt(resolved_vp.is_compact);
+    let half_stroke = 0.5 * f64::from(resolved_vp.line_widths.for_emphasis(emphasis).get());
+    let anchor_extent = match marker {
+        Some(shape) => marker_obstacle_extent(
+            shape,
+            emphasis_marker_radius_pt(emphasis, resolved_vp.is_compact),
+        )
+        .max(half_stroke),
+        None => half_stroke,
+    };
+    anchor_extent + label_gap
 }
 
 /// Geometry and splice index returned by `render_line_overlays` for downstream marks.
@@ -373,16 +403,13 @@ fn protect_primary_labels_over_overlays(
             primary_labels.set_segment_backdrop(i, pill_rect, hard_obstacles);
         }
         if let Some(t_idx) = text_prim_idx
-            && let Some(text) = ctx
-                .unclipped_primitives
-                .get_mut(t_idx)
-                .and_then(ChartPrimitive::as_text_mut)
+            && let Some(prim) = ctx.unclipped_primitives.get_mut(t_idx)
         {
-            text.color = resolve_legible_label_color(
-                text.color,
-                ctx.theme.callout_fill,
-                ctx.theme.label_color,
-            );
+            let backdrop_fill = ctx.theme.callout_fill;
+            let fallback_color = ctx.theme.label_color;
+            prim.for_each_text_mut(&mut |text| {
+                text.color = resolve_legible_label_color(text.color, backdrop_fill, fallback_color);
+            });
         }
     }
 
@@ -470,10 +497,6 @@ pub(super) fn render_line_overlays(
     }
 
     let is_compact = ctx.resolved_viewport.is_compact;
-    let line_stroke_w = line_stroke_width_pt(is_compact);
-    let line_width_pt = pt_non_neg_from_f64("line.width", line_stroke_w)?;
-    let marker_radius_f64 = line_marker_radius_pt(is_compact);
-    let marker_radius_pt = pt_non_neg_from_f64("marker.radius", marker_radius_f64)?;
     let marker_halo_stroke = ChartStroke {
         color: ctx.theme.marker_halo_color,
         width: pt_non_neg_from_f64("marker.halo_width", MARKER_HALO_STROKE_PT)?,
@@ -499,53 +522,68 @@ pub(super) fn render_line_overlays(
 
     let mut overlay_obstacles = SeriesObstacles::default();
 
-    // 3a. All clipped polylines in declaration order.
-    for &(mark_index, lo, style, scale, axis_limit_kind, _) in &prepared {
-        let target = ChartTarget::Mark { mark_index };
-        let view = SparseLineSeriesView {
-            values: &lo.values,
-            color: style.color,
-            line_style: style.line_style,
-            marker: style.marker,
-            target: &target,
-        };
-        match emit_sparse_polyline(
-            ctx,
-            view,
-            scale,
-            axis_limit_kind,
-            line_width_pt,
-            &mut overlay_obstacles,
-        )? {
-            ChartClipState::Clipped => match lo.axis {
-                LineOverlayAxis::Primary => outcome.clip_state = ChartClipState::Clipped,
-                LineOverlayAxis::Secondary { .. } => {
-                    outcome.secondary_clip_state = ChartClipState::Clipped;
-                }
-            },
-            ChartClipState::Unclipped => {}
-        }
-    }
+    // 3a-3b. Emit clipped polylines then clipped haloed markers per emphasis tier
+    //        (`Muted` -> `Secondary` -> `Primary`) in authored declaration order within each tier.
+    for tier in EMPHASIS_PAINT_TIERS {
+        let line_width_pt = ctx.resolved_viewport.line_widths.for_emphasis(tier);
+        let marker_radius_f64 = emphasis_marker_radius_pt(tier, is_compact);
+        let marker_radius_pt = pt_non_neg_from_f64("marker.radius", marker_radius_f64)?;
 
-    // 3b. All clipped haloed markers in declaration order.
-    for &(mark_index, lo, style, scale, _, _) in &prepared {
-        let target = ChartTarget::Mark { mark_index };
-        let view = SparseLineSeriesView {
-            values: &lo.values,
-            color: style.color,
-            line_style: style.line_style,
-            marker: style.marker,
-            target: &target,
-        };
-        emit_sparse_markers(
-            ctx,
-            view,
-            scale,
-            marker_radius_f64,
-            marker_radius_pt,
-            marker_halo_stroke,
-            &mut overlay_obstacles,
-        )?;
+        for &(mark_index, lo, style, scale, axis_limit_kind, _) in
+            prepared.iter().filter(|entry| entry.2.emphasis == tier)
+        {
+            let target = ChartTarget::Mark { mark_index };
+            let view = SparseLineSeriesView {
+                values: &lo.values,
+                color: style.color,
+                line_style: style.line_style,
+                marker: style.marker,
+                marker_placement: style.marker_placement,
+                interpolation: lo.interpolation,
+                target: &target,
+            };
+            match emit_sparse_polyline(
+                ctx,
+                view,
+                LineGapMode::Break,
+                scale,
+                axis_limit_kind,
+                line_width_pt,
+                &mut overlay_obstacles,
+            )? {
+                ChartClipState::Clipped => match lo.axis {
+                    LineOverlayAxis::Primary => outcome.clip_state = ChartClipState::Clipped,
+                    LineOverlayAxis::Secondary { .. } => {
+                        outcome.secondary_clip_state = ChartClipState::Clipped;
+                    }
+                },
+                ChartClipState::Unclipped => {}
+            }
+        }
+
+        for &(mark_index, lo, style, scale, _, _) in
+            prepared.iter().filter(|entry| entry.2.emphasis == tier)
+        {
+            let target = ChartTarget::Mark { mark_index };
+            let view = SparseLineSeriesView {
+                values: &lo.values,
+                color: style.color,
+                line_style: style.line_style,
+                marker: style.marker,
+                marker_placement: style.marker_placement,
+                interpolation: lo.interpolation,
+                target: &target,
+            };
+            emit_sparse_markers(
+                ctx,
+                view,
+                scale,
+                marker_radius_f64,
+                marker_radius_pt,
+                marker_halo_stroke,
+                &mut overlay_obstacles,
+            )?;
+        }
     }
 
     // Capture deferred `referenceLine` splice index strictly after `lineOverlay` markers.
@@ -568,14 +606,18 @@ pub(super) fn render_line_overlays(
         merged.rects.extend(marker_aabbs.iter().copied());
     }
 
-    // 3c. Optional unclipped `showValues` labels in declaration & category order.
+    // 3c. Optional unclipped `showValues` labels in authored declaration & category order.
     let obstacles = active_obstacles.as_ref().unwrap_or(env.series_obstacles);
     for &(mark_index, lo, style, scale, _, value_fmt) in &prepared {
         if !lo.show_values {
             continue;
         }
+        let Some((first_idx, last_idx)) = sparse_non_null_bounds(&lo.values) else {
+            continue;
+        };
         let (d_min, d_max) = scale.domain();
-        let offset = line_overlay_label_offset_pt(style.marker, is_compact);
+        let weight = emphasis_label_weight(style.emphasis);
+        let fallback = emphasis_label_fallback_color(style.emphasis, ctx.theme);
         for (cat_idx, opt_val) in lo.values.iter().enumerate() {
             let Some(raw_val) = opt_val else {
                 continue;
@@ -584,6 +626,11 @@ pub(super) fn render_line_overlays(
             if val < d_min || val > d_max {
                 continue;
             }
+            let point_marker = style.marker.filter(|_| {
+                should_draw_series_marker(cat_idx, first_idx, last_idx, style.marker_placement)
+            });
+            let offset =
+                line_overlay_label_offset_pt(point_marker, style.emphasis, ctx.resolved_viewport);
             let formatted = format_number(val, value_fmt)?;
             let ax = f64::from(category_center(ctx, cat_idx)?.get());
             let ay = f64::from(scale.map(val)?.get());
@@ -593,7 +640,11 @@ pub(super) fn render_line_overlays(
                 InlineLabelRequest {
                     mark_index,
                     text: &formatted,
-                    color: InlineLabelColor::SurfaceContrastGated(style.color),
+                    color: InlineLabelColor::SurfaceContrastGated {
+                        base_color: style.color,
+                        fallback,
+                    },
+                    weight,
                     tnum: true,
                     backdrop_field: "line_overlay_label.backdrop",
                     series_obstacles: obstacles,

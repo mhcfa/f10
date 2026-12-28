@@ -11,6 +11,7 @@ import {
   FontSet,
   appendFallbackFonts,
   areaSeries,
+  barHighlight,
   barSeries,
   box,
   bridgeDelta,
@@ -67,6 +68,8 @@ import {
   xBand,
   xReferenceLine,
   xyCallout,
+  xyLineSeries,
+  xyLines,
   xyPointMarker,
   yBand,
   yReferenceLine,
@@ -1212,7 +1215,7 @@ describe("C02 Scenario 9: varianceBridge WASM E2E, scoped light/dark themes, f64
             type: "chart",
             spec: {
               type: "varianceBridge",
-              steps: [{ label: "A", kind: "total", value: 10, color: "ink" }],
+              steps: [{ label: "A", kind: "total", value: 10, extraStepField: true }],
             },
           },
         },
@@ -1729,6 +1732,173 @@ describe("C04 Scenario 9: footballField WASM E2E, f64 boundary, unknown keys, an
       "INVALID_CHART",
       "pages[0].root.spec.marks[0].categoryIndex",
     );
+  });
+
+  it("compiles diverging footballField (split bars, inverted overrides, one-sided, degenerate, light/dark) and rejects invalid cross-mode specs via WASM", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const divDoc = document({
+      metadata: { title: "Diverging Football Field E2E" },
+      defaultPageSize: pageSize("16:9"),
+      themes: { light, dark },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "div-light", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                colorMode: "diverging",
+                ranges: [
+                  footballFieldRange("Revenue Growth", 85, 148, { midpoint: 112 }),
+                  footballFieldRange("WACC (Inverted)", 92, 136, {
+                    midpoint: 112,
+                    lowColor: "#16a34a",
+                    highColor: "#dc2626",
+                  }),
+                  footballFieldRange("Upside Only", 112, 130, { midpoint: 112 }),
+                  footballFieldRange("Downside Only", 95, 112, { midpoint: 112 }),
+                  footballFieldRange("Base Case", 112, 112, { midpoint: 112 }),
+                ],
+                lowLabel: "Downside",
+                highLabel: "Upside",
+                midpointLabel: "Base",
+                axisLabel: "Implied Share Price ($)",
+                valueFmt: "${:,.0f}",
+                marks: [referenceLine(82, { label: "Bear Floor" })],
+              }),
+              { id: "ff-div-light", label: "ff-div-light" },
+            ),
+          ),
+        ),
+        page(
+          { id: "div-dark", theme: "dark", fill: "canvas" },
+          box(
+            { padding: 24 },
+            chart(
+              footballField({
+                colorMode: "diverging",
+                ranges: [
+                  footballFieldRange("DownOnly", 75, 100, { midpoint: 100 }),
+                  footballFieldRange("Asym", 80, 145, { midpoint: 100 }),
+                ],
+                lowColor: "#f87171",
+                highColor: "#4ade80",
+                lowLabel: "Downside",
+                highLabel: "Upside",
+                midpointLabel: "Base",
+                valueFmt: "${:,.0f}",
+              }),
+              { id: "ff-div-dark" },
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiledA = compile(divDoc);
+    using compiledB = compile(divDoc);
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.compare(Buffer.from(pptxA), Buffer.from(pptxB))).toBe(0);
+
+    const pngA = compiledA.emitPng(1);
+    const pngB = compiledB.emitPng(1);
+    expect(Buffer.compare(Buffer.from(pngA), Buffer.from(pngB))).toBe(0);
+
+    const targets = compiledA.targets();
+    const lightNode = targets.pages[0]?.nodes.find((n) => n.id === "ff-div-light");
+    expect(lightNode?.detail?.type).toBe("chart");
+    if (lightNode?.detail?.type === "chart") {
+      expect(lightNode.detail.preset).toBe("footballField");
+      expect(lightNode.detail.categories).toEqual([
+        "Revenue Growth",
+        "WACC (Inverted)",
+        "Upside Only",
+        "Downside Only",
+        "Base Case",
+      ]);
+      const r0 = lightNode.detail.targets.find(
+        (t) => t.target.kind === "range" && t.target.rangeIndex === 0,
+      );
+      expect(r0?.hasShape).toBe(true);
+      expect(r0?.hasLabel).toBe(true);
+      expect(r0?.rect?.width).toBeGreaterThan(0);
+    }
+
+    // Pass 1 cross-mode and missing-midpoint rejections return INVALID_CHART at exact astPath.
+    const invalidCases: readonly [ReturnType<typeof footballField>, string][] = [
+      [
+        footballField({
+          ranges: [footballFieldRange("A", 10, 20, { midpoint: 15 })],
+          lowColor: "#dc2626",
+        }),
+        "pages[0].root.spec.lowColor",
+      ],
+      [
+        footballField({
+          colorMode: "uniform",
+          ranges: [footballFieldRange("A", 10, 20, { highColor: "#16a34a" })],
+        }),
+        "pages[0].root.spec.ranges[0].highColor",
+      ],
+      [
+        footballField({
+          ranges: [footballFieldRange("A", 10, 20)],
+          highLabel: "Upside",
+        }),
+        "pages[0].root.spec.highLabel",
+      ],
+      [
+        footballField({
+          colorMode: "diverging",
+          ranges: [footballFieldRange("A", 10, 20)],
+        }),
+        "pages[0].root.spec.ranges[0].midpoint",
+      ],
+      [
+        footballField({
+          colorMode: "diverging",
+          ranges: [footballFieldRange("A", 10, 20, { midpoint: 15 })],
+          barColor: "accent",
+        }),
+        "pages[0].root.spec.barColor",
+      ],
+      [
+        footballField({
+          colorMode: "diverging",
+          ranges: [footballFieldRange("A", 10, 20, { midpoint: 15 })],
+          rangeLabel: "Range",
+        }),
+        "pages[0].root.spec.rangeLabel",
+      ],
+      [
+        footballField({
+          colorMode: "diverging",
+          ranges: [footballFieldRange("A", 10, 20, { midpoint: 15, color: "accent" })],
+        }),
+        "pages[0].root.spec.ranges[0].color",
+      ],
+    ];
+    for (const [spec, expectedPath] of invalidCases) {
+      const badDoc = document({
+        defaultPageSize: { width: 480, height: 280 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "bad" }, chart(spec))],
+      });
+      expectF10Error(() => compile(badDoc), "INVALID_CHART", expectedPath);
+    }
   });
 });
 
@@ -6505,7 +6675,7 @@ describe("Stacked area percent mode, float round-trip precision, and vertical ca
                 { id: "ctrl-skip", fill: "canvas" },
                 chart(
                   timelineBars({
-                    categories: ["Q1", "Feb\n25", "Q3", "Q4"],
+                    categories: ["Q1", "Feb\r25", "Q3", "Q4"],
                     values: [10, 20, 30, 40],
                     categoryTickStep: 3,
                   }),
@@ -6594,5 +6764,1948 @@ describe("Stacked area percent mode, float round-trip precision, and vertical ca
       ],
     };
     expectF10Error(() => Reflect.apply(compile, undefined, [rawHorizDoc]), "INVALID_JSON");
+  });
+});
+
+describe("Excel-parity decimal rounding in compiled charts", () => {
+  it("renders half-away-from-zero labels and axis ticks identically across WASM PPTX emission and rejects overflow", () => {
+    const light = makeLightTheme();
+    const doc = document({
+      metadata: { title: "Excel Parity Rounding Charts" },
+      defaultPageSize: { width: 480, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "pct-line", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              multiScenarioLines({
+                categories: ["Q1", "Q2"],
+                series: [lineSeries("Share", [0.7, 0.7 + 0.1435])],
+                valueFmt: "{:.1%}",
+                endLabels: "nameAndValue",
+              }),
+            ),
+          ),
+        ),
+        page(
+          { id: "pp-bars", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2"],
+                values: [8.25, 14.35],
+                valueFmt: "{:+.1f} pp",
+                showValues: true,
+              }),
+            ),
+          ),
+        ),
+        page(
+          { id: "half-tick-bars", fill: "canvas" },
+          box(
+            { padding: 12 },
+            // Height 140pt < shortHeight (150pt) -> compact max_ticks = 5 -> step = 2.5 on [0, 10].
+            chart(
+              timelineBars({
+                categories: ["Q1", "Q2"],
+                values: [4, 8],
+                yLim: [0, 10],
+                valueFmt: "{:.0f}",
+                showValues: false,
+              }),
+              { width: 420, height: 140 },
+            ),
+          ),
+        ),
+        page(
+          { id: "pp-football", fill: "canvas" },
+          box(
+            { padding: 12 },
+            chart(
+              footballField({
+                ranges: [footballFieldRange("Spread", 8.25, 14.35)],
+                valueFmt: "{:+.1f} pp",
+                showValues: true,
+              }),
+            ),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+
+    const zip = parseZip(compiled.emitPptx());
+    const slide1Xml = zip.readText("ppt/slides/slide1.xml");
+    const slide2Xml = zip.readText("ppt/slides/slide2.xml");
+    const slide3Xml = zip.readText("ppt/slides/slide3.xml");
+    const slide4Xml = zip.readText("ppt/slides/slide4.xml");
+
+    expect(slide1Xml).toContain("84.4%");
+    expect(slide1Xml).not.toContain("84.3%");
+
+    expect(slide2Xml).toContain("+14.4 pp");
+    expect(slide2Xml).not.toContain("+14.3 pp");
+
+    expect(slide3Xml).toContain("<a:t>3</a:t>");
+    expect(slide3Xml).toContain("<a:t>8</a:t>");
+    expect(slide3Xml).not.toContain("<a:t>2</a:t>");
+
+    expect(slide4Xml).toContain("+14.4 pp");
+    expect(slide4Xml).not.toContain("+14.3 pp");
+
+    // Overflowing percentage values still fail fast with INVALID_CHART.
+    for (const valueFmt of ["{:.1%}", "{:%}"]) {
+      expectF10Error(
+        () =>
+          compile(
+            document({
+              defaultPageSize: { width: 440, height: 240 },
+              themes: { light },
+              defaultTheme: "light",
+              pages: [
+                page(
+                  { id: "pct-overflow", fill: "canvas" },
+                  chart(
+                    timelineBars({
+                      categories: ["Q1"],
+                      values: [1e308],
+                      valueFmt,
+                    }),
+                  ),
+                ),
+              ],
+            }),
+          ),
+        "INVALID_CHART",
+        "pages[0].root.spec.values[0]",
+      );
+    }
+  });
+});
+
+describe("multiScenarioLines interior null gapMode", () => {
+  it("preserves byte-for-bit default parity, bridges interior nulls with yLim clipping, and enforces Pass 1 rejections", () => {
+    const light = makeLightTheme();
+    const makeDoc = (gapMode?: "break" | "connect") =>
+      document({
+        defaultPageSize: { width: 480, height: 260 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1", fill: "canvas" },
+            box(
+              { padding: 12 },
+              chart(
+                multiScenarioLines({
+                  categories: ["C0", "C1", "C2", "C3", "C4", "C5"],
+                  series: [
+                    lineSeries("Bridged", [null, 10, null, null, 25, null], {
+                      lineStyle: "dashed",
+                      marker: "circle",
+                    }),
+                    lineSeries("FourPt", [10, 20, null, 30, 40, 45]),
+                    lineSeries("Spot", [null, 10, null, null, null, null]),
+                  ],
+                  yLim: [0, 50],
+                  ...(gapMode !== undefined ? { gapMode } : {}),
+                  endLabels: "nameAndValue",
+                  legendLoc: "none",
+                }),
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using compiledOmitted = compile(makeDoc());
+    using compiledBreak = compile(makeDoc("break"));
+    using compiledConnect = compile(makeDoc("connect"));
+    expect(compiledOmitted.diagnostics()).toEqual([]);
+    expect(compiledBreak.diagnostics()).toEqual([]);
+    expect(compiledConnect.diagnostics()).toEqual([]);
+
+    // Omitted gapMode vs explicit "break" are byte-for-bit identical across PDF, PPTX, and PNG.
+    expect(compiledOmitted.emitPdf()).toEqual(compiledBreak.emitPdf());
+    expect(compiledOmitted.emitPptx()).toEqual(compiledBreak.emitPptx());
+    expect(compiledOmitted.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledBreak.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // "connect" bridges interior nulls so emitted PPTX & PNG bytes differ from "break".
+    expect(compiledConnect.emitPptx()).not.toEqual(compiledBreak.emitPptx());
+    expect(compiledConnect.emitPng(1, { size: { type: "scale", scale: 1 } })).not.toEqual(
+      compiledBreak.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Clipped bridged segments ([10, null, 200, null, 15] and [-MAX_VALUE, null, MAX_VALUE])
+    // report `clipped` in layout Markdown and compile with 0 diagnostics.
+    const clippedDoc = document({
+      defaultPageSize: { width: 480, height: 500 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "clip", fill: "canvas" },
+          stack({ gap: 12 }, [
+            box(
+              { width: 460, height: 220 },
+              chart(
+                multiScenarioLines({
+                  categories: ["C0", "C1", "C2", "C3", "C4"],
+                  series: [lineSeries("Spike", [10, null, 200, null, 15])],
+                  yLim: [0, 100],
+                  gapMode: "connect",
+                  endLabels: "none",
+                  legendLoc: "none",
+                }),
+                { label: "spike-connect" },
+              ),
+            ),
+            box(
+              { width: 460, height: 220 },
+              chart(
+                multiScenarioLines({
+                  categories: ["L", "M", "R"],
+                  series: [lineSeries("Extreme", [-Number.MAX_VALUE, null, Number.MAX_VALUE])],
+                  yLim: [0, 100],
+                  gapMode: "connect",
+                  endLabels: "none",
+                  legendLoc: "none",
+                }),
+                { label: "extreme-connect" },
+              ),
+            ),
+          ]),
+        ),
+      ],
+    });
+    using compiledClipped = compile(clippedDoc);
+    expect(compiledClipped.diagnostics()).toEqual([]);
+    const clippedMd = compiledClipped.toMarkdown("layout");
+    expect(lineForChart(clippedMd, "spike-connect")).toContain("| clipped");
+    expect(lineForChart(clippedMd, "extreme-connect")).toContain("| clipped");
+
+    // All-null series under gapMode: "connect" still fails Pass 1 with INVALID_CHART.
+    const allNullDoc = document({
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        page(
+          { id: "nulls", fill: "canvas" },
+          chart(
+            multiScenarioLines({
+              categories: ["C0", "C1", "C2"],
+              series: [lineSeries("Empty", [null, null, null])],
+              gapMode: "connect",
+            }),
+          ),
+        ),
+      ],
+    });
+    expectF10Error(
+      () => compile(allNullDoc),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].values",
+    );
+
+    // Raw JSON invalid gapMode, snake_case gap_mode, and lineOverlay.gapMode fail Pass 1 with INVALID_JSON.
+    const makeRawDoc = (spec: Record<string, unknown>) => ({
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [{ type: "page", id: "bad", root: { type: "chart", spec } }],
+    });
+    for (const badSpec of [
+      {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1"],
+        series: [{ name: "Base", values: [10, 20] }],
+        gapMode: "bridge",
+      },
+      {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1"],
+        series: [{ name: "Base", values: [10, 20] }],
+        gap_mode: "connect",
+      },
+      {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1", "C2"],
+        series: [{ name: "Base", values: [10, 20, 30] }],
+        marks: [
+          {
+            type: "lineOverlay",
+            values: [10, null, 30],
+            axis: { type: "primary" },
+            gapMode: "connect",
+          },
+        ],
+      },
+    ]) {
+      expectF10Error(
+        () => Reflect.apply(compile, undefined, [makeRawDoc(badSpec)]),
+        "INVALID_JSON",
+      );
+    }
+  });
+});
+
+describe("Editorial Tier 1a (Scenarios 1–9): E2E WASM frame subtraction, top X-axis, topOnly units, emphasis, and highlights", () => {
+  it("compiles editorial vertical, bridge, line, horizontal, and XY charts cleanly to deterministic PDF/PPTX/PNG and enforces Pass 1 rejections", () => {
+    const light = makeLightTheme();
+
+    const buildEditorialDeck = () =>
+      document({
+        defaultPageSize: pageSize("16:9", "landscape"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "editorial-vertical", fill: "canvas" },
+            box(
+              { padding: 24 },
+              grid(
+                {
+                  cols: 2,
+                  rows: [{ type: "fr", weight: 1 }],
+                  colGap: 20,
+                  align: "stretch",
+                  valign: "stretch",
+                },
+                [
+                  gridItem(
+                    { col: 0, row: 0 },
+                    chart(
+                      timelineBars({
+                        categories: ["FY22", "FY23", "FY24", "FY25E"],
+                        values: [120, 155, 210, 260],
+                        forecastStart: 3,
+                        highlights: [barHighlight([2], "#DC2626", { label: "Breakout" })],
+                        axisLabel: "$ millions",
+                        valueFmt: "${:,.0f}M",
+                        valueAxis: "hidden",
+                        gridlines: "hidden",
+                        axisSpine: "visible",
+                        zeroBaseline: "hidden",
+                        tickMarks: "visible",
+                        tickUnits: "topOnly",
+                        marks: [
+                          lineOverlay({
+                            values: [18, 20, 24, 27],
+                            axis: { type: "secondary", axisLabel: "Margin %", valueFmt: "{:.0f}%" },
+                            label: "EBIT %",
+                            emphasis: "primary",
+                            marker: "circle",
+                            markerPlacement: "endpoints",
+                            showValues: true,
+                          }),
+                        ],
+                      }),
+                      { label: "ed-bars" },
+                    ),
+                  ),
+                  gridItem(
+                    { col: 1, row: 0 },
+                    chart(
+                      varianceBridge({
+                        steps: [
+                          bridgeTotal("FY23", 100, { color: "ink" }),
+                          bridgeDelta("Price", 24),
+                          bridgeDelta("FX", -11, { color: "#D97706" }),
+                          bridgeTotal("FY24", 113),
+                        ],
+                        valueFmt: "${:,.0f}M",
+                        gridlines: "hidden",
+                        axisSpine: "hidden",
+                        zeroBaseline: "visible",
+                        tickMarks: "visible",
+                        tickUnits: "topOnly",
+                      }),
+                      { label: "ed-bridge" },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          page(
+            { id: "editorial-lines-horiz-xy", fill: "canvas" },
+            box(
+              { padding: 24 },
+              grid(
+                {
+                  cols: 3,
+                  rows: [{ type: "fr", weight: 1 }],
+                  colGap: 16,
+                  align: "stretch",
+                  valign: "stretch",
+                },
+                [
+                  gridItem(
+                    { col: 0, row: 0 },
+                    chart(
+                      multiScenarioLines({
+                        categories: ["Q1", "Q2", "Q3", "Q4"],
+                        series: [
+                          lineSeries("Focus", [12, 16, 21, 28], {
+                            emphasis: "primary",
+                            marker: "circle",
+                            markerPlacement: "last",
+                          }),
+                          lineSeries("Peer A", [10, 12, 13, 15], {
+                            emphasis: "muted",
+                            marker: "square",
+                            markerPlacement: "endpoints",
+                          }),
+                        ],
+                        valueFmt: "{:.0f}%",
+                        tickUnits: "topOnly",
+                        tickMarks: "visible",
+                        endLabels: "nameAndValue",
+                      }),
+                      { label: "ed-lines" },
+                    ),
+                  ),
+                  gridItem(
+                    { col: 1, row: 0 },
+                    chart(
+                      horizontalBars({
+                        categories: ["North America", "EMEA", "APAC"],
+                        values: [48, 31, 21],
+                        axisLabel: "Revenue share",
+                        valueFmt: "{:.0f}%",
+                        gridlines: "hidden",
+                        axisSpine: "visible",
+                        tickMarks: "visible",
+                        xAxisPosition: "top",
+                        tickUnits: "topOnly",
+                      }),
+                      { label: "ed-horiz" },
+                    ),
+                  ),
+                  gridItem(
+                    { col: 2, row: 0 },
+                    chart(
+                      xyLines({
+                        series: [
+                          xyLineSeries(
+                            "Cohort 24",
+                            [
+                              { x: 0, y: 0.02 },
+                              { x: 6, y: 0.09 },
+                              { x: 12, y: 0.16 },
+                            ],
+                            { emphasis: "primary", marker: "circle", markerPlacement: "last" },
+                          ),
+                          xyLineSeries(
+                            "Cohort 22",
+                            [
+                              { x: 0, y: 0.01 },
+                              { x: 6, y: 0.05 },
+                              { x: 12, y: 0.08 },
+                            ],
+                            { emphasis: "muted", marker: "none" },
+                          ),
+                        ],
+                        xAxisLabel: "Months",
+                        yAxisLabel: "Loss Rate",
+                        xValueFmt: "{:.0f}m",
+                        yValueFmt: "{:.0%}",
+                        gridlines: "horizontal",
+                        ySpine: "hidden",
+                        zeroBaseline: "horizontal",
+                        tickMarks: "x",
+                        xAxisPosition: "top",
+                        tickUnits: "topOnly",
+                        endLabels: "name",
+                      }),
+                      { label: "ed-xy" },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildEditorialDeck());
+    using compiledB = compile(buildEditorialDeck());
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    // Deterministic PDF, PPTX, and PNG across runs.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+    expect(compiledA.emitPptx()).toEqual(compiledB.emitPptx());
+    expect(compiledA.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(2, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(2, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Verify topOnly tick formatting reaches PPTX text runs (top/right tick keeps `%`, earlier ticks bare).
+    const pptxZip = parseZip(compiledA.emitPptx());
+    const slide2Xml = pptxZip.readText("ppt/slides/slide2.xml");
+    expect(slide2Xml).toContain("<a:t>50%</a:t>");
+    expect(slide2Xml).toContain("<a:t>0</a:t>");
+
+    // Pass 1 WASM error contracts with exact astPaths.
+    const wrapSpec = (spec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 440, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p", fill: "canvas" }, chart(spec))],
+      });
+
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            horizontalBars({
+              categories: ["A"],
+              values: [10],
+              valueAxis: "hidden",
+              tickMarks: "visible",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.tickMarks",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            scatter({
+              series: [scatterSeries("A", [{ x: 1, y: 2 }])],
+              xAxis: "hidden",
+              tickMarks: "x",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.tickMarks",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            multiScenarioLines({
+              categories: ["Q1", "Q2"],
+              series: [lineSeries("A", [1, 2], { marker: "none", markerPlacement: "last" })],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].markerPlacement",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["Q1", "Q2"],
+              values: [10, 20],
+              highlights: [barHighlight([0, 0], "accent")],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.highlights[0].indices[1]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["Q1"],
+              values: [10],
+              highlights: [barHighlight([0], "noSuchToken")],
+            }),
+          ),
+        ),
+      "UNKNOWN_COLOR_TOKEN",
+      "pages[0].root.spec.highlights[0].color",
+    );
+
+    // Raw JSON chrome keys on non-Cartesian presets and xAxisPosition on vertical fail with INVALID_JSON.
+    const makeRaw = (spec: Record<string, unknown>) => ({
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [{ type: "page", id: "bad", root: { type: "chart", spec } }],
+    });
+    for (const badSpec of [
+      { type: "timelineBars", categories: ["Q1"], values: [10], xAxisPosition: "top" },
+      { type: "pie", slices: [{ label: "A", value: 1 }], gridlines: "hidden" },
+      { type: "donut", slices: [{ label: "A", value: 1 }], tickUnits: "topOnly" },
+      { type: "treemap", items: [{ label: "A", value: 1 }], valueAxis: "hidden" },
+    ]) {
+      expectF10Error(() => Reflect.apply(compile, undefined, [makeRaw(badSpec)]), "INVALID_JSON");
+    }
+  });
+
+  it("compiles Increment 2 (Tier 1b) inside-bar value labels, multi-line text, overrides, borderless curved/pointer callouts, plain growthArrow, deterministic PDF/PPTX/PNG, layout valLabels telemetry, and Pass 1 error contracts via WASM", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const buildEditorial1bDeck = () =>
+      document({
+        metadata: { title: "Editorial Charts Tier 1b WASM E2E" },
+        defaultPageSize: pageSize("16:9"),
+        themes: { light, dark },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "ed1b-bars", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    timelineBars({
+                      categories: ["FY22\nAct", "FY23\nAct", "FY24E\nEst", "FY25E\nEst"],
+                      values: [80, 100, 125, 160],
+                      valueFmt: "${:.0f}M",
+                      valueLabelPlacement: "insideEnd",
+                      valueLabels: ["$80M", "$100M\n(+25%)", "$125M\n(+25%)", "$160M\n(+28%)"],
+                      gridlines: "hidden",
+                      marks: [
+                        callout({
+                          categoryIndex: 2,
+                          value: 125,
+                          text: "Inflection\nPoint",
+                          style: "plain",
+                          leaderStyle: "curved",
+                          pointer: "anchor",
+                        }),
+                        growthArrow({
+                          startIndex: 0,
+                          endIndex: 3,
+                          startValue: 80,
+                          endValue: 160,
+                          label: "+100%",
+                          style: "plain",
+                        }),
+                      ],
+                    }),
+                    { label: "ed1b-vbars" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    horizontalBars({
+                      categories: ["North\nAmerica", "EMEA\nCore", "APAC\nGrowth"],
+                      values: [110, 85, 8],
+                      valueFmt: "${:.0f}M",
+                      valueLabelPlacement: "insideCenter",
+                      valueLabels: ["$110M\n(Lead)", null, "$8M"],
+                      xAxisPosition: "top",
+                      marks: [
+                        callout({
+                          categoryIndex: 0,
+                          value: 110,
+                          text: "Core\nRegion",
+                          style: "plain",
+                          leaderStyle: "curved",
+                          pointer: "label",
+                        }),
+                      ],
+                    }),
+                    { label: "ed1b-hbars" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "ed1b-xy-bridge", theme: "dark", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    varianceBridge({
+                      steps: [
+                        bridgeTotal("FY24\nBase", 100, { valueLabel: "$100M" }),
+                        bridgeDelta("Price\nMix", 35, { valueLabel: "35\n(mix)" }),
+                        bridgeTotal("FY25\nNet", 135),
+                      ],
+                      valueFmt: "${:.0f}M",
+                      valueLabelPlacement: "insideCenter",
+                    }),
+                    { label: "ed1b-bridge" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    scatter({
+                      series: [
+                        scatterSeries("Peers", [
+                          { x: 20, y: 35, label: "Alpha\nCo" },
+                          { x: 75, y: 80, label: "Beta\nCo" },
+                        ]),
+                      ],
+                      xLim: [0, 100],
+                      yLim: [0, 100],
+                      xAxis: "hidden",
+                      yAxis: "hidden",
+                      marks: [
+                        xyCallout({
+                          x: 75,
+                          y: 80,
+                          text: "Top\nQuartile",
+                          style: "plain",
+                          leaderStyle: "curved",
+                          pointer: "label",
+                        }),
+                      ],
+                    }),
+                    { label: "ed1b-xy" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildEditorial1bDeck());
+    using compiledB = compile(buildEditorial1bDeck());
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+    expect(compiledA.summary().canEmitPdf).toBe(true);
+
+    // Layout markdown reports `| valLabels: Xin/Yout` on inside-placed charts.
+    const md = compiledA.toMarkdown("layout");
+    expect(md).toContain("(`ed1b-vbars`)");
+    expect(md).toContain("| valLabels: 4in/0out");
+    expect(md).toContain("(`ed1b-hbars`)");
+    expect(md).toContain("| valLabels: 2in/1out");
+    expect(md).toContain("(`ed1b-bridge`)");
+    expect(md).toContain("| valLabels: 3in/0out");
+
+    // Deterministic PDF, PPTX, and PNG across runs.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+    expect(compiledA.emitPptx()).toEqual(compiledB.emitPptx());
+    expect(compiledA.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(2, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(2, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Pass 1 WASM error contracts with exact astPaths.
+    const wrapSpec = (spec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 440, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p", fill: "canvas" }, chart(spec))],
+      });
+
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["A"],
+              values: [10],
+              showValues: false,
+              valueLabelPlacement: "outside",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.valueLabelPlacement",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["A", "B"],
+              values: [10, 20],
+              valueLabels: ["10"],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.valueLabels",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["A\n\nB"],
+              values: [10],
+            }),
+          ),
+        ),
+      "INVALID_VALUE",
+      "pages[0].root.spec.categories[0]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            timelineBars({
+              categories: ["A"],
+              values: [10],
+              axisLabel: "Rev\n($M)",
+            }),
+          ),
+        ),
+      "CONTROL_CHARACTER",
+      "pages[0].root.spec.axisLabel",
+    );
+
+    // Raw stackedArea with series.valueLabels fails serde deny_unknown_fields.
+    const rawBadArea = {
+      defaultPageSize: { width: 440, height: 240 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [
+        {
+          type: "page",
+          id: "bad-area",
+          root: {
+            type: "chart",
+            spec: {
+              type: "stackedArea",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Base", values: [1, 2], valueLabels: ["1", "2"] }],
+            },
+          },
+        },
+      ],
+    };
+    expectF10Error(() => Reflect.apply(compile, undefined, [rawBadArea]), "INVALID_JSON");
+  });
+
+  it("compiles Increment 3 (Tier 2a) preset upgrades and smooth curves across PDF, PPTX (<a:cubicBezTo>), PNG, targets, layout markdown, and Pass 1 semantic rejections via WASM", () => {
+    const light = makeLightTheme();
+
+    const buildTier2aDeck = () =>
+      document({
+        metadata: { title: "Editorial Charts Tier 2a WASM E2E" },
+        defaultPageSize: pageSize("16:9"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "t2a-stacked-ff", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    stackedTimelineBars({
+                      categories: ["FY22", "FY23", "FY24"],
+                      series: [
+                        barSeries("Core", [60, 70, 80]),
+                        barSeries("Cloud", [10, 14, 1]),
+                        barSeries("AI", [5, 6, 1]),
+                      ],
+                      valueFmt: "${:.0f}M",
+                      endLabels: "nameAndValue",
+                    }),
+                    { id: "c-stb", label: "t2a-stb" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    footballField({
+                      style: "dumbbell",
+                      colorMode: "diverging",
+                      ranges: [
+                        footballFieldRange("DCF\n(WACC)", 20, 80, { midpoint: 50 }),
+                        footballFieldRange("Comps", 30, 70, { midpoint: 45 }),
+                      ],
+                      valueFmt: "${:.0f}M",
+                      lowLabel: "Downside",
+                      highLabel: "Upside",
+                      midpointLabel: "Base",
+                      xAxisPosition: "top",
+                    }),
+                    { id: "c-ff", label: "t2a-ff" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "t2a-treemap-bubble", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    groupedTreemap({
+                      tiling: "columns",
+                      tilePercentBase: "group",
+                      showGroupTotals: true,
+                      valueFmt: "${:.0f}M",
+                      groups: [
+                        treemapGroup("North America", [
+                          treemapItem("Cloud\nCore", 60),
+                          treemapItem("Services", 40),
+                        ]),
+                        treemapGroup("EMEA", [treemapItem("SaaS", 30), treemapItem("Support", 20)]),
+                      ],
+                    }),
+                    { id: "c-gtm", label: "t2a-gtm" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    bubble({
+                      series: [
+                        bubbleSeries("Peers", [
+                          { x: 20, y: 30, size: 10, label: "Alpha" },
+                          { x: 50, y: 55, size: 40, label: "Beta" },
+                          { x: 80, y: 80, size: 100, label: "Gamma" },
+                        ]),
+                      ],
+                      sizeLabel: "ARR ($M)",
+                      sizeFmt: "${:.0f}M",
+                      sizeLegendLoc: "top",
+                      sizeLegendStyle: "nested",
+                      legendLoc: "top",
+                      xAxisPosition: "top",
+                    }),
+                    { id: "c-bub", label: "t2a-bub" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "t2a-smooth-curves", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    multiScenarioLines({
+                      categories: ["Q1", "Q2", "Q3", "Q4", "Q5"],
+                      series: [
+                        lineSeries("Base", [10, 40, null, 25, 85], {
+                          emphasis: "primary",
+                          marker: "circle",
+                        }),
+                        lineSeries("Downside", [15, 25, 20, 35, 50], { emphasis: "muted" }),
+                      ],
+                      gapMode: "connect",
+                      interpolation: "smooth",
+                      endLabels: "nameAndValue",
+                    }),
+                    { id: "c-msl", label: "t2a-msl" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    xyLines({
+                      interpolation: "smooth",
+                      xLim: [0, 100],
+                      yLim: [0, 100],
+                      series: [
+                        xyLineSeries("SmoothXY", [
+                          { x: -10, y: 15 },
+                          { x: 20, y: 85 },
+                          { x: 55, y: 20 },
+                          { x: 90, y: 90 },
+                          { x: 115, y: 40 },
+                        ]),
+                      ],
+                      endLabels: "none",
+                      legendLoc: "none",
+                    }),
+                    { id: "c-xy", label: "t2a-xy" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildTier2aDeck());
+    using compiledB = compile(buildTier2aDeck());
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+
+    // Layout markdown telemetry for `endLabels` on stackedTimelineBars and `tiling: columns | groupTotals`.
+    const md = compiledA.toMarkdown("layout");
+    expect(lineForChart(md, "t2a-stb")).toContain("| endLabels: 3 (");
+    expect(lineForChart(md, "t2a-gtm")).toContain("| tiling: columns | groupTotals: 2/2");
+
+    // Targets metadata on `groupedTreemap` columns mode (`hasShape: true`, left-to-right `layoutOrder`).
+    const targets = compiledA.targets();
+    const gtmNode = targets.pages[1]?.nodes.find((n) => n.id === "c-gtm");
+    expect(gtmNode?.detail?.type).toBe("chart");
+    if (gtmNode?.detail?.type === "chart") {
+      const groupTargets = gtmNode.detail.targets.filter((e) => e.target.kind === "treemapGroup");
+      expect(groupTargets).toHaveLength(2);
+      expect(groupTargets.every((e) => e.hasShape)).toBe(true);
+      expect(groupTargets.map((e) => e.layoutOrder)).toEqual([0, 1]);
+    }
+
+    // Deterministic PDF, PPTX (verifying native `<a:cubicBezTo>` on smooth slide 3), and PNG.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    expect(pptxA).toEqual(compiledB.emitPptx());
+    const pptxZip = parseZip(pptxA);
+    const slide3Xml = pptxZip.readText("ppt/slides/slide3.xml");
+    expect(slide3Xml).toContain("<a:cubicBezTo>");
+
+    expect(compiledA.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(2, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(2, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(3, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(3, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Pass 1 WASM semantic rejections with exact astPaths.
+    const wrapSpec = (spec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 440, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p", fill: "canvas" }, chart(spec))],
+      });
+
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("Core", [10, 20])],
+              endLabels: "name",
+              marks: [lineOverlay({ values: [0.1, 0.2], axis: { type: "secondary" } })],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.endLabels",
+    );
+    // Canceling diverging final bar (`1e308` + `-1e308` = `0` net total) passes when `endLabels` is
+    // omitted, proving `endLabels: "nameAndValue"` validates non-zero last-bar series values at exact astPath.
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("Pos", [1, 1e308]), barSeries("Neg", [1, -1e308])],
+              showTotals: false,
+              segmentLabels: "none",
+              endLabels: "nameAndValue",
+              valueFmt: "{:.1%}",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            stackedTimelineBars({
+              categories: ["Q1", "Q2"],
+              series: [barSeries("Core", [10, 20])],
+              showTotals: false,
+              segmentLabels: "none",
+              endLabels: "nameAndValue",
+              valueFmt: "{bad",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.valueFmt",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            groupedTreemap({
+              tiling: "squarified",
+              showGroupTotals: true,
+              groups: [treemapGroup("A", [treemapItem("A1", 10)])],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.showGroupTotals",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            bubble({
+              series: [bubbleSeries("S", [{ x: 1, y: 2, size: 10 }])],
+              sizeLegendLoc: "none",
+              sizeLegendStyle: "nested",
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.sizeLegendStyle",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            xyLines({
+              interpolation: "smooth",
+              series: [
+                xyLineSeries("Bad", [
+                  { x: 0, y: 1 },
+                  { x: 5, y: 2 },
+                  { x: 5, y: 3 },
+                ]),
+              ],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[2].x",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            xyLines({
+              interpolation: "smooth",
+              series: [
+                xyLineSeries("Backwards", [
+                  { x: 0, y: 1 },
+                  { x: 10, y: 2 },
+                  { x: 4, y: 3 },
+                ]),
+              ],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[2].x",
+    );
+  });
+
+  it("compiles Increment 4 (Tier 2b) log10 XY scales across PDF, PPTX (<a:cubicBezTo>), PNG, layout markdown, linear parity, and Pass 1 semantic rejections via WASM", () => {
+    const light = makeLightTheme();
+
+    const buildTier2bDeck = () =>
+      document({
+        metadata: { title: "Editorial Charts Tier 2b Log10 XY WASM E2E" },
+        defaultPageSize: pageSize("16:9"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "t2b-scatter-bubble", fill: "canvas" },
+            box(
+              { padding: 20 },
+              row({ gap: 16 }, [
+                flex(
+                  1,
+                  chart(
+                    scatter({
+                      xScale: "log10",
+                      xLim: [1, 1000],
+                      yLim: [-20, 80],
+                      tickMarks: "both",
+                      series: [
+                        scatterSeries("SemiX", [
+                          { x: 2, y: -10, label: "Seed" },
+                          { x: 25, y: 20, label: "Series A" },
+                          { x: 400, y: 65, label: "Growth" },
+                        ]),
+                      ],
+                      marks: [
+                        xReferenceLine(100, { label: "100x" }),
+                        yReferenceLine(0, { label: "Breakeven" }),
+                      ],
+                    }),
+                    { id: "c-sc-semi-x", label: "t2b-semi-x" },
+                  ),
+                ),
+                flex(
+                  1,
+                  chart(
+                    bubble({
+                      yScale: "log10",
+                      xLim: [-10, 50],
+                      yLim: [1, 1000],
+                      tickMarks: "y",
+                      sizeLegendLoc: "top",
+                      sizeLegendStyle: "nested",
+                      series: [
+                        bubbleSeries("SemiY", [
+                          { x: -5, y: 5, size: 15, label: "Alpha" },
+                          { x: 15, y: 60, size: 60, label: "Beta" },
+                          { x: 40, y: 500, size: 140, label: "Gamma" },
+                        ]),
+                      ],
+                    }),
+                    { id: "c-bub-semi-y", label: "t2b-semi-y" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "t2b-loglog-xy", fill: "canvas" },
+            box(
+              { padding: 20 },
+              chart(
+                xyLines({
+                  xScale: "log10",
+                  yScale: "log10",
+                  interpolation: "smooth",
+                  tickMarks: "both",
+                  xLim: [1, 1000],
+                  yLim: [1, 1000],
+                  series: [
+                    xyLineSeries(
+                      "PowerRamp",
+                      [
+                        { x: 1, y: 2 },
+                        { x: 5, y: 15 },
+                        { x: 25, y: 80 },
+                        { x: 150, y: 300 },
+                        { x: 600, y: 800 },
+                      ],
+                      { marker: "circle", emphasis: "primary" },
+                    ),
+                  ],
+                  marks: [
+                    xBand(10, 100, { label: "Scale Zone" }),
+                    yBand(50, 500, { label: "Target Y" }),
+                    xyPointMarker({ x: 25, y: 80, label: "Inflection" }),
+                    xyCallout({ x: 150, y: 300, text: "Breakout" }),
+                  ],
+                  endLabels: "name",
+                }),
+                { id: "c-xl-loglog", label: "t2b-loglog" },
+              ),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildTier2bDeck());
+    using compiledB = compile(buildTier2bDeck());
+    expect(compiledA.diagnostics()).toEqual([]);
+    expect(compiledA.hasErrors()).toBe(false);
+
+    // Layout markdown telemetry emits conditional `x(log10)` / `y(log10)` labels.
+    const md = compiledA.toMarkdown("layout");
+    expect(lineForChart(md, "t2b-semi-x")).toContain("| x(log10): [1, 1000] | y: [-20, 80]");
+    expect(lineForChart(md, "t2b-semi-y")).toContain("| x: [-10, 50] | y(log10): [1, 1000]");
+    expect(lineForChart(md, "t2b-loglog")).toContain("| x(log10): [1, 1000] | y(log10): [1, 1000]");
+
+    // Deterministic PDF, PPTX (`<a:cubicBezTo>` preserved on smooth log-log slide 2), and PNG.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    expect(pptxA).toEqual(compiledB.emitPptx());
+    const pptxZip = parseZip(pptxA);
+    const slide2Xml = pptxZip.readText("ppt/slides/slide2.xml");
+    expect(slide2Xml).toContain("<a:cubicBezTo>");
+
+    expect(compiledA.emitPng(1, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(1, { size: { type: "scale", scale: 1 } }),
+    );
+    expect(compiledA.emitPng(2, { size: { type: "scale", scale: 1 } })).toEqual(
+      compiledB.emitPng(2, { size: { type: "scale", scale: 1 } }),
+    );
+
+    // Bit-for-bit linear parity between omitted and explicit "linear".
+    const wrapSpec = (spec: Parameters<typeof chart>[0]) =>
+      document({
+        defaultPageSize: { width: 440, height: 240 },
+        themes: { light },
+        defaultTheme: "light",
+        pages: [page({ id: "p", fill: "canvas" }, chart(spec, { label: "parity" }))],
+      });
+
+    using linOmit = compile(
+      wrapSpec(
+        scatter({
+          series: [
+            scatterSeries("S", [
+              { x: 10, y: 20 },
+              { x: 80, y: 90 },
+            ]),
+          ],
+        }),
+      ),
+    );
+    using linExplicit = compile(
+      wrapSpec(
+        scatter({
+          xScale: "linear",
+          yScale: "linear",
+          series: [
+            scatterSeries("S", [
+              { x: 10, y: 20 },
+              { x: 80, y: 90 },
+            ]),
+          ],
+        }),
+      ),
+    );
+    expect(linOmit.toMarkdown("layout")).toBe(linExplicit.toMarkdown("layout"));
+    expect(linOmit.toMarkdown("layout")).not.toContain("log10");
+    expect(Buffer.compare(Buffer.from(linOmit.emitPdf()), Buffer.from(linExplicit.emitPdf()))).toBe(
+      0,
+    );
+
+    // Pass 1 WASM semantic rejections with exact astPaths.
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            scatter({
+              xScale: "log10",
+              xDomainMode: "zeroAnchored",
+              xLim: [1, 100],
+              series: [scatterSeries("S", [{ x: 10, y: 20 }])],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.xDomainMode",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            bubble({
+              yScale: "log10",
+              series: [bubbleSeries("B", [{ x: 10, y: 0, size: 10 }])],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[0].y",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            scatter({
+              xScale: "log10",
+              xLim: [1, 100],
+              series: [scatterSeries("S", [{ x: 10, y: 20 }])],
+              marks: [xReferenceLine(0)],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].value",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            scatter({
+              yScale: "log10",
+              yLim: [1, 100],
+              series: [scatterSeries("S", [{ x: 10, y: 20 }])],
+              marks: [xyCallout({ x: 10, y: -5, text: "Neg" })],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.marks[0].y",
+    );
+    expectF10Error(
+      () =>
+        compile(
+          wrapSpec(
+            xyLines({
+              xScale: "log10",
+              interpolation: "smooth",
+              series: [
+                xyLineSeries("Collapsed", [
+                  { x: 1e15, y: 1 },
+                  { x: 1e15 + 1, y: 2 },
+                ]),
+              ],
+            }),
+          ),
+        ),
+      "INVALID_CHART",
+      "pages[0].root.spec.series[0].points[1].x",
+    );
+  });
+});
+
+function makeLineWidthsE2eDoc(activeTheme: ThemeSpec) {
+  return document({
+    defaultPageSize: pageSize("16:9", "landscape"),
+    themes: { light: activeTheme },
+    defaultTheme: "light",
+    pages: [
+      page(
+        { id: "line-widths", fill: "canvas" },
+        box(
+          { padding: 20 },
+          grid(
+            {
+              cols: 2,
+              rows: [{ type: "fr", weight: 1 }],
+              colGap: 20,
+              align: "stretch",
+              valign: "stretch",
+            },
+            [
+              gridItem(
+                { col: 0, row: 0 },
+                stack({ gap: 16, align: "stretch" }, [
+                  box(
+                    { height: 260 },
+                    chart(
+                      multiScenarioLines({
+                        categories: ["Q1", "Q2", "Q3", "Q4"],
+                        series: [
+                          lineSeries("Lead", [40, 58, 72, 90], { emphasis: "primary" }),
+                          lineSeries("Base", [30, 42, 50, 62], { emphasis: "secondary" }),
+                          lineSeries("Peer", [22, 26, 30, 35], { emphasis: "muted" }),
+                        ],
+                        yLim: [0, 100],
+                        endLabels: "none",
+                        legendLoc: "top",
+                      }),
+                      { label: "regular-lines" },
+                    ),
+                  ),
+                  box(
+                    { width: 240, height: 140 },
+                    chart(
+                      xyLines({
+                        series: [
+                          xyLineSeries(
+                            "Fast",
+                            [
+                              { x: 0, y: 20 },
+                              { x: 50, y: 65 },
+                              { x: 100, y: 92 },
+                            ],
+                            { emphasis: "primary", marker: "none" },
+                          ),
+                          xyLineSeries(
+                            "Slow",
+                            [
+                              { x: 0, y: 15 },
+                              { x: 50, y: 30 },
+                              { x: 100, y: 45 },
+                            ],
+                            { emphasis: "muted", marker: "none" },
+                          ),
+                        ],
+                        xLim: [0, 100],
+                        yLim: [0, 100],
+                        endLabels: "none",
+                        legendLoc: "none",
+                      }),
+                      { label: "compact-xy" },
+                    ),
+                  ),
+                ]),
+              ),
+              gridItem(
+                { col: 1, row: 0 },
+                chart(
+                  timelineBars({
+                    categories: ["FY22", "FY23", "FY24", "FY25"],
+                    values: [100, 130, 165, 210],
+                    yLim: [0, 260],
+                    legendLoc: "top",
+                    marks: [
+                      lineOverlay({
+                        values: [115, 148, 185, 232],
+                        axis: { type: "primary" },
+                        label: "Target",
+                        emphasis: "primary",
+                        marker: "none",
+                        showValues: true,
+                      }),
+                      growthArrow({
+                        startIndex: 0,
+                        endIndex: 3,
+                        startValue: 100,
+                        endValue: 210,
+                        label: "+110%",
+                      }),
+                    ],
+                  }),
+                  { label: "overlay-bars" },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ],
+  });
+}
+
+describe("Configurable Chart Line Widths (WASM E2E parity & Pass 1 validation)", () => {
+  it("matches explicit editorial defaults byte-for-bit, applies custom lineWidths across viewports, and enforces Pass 1 validation", () => {
+    const baseLight = makeLightTheme();
+    const explicitDefaultsTheme = extendTheme(baseLight, {
+      chart: {
+        lineWidths: {
+          regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+          compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+        },
+      },
+    });
+    const customTheme = extendTheme(baseLight, {
+      chart: {
+        lineWidths: {
+          regular: { primary: 4.0, secondary: 2.2, muted: 1.2 },
+          compact: { primary: 2.2, secondary: 1.5, muted: 0.9 },
+        },
+      },
+    });
+    const resetTheme = extendTheme(customTheme, {
+      chart: { lineWidths: null },
+    });
+
+    using compiledOmitted = compile(makeLineWidthsE2eDoc(baseLight));
+    using compiledExplicitDefaults = compile(makeLineWidthsE2eDoc(explicitDefaultsTheme));
+    using compiledReset = compile(makeLineWidthsE2eDoc(resetTheme));
+    using compiledCustomA = compile(makeLineWidthsE2eDoc(customTheme));
+    using compiledCustomB = compile(makeLineWidthsE2eDoc(customTheme));
+
+    expect(compiledOmitted.diagnostics()).toEqual([]);
+    expect(compiledExplicitDefaults.diagnostics()).toEqual([]);
+    expect(compiledReset.diagnostics()).toEqual([]);
+    expect(compiledCustomA.diagnostics()).toEqual([]);
+
+    const pdfOmitted = compiledOmitted.emitPdf();
+    const pptxOmitted = compiledOmitted.emitPptx();
+    const pngOmitted = compiledOmitted.emitPng(1, { size: { type: "scale", scale: 1 } });
+
+    // Omitted, explicit editorial defaults, and `null`-reset themes emit byte-identical outputs.
+    expect(
+      Buffer.compare(Buffer.from(pdfOmitted), Buffer.from(compiledExplicitDefaults.emitPdf())),
+    ).toBe(0);
+    expect(
+      Buffer.compare(Buffer.from(pptxOmitted), Buffer.from(compiledExplicitDefaults.emitPptx())),
+    ).toBe(0);
+    expect(
+      Buffer.compare(
+        Buffer.from(pngOmitted),
+        Buffer.from(compiledExplicitDefaults.emitPng(1, { size: { type: "scale", scale: 1 } })),
+      ),
+    ).toBe(0);
+
+    expect(Buffer.compare(Buffer.from(pdfOmitted), Buffer.from(compiledReset.emitPdf()))).toBe(0);
+    expect(Buffer.compare(Buffer.from(pptxOmitted), Buffer.from(compiledReset.emitPptx()))).toBe(0);
+    expect(
+      Buffer.compare(
+        Buffer.from(pngOmitted),
+        Buffer.from(compiledReset.emitPng(1, { size: { type: "scale", scale: 1 } })),
+      ),
+    ).toBe(0);
+
+    // Custom lineWidths produces deterministic outputs distinct from the defaults across PDF/PPTX/PNG.
+    const pdfCustomA = compiledCustomA.emitPdf();
+    const pptxCustomA = compiledCustomA.emitPptx();
+    const pngCustomA = compiledCustomA.emitPng(1, { size: { type: "scale", scale: 1 } });
+
+    expect(Buffer.compare(Buffer.from(pdfCustomA), Buffer.from(compiledCustomB.emitPdf()))).toBe(0);
+    expect(Buffer.compare(Buffer.from(pptxCustomA), Buffer.from(compiledCustomB.emitPptx()))).toBe(
+      0,
+    );
+    expect(
+      Buffer.compare(
+        Buffer.from(pngCustomA),
+        Buffer.from(compiledCustomB.emitPng(1, { size: { type: "scale", scale: 1 } })),
+      ),
+    ).toBe(0);
+
+    expect(Buffer.compare(Buffer.from(pdfCustomA), Buffer.from(pdfOmitted))).not.toBe(0);
+    expect(Buffer.compare(Buffer.from(pptxCustomA), Buffer.from(pptxOmitted))).not.toBe(0);
+    expect(Buffer.compare(Buffer.from(pngCustomA), Buffer.from(pngOmitted))).not.toBe(0);
+
+    // Pass 1 validation rejects non-positive, non-finite, missing subfields, and unknown keys.
+    const zeroCompactMuted = extendTheme(explicitDefaultsTheme, {
+      chart: { lineWidths: { compact: { muted: 0 } } },
+    });
+    expectF10Error(
+      () => compile(makeLineWidthsE2eDoc(zeroCompactMuted)),
+      "INVALID_VALUE",
+      'themes["light"].chart.lineWidths.compact.muted',
+    );
+
+    const negRegularPrimary = extendTheme(explicitDefaultsTheme, {
+      chart: { lineWidths: { regular: { primary: -1.5 } } },
+    });
+    expectF10Error(
+      () => compile(makeLineWidthsE2eDoc(negRegularPrimary)),
+      "INVALID_VALUE",
+      'themes["light"].chart.lineWidths.regular.primary',
+    );
+
+    const rawDocWithLineWidths = (lineWidths: unknown) => ({
+      ...makeLineWidthsE2eDoc(baseLight),
+      themes: {
+        light: {
+          ...baseLight,
+          chart: {
+            ...baseLight.chart,
+            lineWidths,
+          },
+        },
+      },
+    });
+
+    expectF10Error(
+      () =>
+        Reflect.apply(compile, undefined, [
+          rawDocWithLineWidths({
+            regular: { primary: Number.NaN, secondary: 1.4, muted: 0.95 },
+            compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+          }),
+        ]),
+      "INVALID_VALUE",
+      'themes["light"].chart.lineWidths.regular.primary',
+    );
+
+    expectF10Error(
+      () =>
+        Reflect.apply(compile, undefined, [
+          rawDocWithLineWidths({
+            regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+            compact: { primary: 1.6, secondary: 1.15, muted: Number.POSITIVE_INFINITY },
+          }),
+        ]),
+      "INVALID_VALUE",
+      'themes["light"].chart.lineWidths.compact.muted',
+    );
+
+    for (const badRawLineWidths of [
+      {
+        regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+      },
+      {
+        regular: { primary: 2.0, secondary: 1.4 },
+        compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+      },
+      {
+        regular: { primary: 2.0, secondary: 1.4, muted: 0.95, extra: 1.0 },
+        compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+      },
+      {
+        regular: { primary: 2.0, secondary: 1.4, muted: 0.95 },
+        compact: { primary: 1.6, secondary: 1.15, muted: 0.8 },
+        extra: true,
+      },
+    ]) {
+      expectF10Error(
+        () => Reflect.apply(compile, undefined, [rawDocWithLineWidths(badRawLineWidths)]),
+        "INVALID_JSON",
+      );
+    }
+  });
+
+  it("compiles timelineBars and horizontalBars lollipop charts across light/dark themes, validates invalid combinations, emits deterministic PDF/PPTX/PNG, and reports targets() (Lollipop Scenarios 1 & 5)", () => {
+    const light = makeLightTheme();
+    const dark = makeDarkTheme(light);
+
+    const buildLollipopDoc = () =>
+      document({
+        metadata: { title: "Lollipop Style E2E" },
+        defaultPageSize: pageSize("16:9", "landscape"),
+        themes: { light, dark },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "light-lollipops", fill: "canvas" },
+            box(
+              { padding: 24 },
+              grid({ cols: 2, rows: [{ type: "fr", weight: 1 }], colGap: 18 }, [
+                gridItem(
+                  { col: 0, row: 0 },
+                  chart(
+                    timelineBars({
+                      style: "lollipop",
+                      categories: ["FY22", "FY23", "FY24", "FY25E"],
+                      values: [120, 0, -35, 180],
+                      forecastStart: 3,
+                      axisLabel: "Revenue ($M)",
+                      valueFmt: "${:,.0f}M",
+                      showValues: true,
+                      valueLabelPlacement: "outside",
+                      marks: [
+                        referenceLine(100, { label: "Plan $100M", lineStyle: "dashed" }),
+                        callout({ categoryIndex: 3, value: 180, text: "Peak" }),
+                      ],
+                    }),
+                    { id: "tb-lolli" },
+                  ),
+                ),
+                gridItem(
+                  { col: 1, row: 0 },
+                  chart(
+                    horizontalBars({
+                      style: "lollipop",
+                      colorMode: "bySign",
+                      categories: ["North", "Flat", "South"],
+                      values: [100, 0, -40],
+                      positiveLabel: "Gain",
+                      negativeLabel: "Loss",
+                      axisLabel: "Delta ($M)",
+                      valueFmt: "${:,.0f}M",
+                      showValues: true,
+                      valueLabelPlacement: "outside",
+                    }),
+                    { id: "hb-lolli" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+          page(
+            { id: "dark-lollipops", theme: "dark", fill: "canvas" },
+            box(
+              { padding: 24 },
+              grid({ cols: 2, rows: [{ type: "fr", weight: 1 }], colGap: 18 }, [
+                gridItem(
+                  { col: 0, row: 0 },
+                  chart(
+                    timelineBars({
+                      style: "lollipop",
+                      categories: ["Q1", "Q2", "Q3"],
+                      values: [0, 50, 95],
+                      showValues: false,
+                    }),
+                    { id: "tb-dark-lolli" },
+                  ),
+                ),
+                gridItem(
+                  { col: 1, row: 0 },
+                  chart(
+                    horizontalBars({
+                      style: "lollipop",
+                      categories: ["Alpha", "Zero", "Beta"],
+                      values: [80, 0, 40],
+                      xAxisPosition: "top",
+                      showValues: false,
+                    }),
+                    { id: "hb-dark-lolli" },
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+
+    using compiledA = compile(buildLollipopDoc());
+    using compiledB = compile(buildLollipopDoc());
+    expect(compiledA.diagnostics()).toEqual([]);
+
+    // Deterministic PDF, debug PDF, PPTX, and PNG outputs.
+    const pdfA = compiledA.emitPdf();
+    const pdfB = compiledB.emitPdf();
+    expect(pdfHeaderOf(pdfA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(pdfA), Buffer.from(pdfB))).toBe(0);
+
+    const dbgA = compiledA.emitDebugPdf();
+    const dbgB = compiledB.emitDebugPdf();
+    expect(pdfHeaderOf(dbgA)).toBe(PDF_HEADER);
+    expect(Buffer.compare(Buffer.from(dbgA), Buffer.from(dbgB))).toBe(0);
+
+    const pptxA = compiledA.emitPptx();
+    const pptxB = compiledB.emitPptx();
+    expect(Buffer.compare(Buffer.from(pptxA), Buffer.from(pptxB))).toBe(0);
+    const zipEntries = parseZip(pptxA);
+    const slide2Xml = zipEntries.readText("ppt/slides/slide2.xml");
+    // Slide 2 has 3 vertical dots + 3 horizontal dots (including both val == 0 dots) and no legend = 6 native ellipses.
+    const ellipseMatches = slide2Xml.match(/<a:prstGeom prst="ellipse"/g) ?? [];
+    expect(ellipseMatches.length).toBe(6);
+
+    const png1A = compiledA.emitPng("light-lollipops", { size: { type: "scale", scale: 1 } });
+    const png1B = compiledB.emitPng("light-lollipops", { size: { type: "scale", scale: 1 } });
+    expect(Buffer.compare(Buffer.from(png1A), Buffer.from(png1B))).toBe(0);
+    const png2A = compiledA.emitPng("dark-lollipops", { size: { type: "scale", scale: 1 } });
+    const png2B = compiledB.emitPng("dark-lollipops", { size: { type: "scale", scale: 1 } });
+    expect(Buffer.compare(Buffer.from(png2A), Buffer.from(png2B))).toBe(0);
+
+    // targets() reports hasShape: true and positive dot-matching rect for every in-domain bar including val == 0.
+    const targets = compiledA.targets();
+    for (const [pageIdx, id, zeroIdx] of [
+      [1, "tb-dark-lolli", 0],
+      [1, "hb-dark-lolli", 1],
+    ] as const) {
+      const node = targets.pages[pageIdx]?.nodes.find((n) => n.id === id);
+      expect(node?.detail?.type).toBe("chart");
+      if (node?.detail?.type === "chart") {
+        expect(node.detail.targets).toHaveLength(3);
+        for (const entry of node.detail.targets) {
+          expect(entry.hasShape).toBe(true);
+          expect(entry.rect).toBeDefined();
+          expect(entry.rect?.width ?? 0).toBeGreaterThanOrEqual(8.5);
+          expect(entry.rect?.height ?? 0).toBeGreaterThanOrEqual(8.5);
+        }
+        const zeroEntry = node.detail.targets[zeroIdx];
+        expect(zeroEntry?.hasShape).toBe(true);
+        expect(zeroEntry?.hasLabel).toBe(false);
+        expect(zeroEntry?.rect?.width).toBeCloseTo(8.75, 1);
+        expect(zeroEntry?.rect?.height).toBeCloseTo(8.75, 1);
+      }
+    }
+
+    // Default omitted style vs explicit style: "bar" produce bit-for-bit identical outputs.
+    const barDoc = (explicitBar: boolean) =>
+      document({
+        defaultPageSize: pageSize("16:9", "landscape"),
+        themes: { light },
+        defaultTheme: "light",
+        pages: [
+          page(
+            { id: "p1", fill: "canvas" },
+            box(
+              { padding: 20 },
+              grid({ cols: 2, rows: [{ type: "fr", weight: 1 }], colGap: 16 }, [
+                gridItem(
+                  { col: 0, row: 0 },
+                  chart(
+                    timelineBars({
+                      categories: ["A", "B", "C"],
+                      values: [30, 0, 70],
+                      ...(explicitBar ? { style: "bar" as const } : {}),
+                    }),
+                  ),
+                ),
+                gridItem(
+                  { col: 1, row: 0 },
+                  chart(
+                    horizontalBars({
+                      categories: ["X", "Y", "Z"],
+                      values: [45, 0, 90],
+                      ...(explicitBar ? { style: "bar" as const } : {}),
+                    }),
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
+      });
+    using barOmitted = compile(barDoc(false));
+    using barExplicit = compile(barDoc(true));
+    expect(
+      Buffer.compare(Buffer.from(barOmitted.emitPdf()), Buffer.from(barExplicit.emitPdf())),
+    ).toBe(0);
+    expect(
+      Buffer.compare(Buffer.from(barOmitted.emitPptx()), Buffer.from(barExplicit.emitPptx())),
+    ).toBe(0);
+
+    // Scenario 1 error checks via WASM Pass 1:
+    // - lollipop + insideCenter / insideEnd -> INVALID_CHART at exact valueLabelPlacement astPath
+    // - showValues: false + valueLabelPlacement: "outside" -> INVALID_CHART at valueLabelPlacement
+    // - invalid runtime `style` string -> INVALID_JSON
+    const wrapSingle = (spec: unknown) => ({
+      defaultPageSize: { width: 480, height: 270 },
+      themes: { light },
+      defaultTheme: "light",
+      pages: [{ type: "page", root: { type: "chart", spec } }],
+    });
+
+    for (const preset of ["timelineBars", "horizontalBars"] as const) {
+      for (const badPlacement of ["insideCenter", "insideEnd"] as const) {
+        expectF10Error(
+          () =>
+            Reflect.apply(compile, undefined, [
+              wrapSingle({
+                type: preset,
+                style: "lollipop",
+                categories: ["A", "B"],
+                values: [10, 20],
+                valueLabelPlacement: badPlacement,
+              }),
+            ]),
+          "INVALID_CHART",
+          "pages[0].root.spec.valueLabelPlacement",
+        );
+      }
+
+      expectF10Error(
+        () =>
+          Reflect.apply(compile, undefined, [
+            wrapSingle({
+              type: preset,
+              style: "lollipop",
+              categories: ["A", "B"],
+              values: [10, 20],
+              showValues: false,
+              valueLabelPlacement: "outside",
+            }),
+          ]),
+        "INVALID_CHART",
+        "pages[0].root.spec.valueLabelPlacement",
+      );
+
+      expectF10Error(
+        () =>
+          Reflect.apply(compile, undefined, [
+            wrapSingle({
+              type: preset,
+              style: "dumbbell",
+              categories: ["A", "B"],
+              values: [10, 20],
+            }),
+          ]),
+        "INVALID_JSON",
+      );
+    }
   });
 });

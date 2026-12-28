@@ -8,9 +8,10 @@ use crate::charts::multi_scenario_lines::{
 };
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::{
-    ChartCornerLegendLoc, ChartEndLabelStats, ChartLegendLoc, ChartLegendStats, ChartPrimitive,
-    ChartRenderSpec, ChartTextAnchor, ChartViewport, EndLabelMode, LineSeriesInput,
-    MultiScenarioLinesInput, PathCommand, SeriesMarker, render_chart, render_multi_scenario_lines,
+    ChartClipState, ChartCornerLegendLoc, ChartEndLabelStats, ChartError, ChartLegendLoc,
+    ChartLegendStats, ChartPrimitive, ChartRenderSpec, ChartTextAnchor, ChartViewport,
+    EndLabelMode, LineGapMode, LineSeriesInput, MultiScenarioLinesInput, PathCommand, SeriesMarker,
+    render_chart, render_multi_scenario_lines,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -52,6 +53,7 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
     // 2. Branching dataset: Historical ending at FY24, Bull/Base/Bear starting at FY24,
     // gapped series with None in the middle, isolated single-point series, and SeriesMarker::None series.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"]
             .into_iter()
             .map(str::to_owned)
@@ -62,42 +64,54 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
                 values: vec![Some(80.0), Some(92.0), Some(100.0), None, None],
                 color: Some(rgb(30, 41, 59)),
                 line_style: Some(StrokeStyle::Solid),
-                marker: SeriesMarker::Auto, // idx 0 -> Circle
+                marker: SeriesMarker::Auto, // idx 0 -> Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Bull".to_owned(),
                 values: vec![None, None, Some(100.0), Some(130.0), Some(165.0)],
                 color: Some(rgb(16, 185, 129)),
                 line_style: Some(StrokeStyle::Dashed),
-                marker: SeriesMarker::Auto, // idx 1 -> TriangleUp (3-pt Polygon)
+                marker: SeriesMarker::Auto, // idx 1 -> TriangleUp (3-pt Polygon),
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Base".to_owned(),
                 values: vec![None, None, Some(100.0), Some(115.0), Some(130.0)],
                 color: Some(rgb(37, 99, 235)),
                 line_style: Some(StrokeStyle::Solid),
-                marker: SeriesMarker::Auto, // idx 2 -> Square (Rect)
+                marker: SeriesMarker::Auto, // idx 2 -> Square (Rect),
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Bear".to_owned(),
                 values: vec![None, None, Some(100.0), Some(90.0), Some(75.0)],
                 color: Some(rgb(239, 68, 68)),
                 line_style: Some(StrokeStyle::Dotted),
-                marker: SeriesMarker::Diamond, // explicit override -> 4-pt Polygon
+                marker: SeriesMarker::Diamond, // explicit override -> 4-pt Polygon,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Gapped".to_owned(),
                 values: vec![Some(60.0), Some(68.0), None, Some(58.0), Some(50.0)],
                 color: Some(rgb(139, 92, 246)),
                 line_style: Some(StrokeStyle::Solid),
-                marker: SeriesMarker::None, // omitted markers
+                marker: SeriesMarker::None, // omitted markers,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Spot".to_owned(),
                 values: vec![None, Some(140.0), None, None, None],
                 color: Some(rgb(245, 158, 11)),
                 line_style: Some(StrokeStyle::Solid),
-                marker: SeriesMarker::Plus, // isolated single point -> 12-pt Polygon, no polyline
+                marker: SeriesMarker::Plus, // isolated single point -> 12-pt Polygon, no polyline,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(3),
@@ -105,11 +119,13 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None, // test clean curves/markers without crowded early labels
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let wrapped = ChartRenderSpec::MultiScenarioLines(input.clone());
@@ -254,6 +270,7 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
 
     // 3. Extreme out-of-range points under explicit `yLim` clip cleanly in f64 without error or drift.
     let extreme_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -264,17 +281,21 @@ fn s21_scenario_3_multi_scenario_lines_sparse_curves_markers_halo_and_f64_slab_c
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ext = render_multi_scenario_lines(&extreme_input, vp, &theme, &shaper).unwrap();
     assert!(
@@ -373,6 +394,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     // and omitted `legendLoc`: measured right_pad keeps labels inside viewport, legend suppressed,
     // 1D PAV separates strictly >= min_gap (2.0pt) with 0.6pt connectors and 0 collisions.
     let clustered_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY23", "FY24", "FY25E", "FY26E"]
             .into_iter()
             .map(str::to_owned)
@@ -384,6 +406,8 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 color: Some(rgb(16, 185, 129)),
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Base Case".to_owned(),
@@ -391,6 +415,8 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 color: Some(rgb(37, 99, 235)),
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Bear Case".to_owned(),
@@ -398,6 +424,8 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 color: Some(rgb(239, 68, 68)),
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(2),
@@ -405,11 +433,13 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
         value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_clustered = render_multi_scenario_lines(&clustered_input, vp, &theme, &shaper).unwrap();
@@ -517,7 +547,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 ChartPrimitive::Line { start, end, stroke }
                 if start.y.get() < out_legend.scene.plot_box.y().get()
                     && ((end.x.get() - start.x.get()) - 16.0).abs() < 0.1
-                    && (stroke.width.get() - 1.5).abs() < 0.05
+                    && (stroke.width.get() - 1.4).abs() < 0.05
             )
         })
         .count();
@@ -529,6 +559,7 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
     // 4. `endLabels: Name` renders name-only endpoint labels; early-ending series label flips below
     // when near plot_top and uses PAV when multiple series terminate at the same early index.
     let early_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY22", "FY23", "FY24", "FY25E"]
             .into_iter()
             .map(str::to_owned)
@@ -540,6 +571,8 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 color: Some(rgb(30, 41, 59)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Hist B".to_owned(),
@@ -547,6 +580,8 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 color: Some(rgb(100, 116, 139)),
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Proj".to_owned(),
@@ -554,6 +589,8 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
                 color: Some(rgb(37, 99, 235)),
                 line_style: None,
                 marker: SeriesMarker::Diamond,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(2),
@@ -561,11 +598,13 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
         value_fmt: None,
         y_lim: Some((50.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top), // verifies top_pad keeps "Proj" at plot_top below Top legend!
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_early = render_multi_scenario_lines(&early_input, vp, &theme, &shaper).unwrap();
     assert!(
@@ -583,9 +622,12 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
             color: None,
             line_style: None,
             marker: SeriesMarker::Auto,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         });
     }
     let short_crowded = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: many_series,
         forecast_start: None,
@@ -593,11 +635,13 @@ fn s21_scenario_4_right_pad_pav_1d_relaxation_connectors_early_end_and_legend_su
         value_fmt: Some(ValueFormatSpec::parse("{:.1f}").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     // Height 92pt gives plot_box height ~56pt (> min_plot_size 50pt) so NOT CHART_TOO_SMALL,
     // while 9 labels of ~8.5pt height (~76.5pt) cannot fit -> CHART_LABEL_COLLISION!
@@ -630,6 +674,7 @@ fn s21_regression_pav_f32_quantization_viewport_bottom_and_bottom_legend_bounds(
     theme.typography.compact.legend_size = pt(6.0);
 
     let base_low = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![LineSeriesInput {
             name: "Low".to_owned(),
@@ -637,17 +682,21 @@ fn s21_regression_pav_f32_quantization_viewport_bottom_and_bottom_legend_bounds(
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     // 1. Viewport-bottom clamping swept across fractional heights around `120.0pt`.
@@ -686,6 +735,7 @@ fn s21_regression_premeasured_endpoint_missing_glyph_parity_under_chart_too_smal
     // CJK `series[0].name` with default `legendLoc: None` (legend suppressed) and `endLabels: NameAndValue`:
     // both readable and `CHART_TOO_SMALL` viewports must emit the exact same `MISSING_GLYPH` diagnostic!
     let cjk_series = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![LineSeriesInput {
             name: "乐观预期".to_owned(),
@@ -693,17 +743,21 @@ fn s21_regression_premeasured_endpoint_missing_glyph_parity_under_chart_too_smal
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let readable_vp = ChartViewport::new(pt(420.0), pt(220.0)).unwrap();
@@ -813,6 +867,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
     // Case A (reproduces exec summary Exhibit 2): Consensus ends below Base with wide open space beneath.
     let base_color = rgb(41, 132, 209);
     let case_a = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY25", "FY26E", "FY27E", "FY28E"]
             .into_iter()
             .map(str::to_owned)
@@ -824,6 +879,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(rgb(0, 53, 107)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Base".to_owned(),
@@ -831,6 +888,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(base_color),
                 line_style: None,
                 marker: SeriesMarker::TriangleUp,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Consensus".to_owned(),
@@ -838,6 +897,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(rgb(157, 195, 230)),
                 line_style: Some(StrokeStyle::Dashed),
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Downside".to_owned(),
@@ -845,6 +906,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(rgb(31, 122, 112)),
                 line_style: None,
                 marker: SeriesMarker::Diamond,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(1),
@@ -852,11 +915,13 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_a = render_multi_scenario_lines(
         &case_a,
@@ -885,6 +950,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
     // Case B (reproduces dark Exhibit 4): Peer Avg ends at FY26E with Accelerated rising sharply to its right.
     let accel_color = rgb(96, 165, 250);
     let case_b = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY24", "FY25", "FY26E", "FY27E", "FY28E", "FY29E"]
             .into_iter()
             .map(str::to_owned)
@@ -903,6 +969,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(accel_color),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Base Plan".to_owned(),
@@ -917,6 +985,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(rgb(56, 189, 248)),
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Peer Avg".to_owned(),
@@ -924,6 +994,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(rgb(163, 163, 163)),
                 line_style: Some(StrokeStyle::Dotted),
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(2),
@@ -931,11 +1003,13 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
         value_fmt: Some(ValueFormatSpec::parse("{:.1f}%").unwrap()),
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_b = render_multi_scenario_lines(
         &case_b,
@@ -963,6 +1037,7 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
 
     // Case C: Early-ending label boxed in above and below by crossing lines gets a callout_fill backdrop pill.
     let case_c = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["C0", "C1", "C2", "C3"]
             .into_iter()
             .map(str::to_owned)
@@ -974,6 +1049,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(rgb(0, 53, 107)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Bot".to_owned(),
@@ -981,6 +1058,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(rgb(31, 122, 112)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Early".to_owned(),
@@ -988,6 +1067,8 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
                 color: Some(rgb(192, 57, 43)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -995,11 +1076,13 @@ fn early_ending_line_label_avoids_sibling_polylines_and_backs_occluded_labels() 
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_c = render_multi_scenario_lines(
         &case_c,
@@ -1034,6 +1117,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
 
     // 1. Clustered right-edge endpoints trigger PAV shift and connector starts at center(last_idx) + clearance.
     let clustered = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             LineSeriesInput {
@@ -1042,6 +1126,8 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
                 color: Some(rgb(30, 58, 138)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Beta".to_owned(),
@@ -1049,6 +1135,8 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
                 color: Some(rgb(22, 101, 52)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -1056,11 +1144,13 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(&clustered, vp, &theme, &shaper).unwrap();
     let pb = out.scene.plot_box;
@@ -1107,6 +1197,7 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
     // Long labels on a narrower viewport make `Middle` overflow the left edge / hit Y ticks,
     // so `Start` strictly wins while clearing the `UpperLeft` legend card vertically.
     let early = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -1122,6 +1213,8 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
                 color: Some(rgb(30, 58, 138)),
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Early Ending Series Beta (Long)".to_owned(),
@@ -1129,6 +1222,8 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
                 color: Some(rgb(22, 101, 52)),
                 line_style: None,
                 marker: SeriesMarker::Auto,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Full".to_owned(),
@@ -1143,6 +1238,8 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
                 color: Some(rgb(153, 27, 27)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -1150,11 +1247,13 @@ fn polish_scenario_11_right_connector_origin_and_early_ending_group_anchors() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let narrow_vp = ChartViewport::new(pt(300.0), pt(220.0)).unwrap();
     let out_early = render_multi_scenario_lines(&early, narrow_vp, &theme, &shaper).unwrap();
@@ -1197,6 +1296,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
     let series3_pale = rgb(0x9D, 0xC3, 0xE6); // ~1.84:1 on #FFFFFF -> falls back to label_color
 
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             LineSeriesInput {
@@ -1205,6 +1305,8 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
                 color: Some(series2_blue),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "S3Right".to_owned(),
@@ -1212,6 +1314,8 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
                 color: Some(series3_pale),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "S3Early".to_owned(),
@@ -1219,6 +1323,8 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
                 color: Some(series3_pale),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -1226,11 +1332,13 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(
         &input,
@@ -1256,6 +1364,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
     // 3.45 + 0.375 = 3.825pt above plot_top if unclamped, which would collide with a
     // referenceLine(100) RightAbove label (offset 3.0pt above plot_top) and trigger a backdrop pill.
     let clamped_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![LineSeriesInput {
             name: "Top".to_owned(),
@@ -1263,12 +1372,15 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
             color: Some(series2_blue),
             line_style: None,
             marker: SeriesMarker::Diamond,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -1282,6 +1394,7 @@ fn polish_scenario_5_and_7_line_label_contrast_and_clamped_marker_obstacles() {
                 line_style: Some(StrokeStyle::Dashed),
             },
         )],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_clamped = render_multi_scenario_lines(
         &clamped_input,
@@ -1320,13 +1433,16 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
     let c_a = rgb(30, 58, 138);
     let c_b = rgb(22, 101, 52);
 
-    // 1. Connector start clamps to `conn_x1` when `last_cat_x + clearance > conn_x1`
-    //    (compact mode: `conn_x1 = plot_right + 6.0 - 1.5 = plot_right + 4.5`, Diamond clearance
-    //    `= 2.5 * 1.15 + 0.375 + 1.5 = 4.75`, so `0.5 * step < 0.25` triggers `.min(conn_x1)`).
+    // 1. Connector start clamps visible marker extent to `plot_right` (then `+ 1.5pt`, capped at
+    //    `conn_x1`) when a dense last slot pushes `last_cat_x + marker_clearance > plot_right`
+    //    (compact mode: `conn_x1 = plot_right + 6.0 - 1.5 = plot_right + 4.5`, Diamond half-extent
+    //    `= 2.5 * 1.15 + 0.375 = 3.25`, so the marker clips at `plot_right` and the leader starts
+    //    cleanly at `plot_right + 1.5` rather than collapsing onto `conn_x1` or reversing).
     let dense_cats: Vec<String> = (0..400).map(|i| format!("D{i}")).collect();
     let dense_vals_a: Vec<Option<f64>> = (0..400).map(|_| Some(50.0)).collect();
     let dense_vals_b: Vec<Option<f64>> = (0..400).map(|_| Some(50.0)).collect();
     let dense = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: dense_cats,
         series: vec![
             LineSeriesInput {
@@ -1335,6 +1451,8 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
                 color: Some(c_a),
                 line_style: None,
                 marker: SeriesMarker::Diamond,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "DB".to_owned(),
@@ -1342,6 +1460,8 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
                 color: Some(c_b),
                 line_style: None,
                 marker: SeriesMarker::Diamond,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -1349,11 +1469,13 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_dense = render_multi_scenario_lines(
         &dense,
@@ -1370,11 +1492,13 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
     )
     .unwrap();
     let dense_last_cx = f64::from(dense_band.center(399).unwrap().get());
-    let conn_x1 = f64::from(dense_pb.right().unwrap().get()) + 6.0 - 1.5;
-    let compact_diamond_clearance = 2.5 * 1.15 + 0.375 + 1.5;
+    let plot_right = f64::from(dense_pb.right().unwrap().get());
+    let conn_x0_expected = plot_right + 1.5;
+    let conn_x1 = plot_right + 6.0 - 1.5;
+    let compact_diamond_clearance = 2.5 * 1.15 + 0.375;
     assert!(
-        dense_last_cx + compact_diamond_clearance > conn_x1,
-        "sanity: expected last_cx + clearance ({}) > conn_x1 ({conn_x1})",
+        dense_last_cx + compact_diamond_clearance > plot_right,
+        "sanity: expected last_cx + marker_clearance ({}) > plot_right ({plot_right})",
         dense_last_cx + compact_diamond_clearance
     );
     let dense_conn = iter_unclipped_leaves(&out_dense.scene.primitives)
@@ -1386,14 +1510,15 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         })
         .expect("expected clamped connector line");
     assert!(
-        (f64::from(dense_conn.0.x.get()) - conn_x1).abs() < 1e-2
+        (f64::from(dense_conn.0.x.get()) - conn_x0_expected).abs() < 1e-2
             && (f64::from(dense_conn.1.x.get()) - conn_x1).abs() < 1e-2,
-        "expected connector clamped to conn_x1={conn_x1}, got {dense_conn:?}"
+        "expected connector from plot_right+1.5={conn_x0_expected} to conn_x1={conn_x1}, got {dense_conn:?}"
     );
 
     // 2. Out-of-range right-edge endpoint with explicit Circle marker draws NO marker (`drew_marker == None`),
     //    so connector starts at `last_cat_x + 1.5pt` (not `last_cat_x + 4.875pt`).
     let oob = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![
             LineSeriesInput {
@@ -1402,6 +1527,8 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
                 color: Some(c_a),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "OverB".to_owned(),
@@ -1409,6 +1536,8 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
                 color: Some(c_b),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -1416,11 +1545,13 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_oob = render_multi_scenario_lines(
         &oob,
@@ -1465,6 +1596,7 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
             vals_b[i] = Some(14.0);
         }
         let lower = MultiScenarioLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
             categories: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
                 .into_iter()
                 .map(str::to_owned)
@@ -1476,6 +1608,8 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
                     color: Some(c_a),
                     line_style: None,
                     marker: SeriesMarker::Circle,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 },
                 LineSeriesInput {
                     name: "Early Low Beta".to_owned(),
@@ -1483,6 +1617,8 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
                     color: Some(c_b),
                     line_style: None,
                     marker: SeriesMarker::Circle,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 },
                 LineSeriesInput {
                     name: "FullTop".to_owned(),
@@ -1490,6 +1626,8 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
                     color: Some(rgb(153, 27, 27)),
                     line_style: None,
                     marker: SeriesMarker::None,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 },
             ],
             forecast_start: None,
@@ -1497,11 +1635,13 @@ fn polish_scenario_11_connector_clamping_oob_endpoint_and_lower_corner_legends()
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             domain_mode: None,
+            gap_mode: LineGapMode::Break,
             end_labels: EndLabelMode::Name,
             category_tick_step: None,
             legend_loc: Some(loc),
             legend_ncol: None,
             marks: Vec::new(),
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let out_lower = render_multi_scenario_lines(
             &lower,
@@ -1562,6 +1702,7 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
     // card: `Middle` overlaps the card's x-span (forcing downward PAV clamping), whereas `Start`
     // clears the card horizontally with ~0 displacement and must win over clamped `Middle`.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
             .into_iter()
             .map(str::to_owned)
@@ -1573,6 +1714,8 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
                 color: Some(rgb(30, 58, 138)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Early Beta".to_owned(),
@@ -1580,6 +1723,8 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
                 color: Some(rgb(13, 115, 119)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Base".to_owned(),
@@ -1594,6 +1739,8 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
                 color: Some(rgb(100, 116, 139)),
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -1601,11 +1748,13 @@ fn early_ending_group_prefers_unshifted_anchor_over_legend_clamped_middle() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(&input, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1669,6 +1818,7 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
     // (`100.0`) so `PAV_QUANT_MARGIN_PT` (0.01pt <= 1.0pt threshold) nudges `relaxed_y != target_y`
     // while keeping `displaced == 0` and `max_shift == Pt::ZERO`.
     let clean = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -1677,6 +1827,8 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Consolidated Revenue Low".to_owned(),
@@ -1684,6 +1836,8 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -1691,11 +1845,13 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::Name,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_clean = render_multi_scenario_lines(&clean, vp, &theme, &shaper).unwrap();
     let plot_right = out_clean.scene.plot_box.right().unwrap().get();
@@ -1740,6 +1896,8 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "B".to_owned(),
@@ -1747,6 +1905,8 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         legend_loc: Some(ChartLegendLoc::LowerRight),
@@ -1770,6 +1930,8 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Beta".to_owned(),
@@ -1777,6 +1939,8 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         legend_loc: Some(ChartLegendLoc::None),
@@ -1799,10 +1963,1259 @@ fn telemetry_multi_scenario_lines_end_labels_and_corner_legend_overlap() {
             color: None,
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         legend_loc: Some(ChartLegendLoc::None),
         ..clean
     };
     let out_early = render_multi_scenario_lines(&early_only, vp, &theme, &shaper).unwrap();
     assert_eq!(out_early.scene.end_labels, None);
+}
+
+#[test]
+fn multi_scenario_lines_gap_mode_connect_bridges_interior_nulls_preserves_markers_end_labels_and_obstacles()
+ {
+    use crate::charts::BandScale;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+
+    // 1. Series `[null, 10, null, null, 25, null]` (6 categories) + single-point `[null, 10, null, null, null, null]`:
+    //    `Break` emits 0 segments for both; `Connect` emits 1 continuous segment from idx 1 -> idx 4
+    //    (leaving leading idx 0 and trailing idx 5 unbridged), 0 segments for single-point,
+    //    markers strictly at non-null indices, and unchanged early `endLabels` terminal selection at idx 4.
+    let c_bridged = rgb(37, 99, 235);
+    let c_single = rgb(245, 158, 11);
+    let base_6 = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["C0", "C1", "C2", "C3", "C4", "C5"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Bridged".to_owned(),
+                values: vec![None, Some(10.0), None, None, Some(25.0), None],
+                color: Some(c_bridged),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+            LineSeriesInput {
+                name: "Single".to_owned(),
+                values: vec![None, Some(10.0), None, None, None, None],
+                color: Some(c_single),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 30.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Break,
+        end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    let connect_6 = MultiScenarioLinesInput {
+        gap_mode: LineGapMode::Connect,
+        ..base_6.clone()
+    };
+
+    let out_break_6 = render_multi_scenario_lines(&base_6, vp, &theme, &shaper).unwrap();
+    let out_connect_6 = render_multi_scenario_lines(&connect_6, vp, &theme, &shaper).unwrap();
+    assert!(out_break_6.diagnostics.is_empty());
+    assert!(out_connect_6.diagnostics.is_empty());
+    assert_eq!(out_break_6.scene.plot_box, out_connect_6.scene.plot_box);
+
+    let plot_6 = out_connect_6.scene.plot_box;
+    let cat_scale_6 = BandScale::new(
+        &base_6.categories,
+        (plot_6.x(), plot_6.right().unwrap()),
+        0.0,
+    )
+    .unwrap();
+    let x1_6 = cat_scale_6.center(1).unwrap().get();
+    let x4_6 = cat_scale_6.center(4).unwrap().get();
+
+    let break_6_clipped = clipped_children_for_plot(&out_break_6.scene.primitives, plot_6);
+    let connect_6_clipped = clipped_children_for_plot(&out_connect_6.scene.primitives, plot_6);
+
+    let break_6_paths: Vec<_> = break_6_clipped
+        .iter()
+        .filter(|p| matches!(p, ChartPrimitive::Path { .. }))
+        .collect();
+    assert_eq!(
+        break_6_paths.len(),
+        0,
+        "Break mode must emit 0 polyline segments for `[null, 10, null, null, 25, null]` and single-point series"
+    );
+
+    let connect_6_paths: Vec<_> = connect_6_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path {
+                commands, stroke, ..
+            } => Some((commands, stroke.unwrap())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        connect_6_paths.len(),
+        1,
+        "Connect mode must emit exactly 1 bridged path for Bridged and 0 for Single"
+    );
+    assert_eq!(connect_6_paths[0].1.color, c_bridged);
+    assert_eq!(connect_6_paths[0].0.len(), 2);
+    let (PathCommand::MoveTo(start_pt), PathCommand::LineTo(end_pt)) =
+        (connect_6_paths[0].0[0], connect_6_paths[0].0[1])
+    else {
+        panic!("expected MoveTo + LineTo for bridged 2-vertex path");
+    };
+    assert!(
+        (start_pt.x.get() - x1_6).abs() < 1e-3,
+        "bridged segment must start at idx 1 (x={x1_6}), got {}",
+        start_pt.x.get()
+    );
+    assert!(
+        (end_pt.x.get() - x4_6).abs() < 1e-3,
+        "bridged segment must end at idx 4 (x={x4_6}), got {}",
+        end_pt.x.get()
+    );
+
+    // Markers strictly at non-null indices in both modes (2 Circles for Bridged at idx 1 & 4; 1 Rect for Single at idx 1).
+    for (label, clipped) in [("break", &break_6_clipped), ("connect", &connect_6_clipped)] {
+        let bridged_marker_xs: Vec<f32> = clipped
+            .iter()
+            .filter_map(|p| match p {
+                ChartPrimitive::Circle {
+                    center,
+                    fill: Some(c),
+                    ..
+                } if *c == c_bridged => Some(center.x.get()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            bridged_marker_xs.len(),
+            2,
+            "{label}: Bridged must emit exactly 2 markers"
+        );
+        assert!((bridged_marker_xs[0] - x1_6).abs() < 1e-3);
+        assert!((bridged_marker_xs[1] - x4_6).abs() < 1e-3);
+
+        let single_markers = clipped
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    ChartPrimitive::Rect { fill: Some(c), .. } if *c == c_single
+                )
+            })
+            .count();
+        assert_eq!(
+            single_markers, 1,
+            "{label}: Single must emit exactly 1 marker"
+        );
+    }
+
+    // Early `endLabels` terminal selection stays at idx 4 (`x4_6`) with `"Bridged 25"`.
+    let find_end_label = |scene: &crate::charts::ChartScene, text: &str| {
+        scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) if t.content == text => Some(t.position),
+                _ => None,
+            })
+            .expect("expected end label")
+    };
+    let break_end_pos = find_end_label(&out_break_6.scene, "Bridged 25");
+    let connect_end_pos = find_end_label(&out_connect_6.scene, "Bridged 25");
+    assert!((break_end_pos.x.get() - x4_6).abs() < 1e-3);
+    assert!((connect_end_pos.x.get() - x4_6).abs() < 1e-3);
+    assert_eq!(break_end_pos, connect_end_pos);
+    assert_eq!(out_break_6.scene.end_labels, None);
+    assert_eq!(out_connect_6.scene.end_labels, None);
+
+    // 2. Exact 3-category `[null, 10, null]` single-point series under Break vs Connect.
+    let single_3_break = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
+        series: vec![LineSeriesInput {
+            name: "Spot".to_owned(),
+            values: vec![None, Some(10.0), None],
+            color: Some(c_single),
+            line_style: Some(StrokeStyle::Solid),
+            marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 20.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Break,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    let single_3_connect = MultiScenarioLinesInput {
+        gap_mode: LineGapMode::Connect,
+        ..single_3_break.clone()
+    };
+    let out_s3_break = render_multi_scenario_lines(&single_3_break, vp, &theme, &shaper).unwrap();
+    let out_s3_connect =
+        render_multi_scenario_lines(&single_3_connect, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_s3_break, out_s3_connect);
+    let s3_clipped = clipped_children_for_plot(
+        &out_s3_connect.scene.primitives,
+        out_s3_connect.scene.plot_box,
+    );
+    assert_eq!(
+        s3_clipped
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Path { .. }))
+            .count(),
+        0
+    );
+    assert_eq!(
+        s3_clipped
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Circle { .. }))
+            .count(),
+        1
+    );
+
+    // 3. Dashed `[10, 20, null, 30, 40]` (5 categories): `Break` emits 2 disconnected paths,
+    //    `Connect` merges into 1 single 4-vertex dashed `Path` while keeping markers at `[0, 1, 3, 4]`
+    //    and right-edge `endLabels` at idx 4 unchanged.
+    let dashed_break = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["Q1", "Q2", "Q3", "Q4", "Q5"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![LineSeriesInput {
+            name: "Dashed".to_owned(),
+            values: vec![Some(10.0), Some(20.0), None, Some(30.0), Some(40.0)],
+            color: Some(c_bridged),
+            line_style: Some(StrokeStyle::Dashed),
+            marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 50.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Break,
+        end_labels: EndLabelMode::NameAndValue,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    let dashed_connect = MultiScenarioLinesInput {
+        gap_mode: LineGapMode::Connect,
+        ..dashed_break.clone()
+    };
+    let out_db = render_multi_scenario_lines(&dashed_break, vp, &theme, &shaper).unwrap();
+    let out_dc = render_multi_scenario_lines(&dashed_connect, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_db.scene.plot_box, out_dc.scene.plot_box);
+    assert_eq!(out_db.scene.end_labels, out_dc.scene.end_labels);
+    assert_eq!(
+        find_end_label(&out_db.scene, "Dashed 40"),
+        find_end_label(&out_dc.scene, "Dashed 40")
+    );
+
+    let db_clipped = clipped_children_for_plot(&out_db.scene.primitives, out_db.scene.plot_box);
+    let dc_clipped = clipped_children_for_plot(&out_dc.scene.primitives, out_dc.scene.plot_box);
+    let db_paths: Vec<_> = db_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path {
+                commands, stroke, ..
+            } => Some((commands, stroke.unwrap())),
+            _ => None,
+        })
+        .collect();
+    let dc_paths: Vec<_> = dc_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path {
+                commands, stroke, ..
+            } => Some((commands, stroke.unwrap())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(db_paths.len(), 2, "Break must emit 2 disconnected paths");
+    assert!(db_paths.iter().all(|(cmds, _)| cmds.len() == 2));
+    assert_eq!(
+        dc_paths.len(),
+        1,
+        "Connect must emit 1 continuous 4-vertex path"
+    );
+    assert_eq!(dc_paths[0].1.style, StrokeStyle::Dashed);
+    assert_eq!(dc_paths[0].0.len(), 4);
+    assert!(matches!(dc_paths[0].0[0], PathCommand::MoveTo(_)));
+    assert!(
+        dc_paths[0].0[1..]
+            .iter()
+            .all(|cmd| matches!(cmd, PathCommand::LineTo(_)))
+    );
+
+    // 4. Obstacle registration: bridged segment registers in `obstacles.segments`,
+    //    so a horizontal bridged line at y=49 crossing directly through the preferred above-slot
+    //    of an early-ending series at (idx 2, y=45) forces the early-ending label to avoid the
+    //    bridged segment (flipping below under Connect vs staying above under Break where the gap is open).
+    let obstacle_break = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["C0", "C1", "C2", "C3", "C4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Bridge".to_owned(),
+                values: vec![Some(49.0), None, None, None, Some(49.0)],
+                color: Some(c_bridged),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+            LineSeriesInput {
+                name: "Early".to_owned(),
+                values: vec![Some(45.0), Some(45.0), Some(45.0), None, None],
+                color: Some(c_single),
+                line_style: Some(StrokeStyle::Solid),
+                marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Break,
+        end_labels: EndLabelMode::Name,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    let obstacle_connect = MultiScenarioLinesInput {
+        gap_mode: LineGapMode::Connect,
+        ..obstacle_break.clone()
+    };
+    let out_obs_break = render_multi_scenario_lines(&obstacle_break, vp, &theme, &shaper).unwrap();
+    let out_obs_connect =
+        render_multi_scenario_lines(&obstacle_connect, vp, &theme, &shaper).unwrap();
+    let early_break_y = find_end_label(&out_obs_break.scene, "Early").y.get();
+    let early_connect_y = find_end_label(&out_obs_connect.scene, "Early").y.get();
+    assert!(
+        early_connect_y > early_break_y,
+        "bridged segment at y=49 must push Early label below y=45 under Connect (break_y={early_break_y}, connect_y={early_connect_y})"
+    );
+}
+
+#[test]
+fn multi_scenario_lines_gap_mode_connect_clips_to_ylim_and_extreme_endpoints_with_clipped_audit() {
+    use crate::charts::BandScale;
+    use crate::images::ImageAssets;
+    use crate::{MarkdownOptions, MarkdownView, compile};
+    use serde_json::json;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+
+    // 1. `[10, null, 200, null, 15]` under `Connect` with explicit `yLim: (0, 100)`:
+    //    2 disconnected clipped paths with exact f64 entry/exit slopes at y=100,
+    //    out-of-bounds marker at idx 2 omitted, `ChartClipState::Clipped`.
+    let overshoot = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["C0", "C1", "C2", "C3", "C4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![LineSeriesInput {
+            name: "Spike".to_owned(),
+            values: vec![Some(10.0), None, Some(200.0), None, Some(15.0)],
+            color: Some(rgb(37, 99, 235)),
+            line_style: Some(StrokeStyle::Solid),
+            marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Connect,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    let out_over = render_multi_scenario_lines(&overshoot, vp, &theme, &shaper).unwrap();
+    assert!(out_over.diagnostics.is_empty());
+    assert_eq!(out_over.scene.clip_state, ChartClipState::Clipped);
+
+    let plot = out_over.scene.plot_box;
+    let plot_top = f64::from(plot.y().get());
+    let plot_bottom = plot_top + f64::from(plot.height().get());
+    let cat_scale = BandScale::new(
+        &overshoot.categories,
+        (plot.x(), plot.right().unwrap()),
+        0.0,
+    )
+    .unwrap();
+    let x0 = f64::from(cat_scale.center(0).unwrap().get());
+    let x2 = f64::from(cat_scale.center(2).unwrap().get());
+    let x4 = f64::from(cat_scale.center(4).unwrap().get());
+    let expected_exit_x = x0 + (90.0 / 190.0) * (x2 - x0);
+    let expected_enter_x = x2 + (100.0 / 185.0) * (x4 - x2);
+    let expected_y10 = plot_bottom - 0.10 * f64::from(plot.height().get());
+    let expected_y15 = plot_bottom - 0.15 * f64::from(plot.height().get());
+
+    let over_clipped = clipped_children_for_plot(&out_over.scene.primitives, plot);
+    let over_paths: Vec<_> = over_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path { commands, .. } => Some(commands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        over_paths.len(),
+        2,
+        "overshoot bridged series must split into 2 clipped paths exiting and re-entering y=100"
+    );
+    let (PathCommand::MoveTo(p0_start), PathCommand::LineTo(p0_end)) =
+        (over_paths[0][0], over_paths[0][1])
+    else {
+        panic!("expected 2-vertex first clipped path");
+    };
+    let (PathCommand::MoveTo(p1_start), PathCommand::LineTo(p1_end)) =
+        (over_paths[1][0], over_paths[1][1])
+    else {
+        panic!("expected 2-vertex second clipped path");
+    };
+    assert!((f64::from(p0_start.x.get()) - x0).abs() < 1e-3);
+    assert!((f64::from(p0_start.y.get()) - expected_y10).abs() < 1e-3);
+    assert!((f64::from(p0_end.x.get()) - expected_exit_x).abs() < 1e-3);
+    assert!((f64::from(p0_end.y.get()) - plot_top).abs() < 1e-3);
+
+    assert!((f64::from(p1_start.x.get()) - expected_enter_x).abs() < 1e-3);
+    assert!((f64::from(p1_start.y.get()) - plot_top).abs() < 1e-3);
+    assert!((f64::from(p1_end.x.get()) - x4).abs() < 1e-3);
+    assert!((f64::from(p1_end.y.get()) - expected_y15).abs() < 1e-3);
+
+    // Marker at idx 2 (200 > 100) omitted; only idx 0 and idx 4 emit markers.
+    let over_marker_xs: Vec<f64> = over_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Circle { center, .. } => Some(f64::from(center.x.get())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(over_marker_xs.len(), 2);
+    assert!((over_marker_xs[0] - x0).abs() < 1e-3);
+    assert!((over_marker_xs[1] - x4).abs() < 1e-3);
+
+    // 2. `[-f64::MAX, null, f64::MAX]` under `Connect` with explicit `yLim: (0, 100)`:
+    //    1 finite vertical slab-crossing segment without overflow, 0 markers, `ChartClipState::Clipped`.
+    let extreme = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["L", "M", "R"].into_iter().map(str::to_owned).collect(),
+        series: vec![LineSeriesInput {
+            name: "Extreme".to_owned(),
+            values: vec![Some(-f64::MAX), None, Some(f64::MAX)],
+            color: Some(rgb(239, 68, 68)),
+            line_style: Some(StrokeStyle::Solid),
+            marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Connect,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    let out_ext = render_multi_scenario_lines(&extreme, vp, &theme, &shaper).unwrap();
+    assert!(out_ext.diagnostics.is_empty());
+    assert_eq!(out_ext.scene.clip_state, ChartClipState::Clipped);
+
+    let ext_plot = out_ext.scene.plot_box;
+    let ext_scale = BandScale::new(
+        &extreme.categories,
+        (ext_plot.x(), ext_plot.right().unwrap()),
+        0.0,
+    )
+    .unwrap();
+    let expected_mid_x = 0.5
+        * (f64::from(ext_scale.center(0).unwrap().get())
+            + f64::from(ext_scale.center(2).unwrap().get()));
+    let ext_top = f64::from(ext_plot.y().get());
+    let ext_bottom = ext_top + f64::from(ext_plot.height().get());
+
+    let ext_clipped = clipped_children_for_plot(&out_ext.scene.primitives, ext_plot);
+    let ext_paths: Vec<_> = ext_clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path { commands, .. } => Some(commands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ext_paths.len(), 1);
+    let (PathCommand::MoveTo(e0), PathCommand::LineTo(e1)) = (ext_paths[0][0], ext_paths[0][1])
+    else {
+        panic!("expected 2-vertex vertical slab-crossing path");
+    };
+    assert!((f64::from(e0.x.get()) - expected_mid_x).abs() < 1e-3);
+    assert!((f64::from(e1.x.get()) - expected_mid_x).abs() < 1e-3);
+    assert!((f64::from(e0.y.get()) - ext_bottom).abs() < 1e-3);
+    assert!((f64::from(e1.y.get()) - ext_top).abs() < 1e-3);
+    assert_eq!(
+        ext_clipped
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Circle { .. }))
+            .count(),
+        0,
+        "both ±f64::MAX endpoints are out of yLim, so 0 markers must emit"
+    );
+
+    // 3. Full `compile()` layout Markdown reports `clipped` for both bridged overshoot & extreme cases.
+    let doc = json!({
+        "defaultPageSize": { "width": 500.0, "height": 520.0 },
+        "defaultTheme": "light",
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827", "bg": "#ffffff", "muted": "#64748b", "border": "#cbd5e1", "accent": "#2563eb" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": { "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" } },
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "sans",
+                    "series": ["accent", "#dc2626"],
+                    "actualColor": "accent",
+                    "forecastColor": "#93c5fd",
+                    "positiveColor": "#16a34a",
+                    "negativeColor": "#dc2626",
+                    "mutedBarColor": "#94a3b8",
+                    "axisColor": "border",
+                    "gridColor": "#e2e8f0",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "muted",
+                    "forecastZoneFill": "#f1f5f9",
+                    "legendCardFill": "#ffffff",
+                    "legendCardBorder": "border",
+                    "calloutFill": "bg",
+                    "referenceLineColor": "muted",
+                    "markerHaloColor": "bg",
+                    "compactThresholds": { "narrowWidth": 220.0, "shortHeight": 140.0 },
+                    "minPlotSize": { "width": 60.0, "height": 40.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+                        "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+                    }
+                }
+            }
+        },
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "gap": 12.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 460.0,
+                            "height": 240.0,
+                            "child": {
+                                "type": "chart",
+                                "label": "spike-clipped",
+                                "spec": {
+                                    "type": "multiScenarioLines",
+                                    "categories": ["C0", "C1", "C2", "C3", "C4"],
+                                    "series": [{ "name": "Spike", "values": [10.0, null, 200.0, null, 15.0] }],
+                                    "yLim": { "min": 0.0, "max": 100.0 },
+                                    "gapMode": "connect",
+                                    "endLabels": "none",
+                                    "legendLoc": "none"
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "width": 460.0,
+                            "height": 240.0,
+                            "child": {
+                                "type": "chart",
+                                "label": "extreme-clipped",
+                                "spec": {
+                                    "type": "multiScenarioLines",
+                                    "categories": ["L", "M", "R"],
+                                    "series": [{ "name": "Extreme", "values": [-1.7976931348623157e308, null, 1.7976931348623157e308] }],
+                                    "yLim": { "min": 0.0, "max": 100.0 },
+                                    "gapMode": "connect",
+                                    "endLabels": "none",
+                                    "legendLoc": "none"
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let images = ImageAssets::new();
+    let compiled = compile(&doc.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let md = compiled
+        .to_markdown(MarkdownView::Layout, &MarkdownOptions::default())
+        .unwrap();
+    let spike_line = md
+        .lines()
+        .find(|line| line.contains("spike-clipped"))
+        .expect("spike-clipped line");
+    let extreme_line = md
+        .lines()
+        .find(|line| line.contains("extreme-clipped"))
+        .expect("extreme-clipped line");
+    assert!(
+        spike_line.contains("| clipped"),
+        "expected `clipped` cue on spike-clipped line: {spike_line}"
+    );
+    assert!(
+        extreme_line.contains("| clipped"),
+        "expected `clipped` cue on extreme-clipped line: {extreme_line}"
+    );
+}
+
+#[test]
+fn multi_scenario_lines_gap_mode_default_byte_parity_and_line_overlay_isolation() {
+    use crate::charts::{ChartMark, LineOverlayAxis, LineOverlayMark};
+    use crate::compile;
+    use crate::images::ImageAssets;
+    use serde_json::json;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+
+    // 1. `lineOverlay` with interior `null` continues breaking even when hosted on a
+    //    `multiScenarioLines` chart using `gap_mode: LineGapMode::Connect`.
+    let c_host = rgb(37, 99, 235);
+    let c_overlay = rgb(220, 38, 38);
+    let host_with_overlay = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["Q1", "Q2", "Q3", "Q4", "Q5"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![LineSeriesInput {
+            name: "Host".to_owned(),
+            values: vec![Some(10.0), Some(20.0), None, Some(30.0), Some(40.0)],
+            color: Some(c_host),
+            line_style: Some(StrokeStyle::Solid),
+            marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
+        }],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 60.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Connect,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
+            values: vec![Some(50.0), Some(45.0), None, Some(35.0), Some(25.0)],
+            axis: LineOverlayAxis::Primary,
+            label: None,
+            color: Some(c_overlay),
+            line_style: Some(StrokeStyle::Dashed),
+            marker: SeriesMarker::Square,
+            show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
+        })],
+        chrome: crate::charts::CartesianChrome::default(),
+    };
+    let out_ov = render_multi_scenario_lines(&host_with_overlay, vp, &theme, &shaper).unwrap();
+    assert!(out_ov.diagnostics.is_empty());
+    let clipped = clipped_children_for_plot(&out_ov.scene.primitives, out_ov.scene.plot_box);
+    let host_paths: Vec<_> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path {
+                commands,
+                stroke: Some(s),
+                ..
+            } if s.color == c_host => Some(commands.len()),
+            _ => None,
+        })
+        .collect();
+    let overlay_paths: Vec<_> = clipped
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Path {
+                commands,
+                stroke: Some(s),
+                ..
+            } if s.color == c_overlay => Some(commands.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        host_paths,
+        vec![4],
+        "host multiScenarioLines under Connect must emit 1 continuous 4-vertex path"
+    );
+    assert_eq!(
+        overlay_paths,
+        vec![2, 2],
+        "lineOverlay must still break across interior null into 2 disconnected 2-vertex paths"
+    );
+
+    // 2. Omitted `gapMode` vs explicit `"gapMode": "break"` produce bit-for-bit identical PDF, PPTX, and raster bytes.
+    let make_doc = |explicit_break: bool| {
+        let mut chart_spec = json!({
+            "type": "multiScenarioLines",
+            "categories": ["Q1", "Q2", "Q3", "Q4", "Q5"],
+            "series": [
+                { "name": "Base", "values": [10.0, 20.0, null, 30.0, 40.0] },
+                { "name": "Spot", "values": [null, 15.0, null, null, null] }
+            ]
+        });
+        if explicit_break {
+            chart_spec["gapMode"] = json!("break");
+        }
+        json!({
+            "defaultPageSize": { "width": 480.0, "height": 260.0 },
+            "defaultTheme": "light",
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827", "bg": "#ffffff", "muted": "#64748b", "border": "#cbd5e1", "accent": "#2563eb" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": { "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" } },
+                    "tableStyles": {},
+                    "chart": {
+                        "fontRole": "sans",
+                        "series": ["accent", "#10b981"],
+                        "actualColor": "accent",
+                        "forecastColor": "#93c5fd",
+                        "positiveColor": "#16a34a",
+                        "negativeColor": "#dc2626",
+                        "mutedBarColor": "#94a3b8",
+                        "axisColor": "border",
+                        "gridColor": "#e2e8f0",
+                        "labelColor": "ink",
+                        "mutedLabelColor": "muted",
+                        "forecastZoneFill": "#f1f5f9",
+                        "legendCardFill": "#ffffff",
+                        "legendCardBorder": "border",
+                        "calloutFill": "bg",
+                        "referenceLineColor": "muted",
+                        "markerHaloColor": "bg",
+                        "compactThresholds": { "narrowWidth": 220.0, "shortHeight": 140.0 },
+                        "minPlotSize": { "width": 60.0, "height": 40.0 },
+                        "typography": {
+                            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+                            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+                        }
+                    }
+                }
+            },
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                    "child": { "type": "chart", "spec": chart_spec }
+                }
+            }]
+        })
+    };
+
+    let images = ImageAssets::new();
+    let compiled_omitted = compile(&make_doc(false).to_string(), &fonts, &images).unwrap();
+    let compiled_break = compile(&make_doc(true).to_string(), &fonts, &images).unwrap();
+    assert!(!compiled_omitted.has_errors());
+    assert!(!compiled_break.has_errors());
+    assert_eq!(
+        compiled_omitted.emit_pdf().unwrap(),
+        compiled_break.emit_pdf().unwrap()
+    );
+    #[cfg(feature = "pptx")]
+    assert_eq!(
+        compiled_omitted
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap(),
+        compiled_break
+            .emit_pptx(&crate::PptxOptions::default())
+            .unwrap()
+    );
+    #[cfg(feature = "raster")]
+    {
+        let opts = crate::raster::RasterOptions {
+            size: crate::raster::RasterSize::Scale { scale: 1.0 },
+        };
+        let p1 = crate::PageSelector::Id("p1".to_owned());
+        assert_eq!(
+            compiled_omitted.emit_png(&p1, &opts).unwrap(),
+            compiled_break.emit_png(&p1, &opts).unwrap()
+        );
+    }
+}
+
+#[test]
+fn editorial_tier_1a_scenario_7_emphasis_paint_order_legend_swatches_and_marker_placement() {
+    use crate::charts::{CartesianChrome, ChartTarget, MarkerPlacement, SeriesEmphasis};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let reg_vp = ChartViewport::new(pt(480.0), pt(250.0)).unwrap();
+    let cmp_vp = ChartViewport::new(pt(260.0), pt(175.0)).unwrap();
+
+    let c_pri = rgb(30, 58, 138);
+    let c_mut = rgb(140, 140, 140); // at 0.50 alpha fails 3:1 over white -> muted_label_color
+    let c_sec = rgb(13, 115, 119);
+
+    // 1. Mixed declaration order [Primary, MutedRight, MutedEarly, Secondary] verifies:
+    //    - paint order: Muted strokes -> Muted markers -> Secondary strokes -> Secondary markers -> Primary strokes -> Primary markers
+    //    - exact stroke widths & marker radii in regular & compact
+    //    - muted alpha 0.50 (`128`) on strokes, markers, and legend swatch (while legend text stays `theme.label_color`)
+    //    - end-label weights (600 / 500 / 400) & muted `muted_label_color` fallback on BOTH right-edge and early-ending labels
+    //    - declaration order preserved in legend & ChartTarget::Series indices.
+    let spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Lead".to_owned(),
+                values: vec![Some(30.0), Some(50.0), Some(70.0), Some(90.0)],
+                color: Some(c_pri),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: Some(MarkerPlacement::Last),
+            },
+            LineSeriesInput {
+                name: "PeerRight".to_owned(),
+                values: vec![Some(20.0), Some(30.0), Some(35.0), Some(40.0)],
+                color: Some(c_mut),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Muted,
+                marker_placement: Some(MarkerPlacement::Endpoints),
+            },
+            LineSeriesInput {
+                name: "PeerEarly".to_owned(),
+                values: vec![Some(55.0), Some(60.0), None, None],
+                color: Some(c_mut),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Muted,
+                marker_placement: Some(MarkerPlacement::Last),
+            },
+            LineSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![Some(10.0), Some(15.0), Some(18.0), Some(20.0)],
+                color: Some(c_sec),
+                line_style: None,
+                marker: SeriesMarker::Circle,
+                emphasis: SeriesEmphasis::Secondary,
+                marker_placement: Some(MarkerPlacement::All),
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Break,
+        end_labels: EndLabelMode::Name,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: Vec::new(),
+    };
+
+    for (vp, sw_mut, sw_sec, sw_pri, r_mut, r_sec, r_pri) in [
+        (
+            reg_vp, 0.95_f32, 1.4_f32, 2.0_f32, 2.25_f32, 3.0_f32, 3.5_f32,
+        ),
+        (
+            cmp_vp, 0.8_f32, 1.15_f32, 1.6_f32, 1.9_f32, 2.5_f32, 2.9_f32,
+        ),
+    ] {
+        let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
+        let clipped = clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box);
+        let mut seq: Vec<(&'static str, f32, u8)> = Vec::new();
+        for p in &clipped {
+            match p {
+                ChartPrimitive::Path {
+                    stroke: Some(s), ..
+                } => seq.push(("stroke", s.width.get(), s.color.a)),
+                ChartPrimitive::Circle {
+                    radius,
+                    fill: Some(c),
+                    ..
+                } => seq.push(("marker", radius.get(), c.a)),
+                _ => {}
+            }
+        }
+        // Expected tier paint order:
+        // Muted: 2 strokes (PeerRight, PeerEarly), then 3 markers (2 endpoints for PeerRight + 1 last for PeerEarly)
+        // Secondary: 1 stroke (Base), then 4 markers (All)
+        // Primary: 1 stroke (Lead), then 1 marker (Last)
+        assert_eq!(
+            seq,
+            vec![
+                ("stroke", sw_mut, 128),
+                ("stroke", sw_mut, 128),
+                ("marker", r_mut, 128),
+                ("marker", r_mut, 128),
+                ("marker", r_mut, 128),
+                ("stroke", sw_sec, 255),
+                ("marker", r_sec, 255),
+                ("marker", r_sec, 255),
+                ("marker", r_sec, 255),
+                ("marker", r_sec, 255),
+                ("stroke", sw_pri, 255),
+                ("marker", r_pri, 255),
+            ]
+        );
+    }
+
+    // Check regular render details: legend swatches, end-label weights/colors, ChartTarget indices.
+    let out_reg = render_multi_scenario_lines(&spec, reg_vp, &theme, &shaper).unwrap();
+    assert!(out_reg.diagnostics.is_empty(), "{:?}", out_reg.diagnostics);
+
+    // Legend swatches appear in declaration order [Lead(2.0), PeerRight(0.95, a=128), PeerEarly(0.95, a=128), Base(1.4)].
+    let legend_swatch_lines: Vec<(f32, u8)> = iter_unclipped_leaves(&out_reg.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Line { start, end, stroke }
+                if start.y == end.y
+                    && start.y.get() < out_reg.scene.plot_box.y().get()
+                    && (end.x.get() - start.x.get() - 16.0).abs() < 1e-2 =>
+            {
+                Some((stroke.width.get(), stroke.color.a))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        legend_swatch_lines,
+        vec![(2.0, 255), (0.95, 128), (0.95, 128), (1.4, 255)]
+    );
+    // Legend text stays `theme.label_color` even for Muted series.
+    let legend_peer_txt = out_reg
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.content == "PeerRight"
+                    && t.position.y.get() < out_reg.scene.plot_box.y().get() =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .expect("expected PeerRight legend label");
+    assert_eq!(legend_peer_txt.color, theme.label_color);
+
+    // End labels: Lead weight 600, Base weight 500, PeerRight & PeerEarly weight 400 + muted_label_color fallback.
+    let find_end_lbl = |name: &str| {
+        out_reg
+            .scene
+            .iter_leaves()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.content == name
+                        && t.position.y.get() >= out_reg.scene.plot_box.y().get() =>
+                {
+                    Some(t)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected end label `{name}`"))
+    };
+    assert_eq!(find_end_lbl("Lead").weight, 600);
+    assert_eq!(find_end_lbl("Base").weight, 500);
+    assert_eq!(find_end_lbl("PeerRight").weight, 400);
+    assert_eq!(find_end_lbl("PeerRight").color, theme.muted_label_color);
+    assert_eq!(find_end_lbl("PeerEarly").weight, 400);
+    assert_eq!(find_end_lbl("PeerEarly").color, theme.muted_label_color);
+
+    // ChartTarget::Series preserves authored declaration index 0 for Lead even though painted last.
+    let has_lead_series_0 = out_reg.scene.primitives.iter().any(|p| {
+        let ChartPrimitive::ClipRect { children, .. } = p else {
+            return false;
+        };
+        children.iter().any(|child| {
+            matches!(
+                child,
+                ChartPrimitive::Tagged {
+                    tag: crate::charts::tag::ChartTag::Target {
+                        target: ChartTarget::Series { series_index: 0 },
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+    });
+    assert!(has_lead_series_0);
+
+    // 2. Sparse markerPlacement edge cases:
+    //    - 1-point series with Endpoints emits 1 marker (no duplicate)
+    //    - interior nulls `[10, null, 30, null, 50]` with Endpoints under BOTH Break and Connect emits
+    //      strictly 2 markers at indices 0 and 4 (never at interior gap edge 2!)
+    //    - out-of-domain endpoint under explicit yLim is skipped without shifting inward.
+    for gap_mode in [LineGapMode::Break, LineGapMode::Connect] {
+        let sparse = MultiScenarioLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
+            categories: ["C0", "C1", "C2", "C3", "C4"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            series: vec![
+                LineSeriesInput {
+                    name: "SparseEndpoints".to_owned(),
+                    values: vec![Some(20.0), None, Some(50.0), None, Some(80.0)],
+                    color: Some(c_pri),
+                    line_style: None,
+                    marker: SeriesMarker::Circle,
+                    emphasis: SeriesEmphasis::Secondary,
+                    marker_placement: Some(MarkerPlacement::Endpoints),
+                },
+                LineSeriesInput {
+                    name: "OnePt".to_owned(),
+                    values: vec![None, None, Some(40.0), None, None],
+                    color: Some(c_sec),
+                    line_style: None,
+                    marker: SeriesMarker::Square,
+                    emphasis: SeriesEmphasis::Secondary,
+                    marker_placement: Some(MarkerPlacement::Endpoints),
+                },
+                LineSeriesInput {
+                    name: "OobLast".to_owned(),
+                    values: vec![Some(30.0), Some(40.0), Some(150.0), None, None],
+                    color: Some(rgb(180, 20, 20)),
+                    line_style: None,
+                    marker: SeriesMarker::Diamond,
+                    emphasis: SeriesEmphasis::Secondary,
+                    marker_placement: Some(MarkerPlacement::Last),
+                },
+            ],
+            forecast_start: None,
+            axis_label: None,
+            value_fmt: None,
+            y_lim: Some((0.0, 100.0)),
+            domain_mode: None,
+            gap_mode,
+            end_labels: EndLabelMode::None,
+            category_tick_step: None,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            chrome: CartesianChrome::default(),
+            marks: Vec::new(),
+        };
+        let out_sp = render_multi_scenario_lines(&sparse, reg_vp, &theme, &shaper).unwrap();
+        let clipped_sp = clipped_children_for_plot(&out_sp.scene.primitives, out_sp.scene.plot_box);
+        let circles = clipped_sp
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Circle { .. }))
+            .count();
+        let squares = clipped_sp
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Rect { .. }))
+            .count();
+        let diamonds = clipped_sp
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::Polygon { points, .. } if points.len() == 4))
+            .count();
+        assert_eq!(
+            circles, 2,
+            "{gap_mode:?}: Endpoints on [20,null,50,null,80] must emit 2 markers"
+        );
+        assert_eq!(
+            squares, 1,
+            "{gap_mode:?}: 1-point Endpoints must emit 1 marker"
+        );
+        assert_eq!(
+            diamonds, 0,
+            "{gap_mode:?}: OOB Last endpoint must emit 0 markers without shifting inward"
+        );
+    }
+
+    // 3. Pass 3 rejects marker: None + explicit markerPlacement.
+    let mut bad = spec;
+    bad.series[0].marker = SeriesMarker::None;
+    bad.series[0].marker_placement = Some(MarkerPlacement::Endpoints);
+    assert!(matches!(
+        render_multi_scenario_lines(&bad, reg_vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "series",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn custom_theme_line_widths_apply_to_regular_compact_and_cap_legend_swatches() {
+    use crate::charts::{CartesianChrome, ChartLineWidthScale, ChartLineWidths, SeriesEmphasis};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let mut theme = sample_theme();
+    theme.line_widths = ChartLineWidths {
+        regular: ChartLineWidthScale {
+            primary: pt(4.0),
+            secondary: pt(2.2),
+            muted: pt(1.2),
+        },
+        compact: ChartLineWidthScale {
+            primary: pt(2.2),
+            secondary: pt(1.5),
+            muted: pt(0.9),
+        },
+    };
+
+    let spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
+        categories: ["Q1", "Q2", "Q3", "Q4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        series: vec![
+            LineSeriesInput {
+                name: "Lead".to_owned(),
+                values: vec![Some(50.0), Some(65.0), Some(78.0), Some(90.0)],
+                color: Some(rgb(30, 58, 138)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Primary,
+                marker_placement: None,
+            },
+            LineSeriesInput {
+                name: "Base".to_owned(),
+                values: vec![Some(30.0), Some(40.0), Some(48.0), Some(55.0)],
+                color: Some(rgb(16, 185, 129)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Secondary,
+                marker_placement: None,
+            },
+            LineSeriesInput {
+                name: "Peer".to_owned(),
+                values: vec![Some(15.0), Some(20.0), Some(24.0), Some(28.0)],
+                color: Some(rgb(100, 116, 139)),
+                line_style: None,
+                marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Muted,
+                marker_placement: None,
+            },
+        ],
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: None,
+        y_lim: Some((0.0, 100.0)),
+        domain_mode: None,
+        gap_mode: LineGapMode::Break,
+        end_labels: EndLabelMode::None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: CartesianChrome::default(),
+        marks: Vec::new(),
+    };
+
+    let reg_vp = ChartViewport::new(pt(460.0), pt(250.0)).unwrap();
+    let cmp_vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
+
+    for (vp, expected_strokes) in [
+        (reg_vp, vec![1.2_f32, 2.2_f32, 4.0_f32]),
+        (cmp_vp, vec![0.9_f32, 1.5_f32, 2.2_f32]),
+    ] {
+        let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let strokes: Vec<f32> =
+            clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box)
+                .iter()
+                .filter_map(|p| match p {
+                    ChartPrimitive::Path {
+                        stroke: Some(s), ..
+                    } => Some(s.width.get()),
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(strokes, expected_strokes);
+
+        // Legend swatches use `regular` widths capped at `3.0pt` in declaration order [Lead(3.0), Base(2.2), Peer(1.2)].
+        let swatches: Vec<f32> = iter_unclipped_leaves(&out.scene.primitives)
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if start.y == end.y
+                        && start.y.get() < out.scene.plot_box.y().get()
+                        && (end.x.get() - start.x.get() - 16.0).abs() < 1e-2 =>
+                {
+                    Some(stroke.width.get())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(swatches, vec![3.0_f32, 2.2_f32, 1.2_f32]);
+    }
 }

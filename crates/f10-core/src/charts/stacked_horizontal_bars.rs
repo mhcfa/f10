@@ -9,11 +9,12 @@ use crate::charts::bars::{
     StackSign, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, accumulate_stacked_bars,
     box_legend_entries, compute_bar_label_headroom, emit_horizontal_bar_label,
     premeasure_horizontal_bar_labels, premeasure_segment_labels, prepare_bar_series,
-    resolve_bar_label, stacked_collision_prefix, try_emit_inside_segment_label,
+    resolve_bar_label, resolve_override_or_format, stacked_collision_prefix,
+    try_emit_inside_segment_label, validate_optional_label_overrides,
 };
 use crate::charts::cartesian::{
-    CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode, ZeroBaselinePolicy,
-    render_cartesian_frame_with_premeasured,
+    CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
+    ZeroBaselinePolicy, render_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, ChartMark,
@@ -46,9 +47,11 @@ pub struct StackedHorizontalBarsInput {
     pub value_fmt: Option<ValueFormatSpec>,
     pub x_lim: Option<(f64, f64)>,
     pub show_totals: bool,
+    pub total_labels: Option<Vec<Option<String>>>,
     pub segment_labels: SegmentLabelMode,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub marks: Vec<ChartMark>,
 }
 
@@ -83,7 +86,24 @@ pub fn render_stacked_horizontal_bars(
     )?;
 
     let resolved_vp = theme.resolve_viewport(viewport)?;
-    let prepared_series = prepare_bar_series(&spec.series, spec.categories.len(), theme)?;
+    let prepared_series = prepare_bar_series(
+        &spec.series,
+        spec.categories.len(),
+        theme,
+        match spec.segment_labels {
+            SegmentLabelMode::Fit => true,
+            SegmentLabelMode::None => false,
+        },
+        "series value_labels require segment_labels = Fit",
+    )?;
+    validate_optional_label_overrides(
+        "total_labels",
+        "total_labels",
+        spec.total_labels.as_deref(),
+        spec.categories.len(),
+        spec.show_totals,
+        "total_labels cannot be set when show_totals is false",
+    )?;
 
     let stacked = accumulate_stacked_bars(
         spec.categories.len(),
@@ -114,25 +134,37 @@ pub fn render_stacked_horizontal_bars(
         left_pad,
         right_pad,
         labels: premeasured_labels,
+        demands: _,
         missing_glyphs: mut premeasured_missing_glyphs,
     } = if spec.show_totals {
         premeasure_horizontal_bar_labels(
             spec.x_lim,
+            0.0,
             stacked.net_totals.len(),
             resolved_vp,
             theme,
             fonts,
             |_| {
                 let value_fmt = spec.value_fmt.as_ref();
+                let total_overrides = spec.total_labels.as_deref();
                 stacked
                     .pos_sums
                     .iter()
                     .zip(&stacked.neg_sums)
                     .zip(&stacked.net_totals)
-                    .map(move |((&pos_sum, &neg_sum), &net_total)| {
+                    .enumerate()
+                    .map(move |(c_idx, ((&pos_sum, &neg_sum), &net_total))| {
+                        let placement = total_label_placement(pos_sum, neg_sum);
+                        let anchor_val = match placement {
+                            HorizontalLabelPlacement::Left => neg_sum,
+                            HorizontalLabelPlacement::Right => pos_sum,
+                        };
                         Ok(PremeasureHorizontalLabelEntry {
-                            text: format_number(net_total, value_fmt)?,
-                            placement: total_label_placement(pos_sum, neg_sum),
+                            text: resolve_override_or_format(total_overrides, c_idx, || {
+                                Ok(format_number(net_total, value_fmt)?)
+                            })?,
+                            anchor_val,
+                            placement,
                             weight: TOTAL_LABEL_WEIGHT,
                         })
                     })
@@ -181,6 +213,7 @@ pub fn render_stacked_horizontal_bars(
         legend_entries,
         legend_loc,
         legend_ncol: spec.legend_ncol,
+        chrome: spec.chrome,
         top_pad: Pt::ZERO,
         bottom_pad: Pt::ZERO,
         right_pad,
@@ -242,15 +275,16 @@ pub fn render_stacked_horizontal_bars(
                 ..total_label_style
             };
 
-            let mut segment_occluders = match spec.segment_labels {
+            let segment_occluders = match spec.segment_labels {
                 SegmentLabelMode::None => Vec::new(),
-                SegmentLabelMode::Fit => collect_fixed_mark_marker_obstacles(ctx, &spec.marks)?,
+                SegmentLabelMode::Fit => {
+                    let mut obs = collect_fixed_mark_marker_obstacles(ctx, &spec.marks)?;
+                    if let Some(legend_card) = ctx.legend_card_box {
+                        obs.push(Aabb::from_rect(legend_card));
+                    }
+                    obs
+                }
             };
-            if spec.segment_labels == SegmentLabelMode::Fit
-                && let Some(legend_card) = ctx.legend_card_box
-            {
-                segment_occluders.push(Aabb::from_rect(legend_card));
-            }
 
             let mut label_boxes = Vec::new();
             let mut label_hosts: Vec<PrimaryBarLabelHost> = Vec::new();
@@ -345,9 +379,15 @@ pub fn render_stacked_horizontal_bars(
                     let did_label = match spec.segment_labels {
                         SegmentLabelMode::None => false,
                         SegmentLabelMode::Fit => {
-                            let (text, metrics) = resolve_bar_label(
+                            let measured = resolve_bar_label(
                                 premeasured_segments.get(c_idx, s_idx),
-                                || Ok(format_number(val, spec.value_fmt.as_ref())?),
+                                || {
+                                    resolve_override_or_format(
+                                        s.value_labels.as_deref(),
+                                        c_idx,
+                                        || Ok(format_number(val, spec.value_fmt.as_ref())?),
+                                    )
+                                },
                                 ctx,
                                 &segment_label_style,
                             )?;
@@ -357,8 +397,7 @@ pub fn render_stacked_horizontal_bars(
                                     vis_aabb: drawn_rect,
                                     seg_obs_idx,
                                     seg_color: s.color,
-                                    text,
-                                    metrics,
+                                    measured,
                                     occluders: &segment_occluders,
                                     target: seg_target,
                                 },
@@ -435,9 +474,13 @@ pub fn render_stacked_horizontal_bars(
                 );
 
                 if spec.show_totals {
-                    let (text, metrics) = resolve_bar_label(
+                    let measured = resolve_bar_label(
                         premeasured_labels.get(c_idx),
-                        || Ok(format_number(net_total, spec.value_fmt.as_ref())?),
+                        || {
+                            resolve_override_or_format(spec.total_labels.as_deref(), c_idx, || {
+                                Ok(format_number(net_total, spec.value_fmt.as_ref())?)
+                            })
+                        },
                         ctx,
                         &total_label_style,
                     )?;
@@ -460,7 +503,7 @@ pub fn render_stacked_horizontal_bars(
                             y: bar_cy,
                             inner_obstacle_x: None,
                         },
-                        metrics,
+                        metrics: measured.block,
                         color: ctx.theme.label_color,
                     }));
                     emit_horizontal_bar_label(
@@ -470,9 +513,9 @@ pub fn render_stacked_horizontal_bars(
                             anchor_val,
                             placement,
                             weight: TOTAL_LABEL_WEIGHT,
+                            extra_offset_pt: 0.0,
                             x_field: "total_label.x",
-                            text,
-                            metrics,
+                            measured,
                             target: ChartTarget::StackCategory {
                                 category_index: c_idx,
                             },

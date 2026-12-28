@@ -18,34 +18,40 @@ mod xy;
 
 use crate::charts::bars::ClusterSlotLayout;
 use crate::charts::cartesian::{
-    CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendSwatch,
+    CartesianPlotContext, ChartLegendLoc, ChartOrientation, LegendEntry, LegendLineStroke,
+    LegendSwatch,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
+use crate::charts::multi_scenario_lines::series::validate_series_marker_placement;
+use crate::charts::scales::{
+    normalize_f64_zero, validate_chart_text, validate_multiline_chart_text,
+};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList, LabeledRect,
 };
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
+use crate::spec::{
+    CalloutLeaderStyle, CalloutPointer, CalloutStyle, GrowthArrowStyle, LineInterpolation,
+    MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker, StrokeStyle, ValueDomainMode,
+};
 pub(crate) use crate::spec::{CategoryLinePosition, MarkLabelPlacement};
-use crate::spec::{Rgba, SeriesMarker, StrokeStyle, ValueDomainMode};
 
 pub(crate) use self::bar_label::{
     BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, LabelBackdrop,
     PrimaryBarLabelHost, PrimaryLabelEntry,
 };
-pub(crate) use self::callout::callout_dot_outer_radius_pt;
+pub(crate) use self::callout::{callout_dot_outer_radius_pt, callout_has_anchor_visual};
 use self::collision::{BarLabelCollisionContext, detect_chart_label_collisions};
-use self::common::PlotCanvas;
 pub(crate) use self::common::{
-    collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
+    PlotCanvas, collect_hard_obstacles, collect_xy_hard_obstacles, mark_label_gap_pt,
 };
 #[cfg(feature = "pptx")]
 pub(crate) use self::geom::liang_barsky_clip;
-pub(crate) use self::geom::{
-    Aabb, AreaTrapezoid, Segment2D, SeriesObstacles, segment_intersects_aabb,
-};
 #[cfg(test)]
-pub(crate) use self::geom::{segment_interior_overlap_length, segments_intersect};
+pub(crate) use self::geom::segment_interior_overlap_length;
+pub(crate) use self::geom::{
+    Aabb, AreaTrapezoid, Segment2D, SeriesObstacles, segment_intersects_aabb, segments_intersect,
+};
 pub(crate) use self::growth_arrow::{
     GrowthArrowPadOptions, GrowthArrowPrimaryLabels, apply_growth_arrow_frame_pads,
 };
@@ -57,7 +63,8 @@ pub(crate) use self::point_marker::{
     point_marker_label_candidates,
 };
 pub(crate) use self::reference_line::{
-    REF_LINE_AVOID_PAD_PT, count_vertical_ref_line_crossings, ref_line_stroke_width_pt,
+    REF_LINE_AVOID_PAD_PT, REF_LINE_WIDTH_REGULAR, count_vertical_ref_line_crossings,
+    ref_line_stroke_width_pt,
 };
 use self::render::render_overlay_marks;
 pub(crate) use self::scoring::{
@@ -151,10 +158,13 @@ pub struct CalloutMark {
     pub value: f64,
     pub text: String,
     pub color: Option<Rgba>,
+    pub style: CalloutStyle,
+    pub leader_style: CalloutLeaderStyle,
+    pub pointer: CalloutPointer,
 }
 
 /// Bound stepped growth/delta bracket overlay mark spanning `(start_index, start_value)` to
-/// `(end_index, end_value)` with an arrowhead terminating at the end anchor and a bordered pill label.
+/// `(end_index, end_value)` with an arrowhead terminating at the end anchor and a pill or plain label.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GrowthArrowMark {
     pub start_index: usize,
@@ -165,6 +175,7 @@ pub struct GrowthArrowMark {
     pub end_value: f64,
     pub label: String,
     pub color: Option<Rgba>,
+    pub style: GrowthArrowStyle,
 }
 
 /// Bound axis binding for a `lineOverlay` mark (`Primary` or `Secondary` right-hand Y-axis).
@@ -187,7 +198,10 @@ pub struct LineOverlayMark {
     pub label: Option<String>,
     pub color: Option<Rgba>,
     pub line_style: Option<StrokeStyle>,
+    pub interpolation: LineInterpolation,
     pub marker: SeriesMarker,
+    pub emphasis: SeriesEmphasis,
+    pub marker_placement: Option<MarkerPlacement>,
     pub show_values: bool,
 }
 
@@ -313,6 +327,7 @@ pub(super) fn reference_line_legend_entry(
         swatch: LegendSwatch::Line {
             style: line_style.unwrap_or(StrokeStyle::Dashed),
             marker: None,
+            stroke: LegendLineStroke::Fixed(REF_LINE_WIDTH_REGULAR),
         },
     })
 }
@@ -423,6 +438,7 @@ pub fn collect_mark_legend_entries(marks: &[ChartMark], theme: &ChartTheme) -> V
                         swatch: LegendSwatch::Line {
                             style: style.line_style,
                             marker: style.marker,
+                            stroke: LegendLineStroke::Emphasis(style.emphasis),
                         },
                     });
                 }
@@ -709,7 +725,7 @@ pub(crate) fn validate_marks(
             ChartMark::Callout(co) => {
                 validate_mark_slot(idx, "category_index", co.category_index, category_count)?;
                 validate_mark_finite_f64(idx, "value", co.value)?;
-                validate_chart_text("marks", &format!("marks[{idx}].text"), &co.text)?;
+                validate_multiline_chart_text("marks", &format!("marks[{idx}].text"), &co.text)?;
             }
             ChartMark::GrowthArrow(ga) => {
                 validate_mark_slot(idx, "start_index", ga.start_index, category_count)?;
@@ -855,6 +871,12 @@ pub(crate) fn validate_marks(
                 if let Some(text) = lo.label.as_deref() {
                     validate_chart_text("marks", &format!("marks[{idx}].label"), text)?;
                 }
+                validate_series_marker_placement(
+                    "marks",
+                    &format!("marks[{idx}]"),
+                    lo.marker,
+                    lo.marker_placement,
+                )?;
             }
         }
     }
@@ -877,43 +899,49 @@ impl AxisLimitKind {
     }
 }
 
-/// Read-only collection of fixed in-plot mark obstacles (`pointMarker` clamped optical AABBs,
-/// `lineOverlay` clamped optical marker AABBs, and unclamped in-domain `callout` anchor-dot bounds
-/// `[ax ± dot_r, ay ± dot_r]`) used to pre-filter `"fit"` inside-segment labels without mutating
-/// `ctx.clip_state`.
-///
-/// Whenever `marks` contains at least one `lineOverlay`, every collected obstacle is expanded
-/// vertically by `label_backdrop_pad_y_pt(is_compact)` so polyline-crossed `FixedInside`
-/// `calloutFill` backdrop pills neither paint over nearby markers nor expand `hard_obstacles` into
-/// adjacent `callout` anchor dots.
-///
-/// Allocates zero heap memory when `marks` contains no in-domain `pointMarker`, `lineOverlay`
-/// marker, or `callout`.
-pub(crate) fn collect_fixed_mark_marker_obstacles(
-    ctx: &CartesianPlotContext<'_>,
+/// Scale-parameterized inputs for `collect_fixed_mark_marker_obstacles_from_scales`.
+#[derive(Clone, Copy)]
+pub(super) struct FixedMarkObstacleScales<'a> {
+    pub(super) orientation: ChartOrientation,
+    pub(super) is_compact: bool,
+    pub(super) theme: &'a ChartTheme,
+    pub(super) plot_aabb: Aabb,
+    pub(super) category_scale: &'a crate::charts::scales::BandScale,
+    pub(super) primary_scale: &'a crate::charts::scales::LinearScale,
+    pub(super) secondary_scale: Option<&'a crate::charts::scales::LinearScale>,
+}
+
+/// Shared scale-parameterized fixed mark marker obstacle collector (in-domain `pointMarker`
+/// clamped AABBs, `lineOverlay` clamped optical marker AABBs, and in-domain `callout` anchor-dot
+/// bounds strictly when `callout_has_anchor_visual(co.style, co.pointer)`), without mutating
+/// clip state.
+pub(super) fn collect_fixed_mark_marker_obstacles_from_scales(
+    scales: FixedMarkObstacleScales<'_>,
     marks: &[ChartMark],
 ) -> Result<Vec<Aabb>, ChartError> {
     let mut obstacles = Vec::new();
-    let is_compact = ctx.resolved_viewport.is_compact;
-    let plot_aabb = Aabb::from_rect(ctx.plot_box);
-    let pm_radius = point_marker::point_marker_radius_f64(is_compact);
-    let line_marker_radius =
-        crate::charts::multi_scenario_lines::series::line_marker_radius_pt(is_compact);
-    let callout_dot_r = callout_dot_outer_radius_pt(is_compact);
+    let pm_radius = point_marker::point_marker_radius_f64(scales.is_compact);
+    let callout_dot_r = callout_dot_outer_radius_pt(scales.is_compact);
     let mut line_overlay_idx = 0_usize;
 
     for mark in marks {
         match mark {
             ChartMark::PointMarker(pm) => {
-                if let Some((ax_pt, ay_pt)) = common::resolve_in_domain_mark_anchor(
-                    ctx,
+                if let Some((ax_pt, ay_pt)) = common::resolve_in_domain_mark_anchor_from_scales(
+                    scales.orientation,
+                    scales.category_scale,
+                    scales.primary_scale,
                     "pointMarker",
                     pm.category_index,
                     pm.value,
                 )? {
                     let shape = pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE);
                     if let Some(aabb) = point_marker::point_marker_obstacle_aabb(
-                        shape, ax_pt, ay_pt, pm_radius, plot_aabb,
+                        shape,
+                        ax_pt,
+                        ay_pt,
+                        pm_radius,
+                        scales.plot_aabb,
                     ) {
                         obstacles.push(aabb);
                     }
@@ -922,18 +950,21 @@ pub(crate) fn collect_fixed_mark_marker_obstacles(
             ChartMark::LineOverlay(lo) => {
                 let overlay_idx = line_overlay_idx;
                 line_overlay_idx += 1;
-                line_overlay::collect_line_overlay_fixed_marker_obstacles(
-                    ctx,
+                line_overlay::collect_line_overlay_fixed_marker_obstacles_from_scales(
+                    scales,
                     lo,
                     overlay_idx,
-                    line_marker_radius,
-                    plot_aabb,
                     &mut obstacles,
                 )?;
             }
             ChartMark::Callout(co) => {
-                if let Some((ax_pt, ay_pt)) = common::resolve_in_domain_mark_anchor(
-                    ctx,
+                if !callout_has_anchor_visual(co.style, co.pointer) {
+                    continue;
+                }
+                if let Some((ax_pt, ay_pt)) = common::resolve_in_domain_mark_anchor_from_scales(
+                    scales.orientation,
+                    scales.category_scale,
+                    scales.primary_scale,
                     "callout",
                     co.category_index,
                     co.value,
@@ -956,13 +987,43 @@ pub(crate) fn collect_fixed_mark_marker_obstacles(
     }
 
     if line_overlay_idx > 0 {
-        let pad_y = label_backdrop_pad_y_pt(is_compact);
+        let pad_y = label_backdrop_pad_y_pt(scales.is_compact);
         for obs in &mut obstacles {
             *obs = obs.expand(0.0, pad_y);
         }
     }
 
     Ok(obstacles)
+}
+
+/// Collects fixed overlay marker obstacles (clamped in-domain `pointMarker` optical AABBs,
+/// `lineOverlay` clamped optical marker AABBs, and unclamped in-domain `callout` anchor-dot bounds
+/// `[ax ± dot_r, ay ± dot_r]` when `callout_has_anchor_visual(co.style, co.pointer)`) used to
+/// pre-filter inside-bar and inside-segment labels without mutating `ctx.clip_state`.
+///
+/// Whenever `marks` contains at least one `lineOverlay`, every collected obstacle is expanded
+/// vertically by `label_backdrop_pad_y_pt(is_compact)` so polyline-crossed `FixedInside`
+/// `calloutFill` backdrop pills neither paint over nearby markers nor expand `hard_obstacles` into
+/// adjacent `callout` anchor dots.
+///
+/// Allocates zero heap memory when `marks` contains no in-domain `pointMarker`, `lineOverlay`
+/// marker, or anchored `callout`.
+pub(crate) fn collect_fixed_mark_marker_obstacles(
+    ctx: &CartesianPlotContext<'_>,
+    marks: &[ChartMark],
+) -> Result<Vec<Aabb>, ChartError> {
+    collect_fixed_mark_marker_obstacles_from_scales(
+        FixedMarkObstacleScales {
+            orientation: ctx.orientation,
+            is_compact: ctx.resolved_viewport.is_compact,
+            theme: ctx.theme,
+            plot_aabb: Aabb::from_rect(ctx.plot_box),
+            category_scale: ctx.category_scale,
+            primary_scale: ctx.value_scale,
+            secondary_scale: ctx.secondary_value_scale,
+        },
+        marks,
+    )
 }
 
 /// Renders overlay marks, propagates explicit-limit `ChartClipState::Clipped`, and appends any
@@ -1066,6 +1127,7 @@ mod fixed_obstacle_and_pill_tests {
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
+            chrome: crate::charts::cartesian::CartesianChrome::default(),
             top_pad: Pt::ZERO,
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
@@ -1125,7 +1187,10 @@ mod fixed_obstacle_and_pill_tests {
                     label: None,
                     color: None,
                     line_style: None,
+                    interpolation: LineInterpolation::Linear,
                     marker: SeriesMarker::Auto,
+                    emphasis: SeriesEmphasis::Secondary,
+                    marker_placement: None,
                     show_values: false,
                 }),
                 ChartMark::LineOverlay(LineOverlayMark {
@@ -1139,7 +1204,10 @@ mod fixed_obstacle_and_pill_tests {
                     label: None,
                     color: None,
                     line_style: None,
+                    interpolation: LineInterpolation::Linear,
                     marker: SeriesMarker::Auto,
+                    emphasis: SeriesEmphasis::Secondary,
+                    marker_placement: None,
                     show_values: false,
                 }),
                 ChartMark::Callout(CalloutMark {
@@ -1147,6 +1215,9 @@ mod fixed_obstacle_and_pill_tests {
                     value: 100.0, // unclamped dot extending above plot_box top
                     text: "Peak".to_owned(),
                     color: None,
+                    style: CalloutStyle::Card,
+                    leader_style: CalloutLeaderStyle::Straight,
+                    pointer: CalloutPointer::None,
                 }),
             ];
             let obs = collect_fixed_mark_marker_obstacles(ctx, &marks)?;
@@ -1230,6 +1301,7 @@ mod fixed_obstacle_and_pill_tests {
             legend_entries: Vec::new(),
             legend_loc: None,
             legend_ncol: None,
+            chrome: crate::charts::cartesian::CartesianChrome::default(),
             top_pad: Pt::ZERO,
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
@@ -1288,7 +1360,10 @@ mod fixed_obstacle_and_pill_tests {
                 label: None,
                 color: Some(rgb(220, 38, 38)),
                 line_style: None,
+                interpolation: LineInterpolation::Linear,
                 marker: SeriesMarker::None,
+                emphasis: SeriesEmphasis::Secondary,
+                marker_placement: None,
                 show_values: false,
             })];
             let mut label_boxes = vec![PrimaryLabelEntry::new(

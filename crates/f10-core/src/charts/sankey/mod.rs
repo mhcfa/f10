@@ -8,7 +8,7 @@ use crate::charts::legend::{
     FrameMargins, ViewportDensity, clamp_plot_box, format_chart_too_small_message,
     format_too_small_axis,
 };
-use crate::charts::scales::validate_chart_text;
+use crate::charts::scales::{validate_chart_text, validate_multiline_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartSankeyStats,
     ChartScene, ChartViewport, pt_non_neg_from_f64,
@@ -107,7 +107,7 @@ pub fn render_sankey(
     let mut topo_stages: Vec<Vec<SankeyTopoNode<'_>>> = Vec::with_capacity(spec.stages.len());
     for (s_idx, stage) in spec.stages.iter().enumerate() {
         if let Some(label) = stage.label.as_deref() {
-            validate_chart_text("stages", &format!("stages[{s_idx}].label"), label)?;
+            validate_multiline_chart_text("stages", &format!("stages[{s_idx}].label"), label)?;
         }
         if stage.nodes.is_empty() {
             return Err(ChartError::InvalidInput {
@@ -122,7 +122,7 @@ pub fn render_sankey(
                 &format!("stages[{s_idx}].nodes[{n_idx}].id"),
                 &node.id,
             )?;
-            validate_chart_text(
+            validate_multiline_chart_text(
                 "stages",
                 &format!("stages[{s_idx}].nodes[{n_idx}].label"),
                 &node.label,
@@ -187,7 +187,7 @@ pub fn render_sankey(
     // return so `MISSING_GLYPH` parity holds identically on readable and too-small viewports.
     let mut missing_glyphs = Vec::new();
     let headers =
-        measure_stage_headers(&spec.stages, &family_refs, typo, fonts, &mut missing_glyphs);
+        measure_stage_headers(&spec.stages, &family_refs, typo, fonts, &mut missing_glyphs)?;
     let node_labels = format_and_measure_node_labels(
         spec,
         &topo,
@@ -488,6 +488,7 @@ pub fn render_sankey(
             domains: None,
             category_ticks: None,
             legend: None,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,
@@ -531,6 +532,7 @@ fn too_small_output(
             domains: None,
             category_ticks: None,
             legend: None,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,

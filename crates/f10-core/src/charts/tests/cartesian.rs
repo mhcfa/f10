@@ -6,8 +6,9 @@ use super::{
 };
 use crate::charts::{
     BandScale, CartesianFrameSpec, ChartDiagnostic, ChartError, ChartLegendLoc, ChartMarkerShape,
-    ChartOrientation, ChartPrimitive, ChartViewport, LegendEntry, LegendSwatch, ValueDomainMode,
-    render_cartesian_frame, render_cartesian_frame_with, solve_plot_box, solve_value_domain,
+    ChartOrientation, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
+    LegendEntry, LegendSwatch, ValueDomainMode, render_cartesian_frame,
+    render_cartesian_frame_with, solve_plot_box, solve_value_domain,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -234,6 +235,9 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dotted,
                     marker: None,
+                    stroke: crate::charts::LegendLineStroke::Emphasis(
+                        crate::spec::SeriesEmphasis::Secondary,
+                    ),
                 },
             },
         ],
@@ -243,6 +247,7 @@ fn scenario_4_vertical_and_horizontal_plot_box_tnum_forecast_cliprect_legends_an
         bottom_pad: Pt::ZERO,
         right_pad: pt(12.0),
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let horiz_out = render_cartesian_frame(&horiz_spec, viewport, &theme, &shaper).unwrap();
     assert!(horiz_out.diagnostics.is_empty());
@@ -740,6 +745,7 @@ fn regression_horizontal_left_tick_overhang_keeps_all_x_ticks_on_canvas() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let solved = solve_plot_box(&spec, viewport, &theme, &shaper).unwrap();
@@ -903,6 +909,7 @@ fn c03_scenario_1_left_pad_and_horizontal_margin_right_max() {
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
         left_pad: Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let solved_zero = solve_plot_box(&base_horiz, viewport, &theme, &shaper).unwrap();
@@ -1800,6 +1807,9 @@ fn c07_scenarios_4_5_and_9_secondary_right_axis_geometry_tinting_guard_and_diagn
         swatch: LegendSwatch::Line {
             style: StrokeStyle::Solid,
             marker: Some(ChartMarkerShape::Circle),
+            stroke: crate::charts::LegendLineStroke::Emphasis(
+                crate::spec::SeriesEmphasis::Secondary,
+            ),
         },
     }];
     let with_sec_narrow_spec = {
@@ -2148,4 +2158,635 @@ fn category_tick_step_rejects_horizontal_filters_rendering_skips_missing_glyphs_
             .any(|d| d.code == DiagnosticCode::ChartTooSmall)
     );
     assert_eq!(out_small.scene.category_ticks, None);
+}
+
+#[test]
+fn editorial_tier_1a_scenario_2_cartesian_value_axis_hiding_margin_reclamation_and_no_phantom_missing_glyph()
+ {
+    use crate::charts::{CartesianChrome, ChartVisibility, SecondaryValueAxisSpec, XAxisPosition};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(240.0)).unwrap();
+
+    // 1. Vertical valueAxis: Hidden with unmapped glyph in valueFmt -> zero primary Y ticks,
+    //    zero phantom MISSING_GLYPH, plot_box.x shifts to pad_outer + left_pad, axisLabel tracks plot_box.x.
+    let mut vert = base_vertical_spec();
+    vert.forecast_start = None;
+    vert.legend_entries.clear();
+    vert.legend_loc = Some(ChartLegendLoc::None);
+    vert.axis_label = Some("$ millions".to_owned());
+    vert.value_fmt = Some(ValueFormatSpec::parse("\u{4E00}{:.0f}").unwrap());
+    vert.left_pad = pt(10.0);
+    vert.chrome = CartesianChrome {
+        value_axis: ChartVisibility::Hidden,
+        ..CartesianChrome::default()
+    };
+    let out_v = render_cartesian_frame(&vert, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_v.diagnostics.is_empty(),
+        "hidden primary valueAxis must not emit phantom MISSING_GLYPH: {:?}",
+        out_v.diagnostics
+    );
+    assert!(
+        (f64::from(out_v.scene.plot_box.x().get()) - (6.0 + 10.0)).abs() < 1e-3,
+        "vertical hidden valueAxis plot_box.x must reclaim to pad_outer + left_pad (got {})",
+        out_v.scene.plot_box.x().get()
+    );
+    let primary_y_ticks: Vec<_> = out_v
+        .scene
+        .iter_leaves()
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Text(t)
+                    if t.anchor == ChartTextAnchor::End && t.baseline == ChartTextBaseline::CapCenter
+            )
+        })
+        .collect();
+    assert!(primary_y_ticks.is_empty());
+    let axis_lbl = out_v
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "$ millions" => Some(t),
+            _ => None,
+        })
+        .expect("expected preserved vertical axisLabel");
+    assert!(
+        (axis_lbl.position.x.get() - out_v.scene.plot_box.x().get()).abs() < 1e-3,
+        "vertical axisLabel must align with reclaimed plot_box.x"
+    );
+
+    // 2. Vertical valueAxis: Hidden with secondary_axis preserves right-hand secondary ticks & top_overhang.
+    let mut vert_sec = vert.clone();
+    vert_sec.left_pad = Pt::ZERO;
+    vert_sec.axis_label = None;
+    vert_sec.secondary_axis = Some(SecondaryValueAxisSpec {
+        domain_values: vec![0.1, 0.4],
+        domain_mode: ValueDomainMode::AutoFit,
+        explicit_lim: Some((0.0, 0.5)),
+        axis_label: Some("Margin".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+        color: theme.actual_color,
+    });
+    let out_vs = render_cartesian_frame(&vert_sec, vp, &theme, &shaper).unwrap();
+    assert!(out_vs.diagnostics.is_empty(), "{:?}", out_vs.diagnostics);
+    assert!((f64::from(out_vs.scene.plot_box.x().get()) - 6.0).abs() < 1e-3);
+    let sec_ticks: Vec<&str> = out_vs
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.anchor == ChartTextAnchor::Start
+                    && t.baseline == ChartTextBaseline::CapCenter
+                    && t.tnum =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!sec_ticks.is_empty(), "secondary ticks must stay rendered");
+    assert!(
+        out_vs.scene.plot_box.y().get() > 14.0,
+        "secondary tick top_overhang must still reserve space under secondary axisLabel"
+    );
+
+    // 3. Horizontal valueAxis: Hidden drops first/last tick overhang and uses axis_label_gap only
+    //    on both bottom and top xAxisPosition without phantom MISSING_GLYPH.
+    let horiz_vis = CartesianFrameSpec {
+        orientation: ChartOrientation::Horizontal,
+        categories: vec!["A".to_owned(), "B".to_owned()],
+        domain_values: vec![-1_000_000.0, 1_000_000.0],
+        extra_domain_values: Vec::new(),
+        domain_mode: ValueDomainMode::AutoFit,
+        explicit_lim: None,
+        band_padding: 0.34,
+        axis_label: Some("Share".to_owned()),
+        value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
+        secondary_axis: None,
+        forecast_start: None,
+        forecast_tick_color: None,
+        category_tick_step: None,
+        legend_entries: Vec::new(),
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        top_pad: Pt::ZERO,
+        bottom_pad: Pt::ZERO,
+        right_pad: Pt::ZERO,
+        left_pad: Pt::ZERO,
+        chrome: CartesianChrome::default(),
+    };
+    let mut horiz_hid = horiz_vis.clone();
+    horiz_hid.value_fmt = Some(ValueFormatSpec::parse("\u{4E00}{:,.0f}").unwrap());
+    horiz_hid.chrome.value_axis = ChartVisibility::Hidden;
+
+    let out_hv = render_cartesian_frame(&horiz_vis, vp, &theme, &shaper).unwrap();
+    let out_hh = render_cartesian_frame(&horiz_hid, vp, &theme, &shaper).unwrap();
+    assert!(out_hh.diagnostics.is_empty(), "{:?}", out_hh.diagnostics);
+    assert!(
+        out_hh.scene.plot_box.x().get() < out_hv.scene.plot_box.x().get(),
+        "horizontal hidden valueAxis must drop 0.5*first_tick_w left overhang"
+    );
+    assert!(
+        out_hh.scene.plot_box.right().unwrap().get() > out_hv.scene.plot_box.right().unwrap().get(),
+        "horizontal hidden valueAxis must drop 0.5*last_tick_w right overhang"
+    );
+    assert!(
+        out_hh.scene.plot_box.height().get() > out_hv.scene.plot_box.height().get(),
+        "horizontal hidden valueAxis must reclaim X tick height"
+    );
+    let share_bot = out_hh
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Share" => Some(t),
+            _ => None,
+        })
+        .expect("expected preserved bottom Share axisLabel");
+    assert!(
+        (share_bot.position.y.get() - (out_hh.scene.plot_box.bottom().unwrap().get() + 6.0)).abs()
+            < 1e-3,
+        "hidden bottom horizontal axisLabel must sit at plot_bottom + axis_label_gap (6pt)"
+    );
+
+    let mut horiz_hid_top = horiz_hid;
+    horiz_hid_top.chrome.x_axis_position = XAxisPosition::Top;
+    let out_hht = render_cartesian_frame(&horiz_hid_top, vp, &theme, &shaper).unwrap();
+    assert!(out_hht.diagnostics.is_empty(), "{:?}", out_hht.diagnostics);
+    let share_top = out_hht
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Share" => Some(t),
+            _ => None,
+        })
+        .expect("expected preserved top Share axisLabel");
+    assert!(
+        (share_top.position.y.get() - 6.0).abs() < 1e-3,
+        "hidden top horizontal axisLabel must sit at pad_outer (6pt)"
+    );
+}
+
+#[test]
+fn editorial_tier_1a_scenario_3_cartesian_gridlines_spines_zero_baseline_dedup_and_scene_anchor() {
+    use crate::charts::{CartesianChrome, ChartVisibility};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(400.0), pt(220.0)).unwrap();
+
+    for orientation in [ChartOrientation::Vertical, ChartOrientation::Horizontal] {
+        for (domain_name, lim) in [("zero_anchored", (0.0, 100.0)), ("signed", (-40.0, 60.0))] {
+            for axis_spine in [ChartVisibility::Visible, ChartVisibility::Hidden] {
+                for zero_baseline in [ChartVisibility::Visible, ChartVisibility::Hidden] {
+                    for gridlines in [ChartVisibility::Visible, ChartVisibility::Hidden] {
+                        let mut spec = base_vertical_spec();
+                        spec.orientation = orientation;
+                        spec.categories = vec!["A".to_owned(), "B".to_owned()];
+                        spec.domain_values = vec![lim.0, lim.1];
+                        spec.explicit_lim = Some(lim);
+                        spec.forecast_start = None;
+                        spec.legend_entries.clear();
+                        spec.legend_loc = Some(ChartLegendLoc::None);
+                        spec.axis_label = None;
+                        spec.value_fmt = None;
+                        spec.chrome = CartesianChrome {
+                            axis_spine,
+                            zero_baseline,
+                            gridlines,
+                            ..CartesianChrome::default()
+                        };
+
+                        let out = render_cartesian_frame(&spec, vp, &theme, &shaper).unwrap();
+                        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+
+                        // ChartScene.zero_baseline animation anchor is always populated on [min <= 0 <= max].
+                        assert!(
+                            out.scene.zero_baseline.is_some(),
+                            "{orientation:?}/{domain_name}: zero_baseline metadata must persist even when hidden"
+                        );
+
+                        let axis_lines = iter_unclipped_leaves(&out.scene.primitives)
+                            .filter(|p| {
+                                matches!(
+                                    p,
+                                    ChartPrimitive::Line { stroke, .. }
+                                        if stroke.color == theme.axis_color
+                                            && stroke.style == StrokeStyle::Solid
+                                )
+                            })
+                            .count();
+                        let grid_lines = iter_unclipped_leaves(&out.scene.primitives)
+                            .filter(|p| {
+                                matches!(
+                                    p,
+                                    ChartPrimitive::Line { stroke, .. }
+                                        if stroke.color == theme.grid_color
+                                )
+                            })
+                            .count();
+
+                        let expected_axis_lines = match (domain_name, axis_spine, zero_baseline) {
+                            // On [0, 100], spine and zero baseline coincide at 0.0 -> deduped to 1 when either visible.
+                            ("zero_anchored", ChartVisibility::Visible, _)
+                            | ("zero_anchored", _, ChartVisibility::Visible) => 1,
+                            ("zero_anchored", ChartVisibility::Hidden, ChartVisibility::Hidden) => {
+                                0
+                            }
+                            // On [-40, 60], spine is at -40 and zero baseline is at 0 -> independent lines.
+                            ("signed", ChartVisibility::Visible, ChartVisibility::Visible) => 2,
+                            ("signed", ChartVisibility::Visible, ChartVisibility::Hidden)
+                            | ("signed", ChartVisibility::Hidden, ChartVisibility::Visible) => 1,
+                            ("signed", ChartVisibility::Hidden, ChartVisibility::Hidden) => 0,
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(
+                            axis_lines, expected_axis_lines,
+                            "{orientation:?}/{domain_name}/spine={axis_spine:?}/zero={zero_baseline:?}"
+                        );
+
+                        if gridlines == ChartVisibility::Hidden {
+                            assert_eq!(grid_lines, 0);
+                        } else {
+                            let solved = solve_plot_box(&spec, vp, &theme, &shaper).unwrap();
+                            let skipped = solved
+                                .domain
+                                .ticks
+                                .iter()
+                                .filter(|&&t| {
+                                    let on_spine = axis_spine == ChartVisibility::Visible
+                                        && (t - solved.domain.min).abs() < 1e-9;
+                                    let on_zero =
+                                        zero_baseline == ChartVisibility::Visible && t.abs() < 1e-9;
+                                    on_spine || on_zero
+                                })
+                                .count();
+                            assert_eq!(
+                                grid_lines,
+                                solved.domain.ticks.len() - skipped,
+                                "{orientation:?}/{domain_name}/spine={axis_spine:?}/zero={zero_baseline:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn editorial_tier_1a_scenario_4_5_6_tick_marks_top_x_axis_tick_units_and_pass3_validation() {
+    use crate::charts::{
+        BarColorMode, BarSeriesInput, CartesianChrome, ChartVisibility, FootballFieldInput,
+        FootballFieldMode, FootballFieldRangeInput, GroupedHorizontalBarsInput,
+        HorizontalBarsInput, SecondaryValueAxisSpec, SegmentLabelMode, StackedHorizontalBarsInput,
+        TickUnitMode, XAxisPosition, render_football_field, render_grouped_horizontal_bars,
+        render_horizontal_bars, render_stacked_horizontal_bars,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let reg_vp = ChartViewport::new(pt(460.0), pt(240.0)).unwrap();
+    let cmp_vp = ChartViewport::new(pt(260.0), pt(170.0)).unwrap();
+
+    // 1. Vertical density-scaled tick marks (3.5pt regular / 2.5pt compact) respecting categoryTickStep.
+    for (vp, expected_len) in [(reg_vp, 3.5_f32), (cmp_vp, 2.5_f32)] {
+        let mut spec = base_vertical_spec();
+        spec.categories = ["C0", "C1", "C2", "C3", "C4", "C5"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        spec.domain_values = vec![0.0, 100.0];
+        spec.explicit_lim = Some((0.0, 100.0));
+        spec.forecast_start = None;
+        spec.legend_entries.clear();
+        spec.legend_loc = Some(ChartLegendLoc::None);
+        spec.axis_label = None;
+        spec.category_tick_step = NonZeroUsize::new(2);
+        spec.chrome = CartesianChrome {
+            tick_marks: ChartVisibility::Visible,
+            ..CartesianChrome::default()
+        };
+        let out = render_cartesian_frame(&spec, vp, &theme, &shaper).unwrap();
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let plot_bot = out.scene.plot_box.bottom().unwrap().get();
+        let ticks: Vec<_> = iter_unclipped_leaves(&out.scene.primitives)
+            .filter_map(|p| match p {
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (start.x.get() - end.x.get()).abs() < 1e-4
+                        && (start.y.get() - plot_bot).abs() < 1e-3 =>
+                {
+                    Some(end.y.get() - start.y.get())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ticks.len(), 3, "step=2 across 6 categories -> 3 tick marks");
+        for len in ticks {
+            assert!(
+                (len - expected_len).abs() < 1e-3,
+                "expected tick mark length {expected_len}, got {len}"
+            );
+        }
+    }
+
+    // 2. Pass 3 validate_frame_spec rejects vertical xAxisPosition::Top and horizontal hidden+tickMarks.
+    let mut bad_vert_top = base_vertical_spec();
+    bad_vert_top.chrome.x_axis_position = XAxisPosition::Top;
+    assert!(matches!(
+        solve_plot_box(&bad_vert_top, reg_vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "chrome.x_axis_position",
+            ..
+        })
+    ));
+
+    let mut bad_horiz_tm = base_vertical_spec();
+    bad_horiz_tm.orientation = ChartOrientation::Horizontal;
+    bad_horiz_tm.chrome.value_axis = ChartVisibility::Hidden;
+    bad_horiz_tm.chrome.tick_marks = ChartVisibility::Visible;
+    assert!(matches!(
+        solve_plot_box(&bad_horiz_tm, reg_vp, &theme, &shaper),
+        Err(ChartError::InvalidInput {
+            field: "chrome.tick_marks",
+            ..
+        })
+    ));
+
+    // 3. Scenario 5: Horizontal top X-axis + tick marks + top legend + axisLabel across all 4 horizontal presets.
+    let top_chrome = CartesianChrome {
+        x_axis_position: XAxisPosition::Top,
+        tick_marks: ChartVisibility::Visible,
+        tick_units: TickUnitMode::TopOnly,
+        ..CartesianChrome::default()
+    };
+    let hb_out = render_horizontal_bars(
+        &HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
+            categories: vec!["Alpha".to_owned(), "Beta".to_owned()],
+            values: vec![40.0, 90.0],
+            color_mode: BarColorMode::Uniform,
+            highlight_index: None,
+            bar_color: None,
+            positive_color: None,
+            negative_color: None,
+            highlight_color: None,
+            bar_label: Some("Series".to_owned()),
+            positive_label: None,
+            negative_label: None,
+            highlight_label: None,
+            axis_label: Some("Revenue ($M)".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+            x_lim: Some((0.0, 100.0)),
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
+            legend_loc: Some(ChartLegendLoc::Top),
+            legend_ncol: None,
+            chrome: top_chrome,
+            marks: Vec::new(),
+        },
+        reg_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(hb_out.diagnostics.is_empty(), "{:?}", hb_out.diagnostics);
+    let pb = hb_out.scene.plot_box;
+    let legend_y = hb_out
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Series" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    let axis_y = hb_out
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "Revenue ($M)" => Some(t.position.y.get()),
+            _ => None,
+        })
+        .unwrap();
+    let x_ticks: Vec<&ChartText> = hb_out
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.tnum && t.anchor == ChartTextAnchor::Middle && t.weight == 400 =>
+            {
+                Some(t)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(x_ticks.len() >= 2);
+    // Top-to-bottom ordering: legend < axisLabel < top X ticks < plot_box.top.
+    assert!(legend_y < axis_y && axis_y < x_ticks[0].position.y.get());
+    assert!(x_ticks[0].position.y.get() < pb.y().get());
+    assert_eq!(x_ticks[0].baseline, ChartTextBaseline::Alphabetic);
+    // Tick units TopOnly: only rightmost X tick carries `$` and `M`.
+    for (idx, t) in x_ticks.iter().enumerate() {
+        if idx + 1 == x_ticks.len() {
+            assert!(t.content.starts_with('$') && t.content.ends_with('M'));
+        } else {
+            assert!(
+                !t.content.contains('$') && !t.content.contains('M'),
+                "earlier tick `{}` must be bare",
+                t.content
+            );
+        }
+    }
+    // Upward tick marks along plot_top (`3.5pt`).
+    let top_tick_marks = iter_unclipped_leaves(&hb_out.scene.primitives)
+        .filter(|p| {
+            matches!(
+                p,
+                ChartPrimitive::Line { start, end, stroke }
+                    if stroke.color == theme.axis_color
+                        && (start.x.get() - end.x.get()).abs() < 1e-4
+                        && (start.y.get() - pb.y().get()).abs() < 1e-3
+                        && ((start.y.get() - end.y.get()) - 3.5).abs() < 1e-3
+            )
+        })
+        .count();
+    assert_eq!(top_tick_marks, x_ticks.len());
+    // Bottom margin reclaimed to pad_outer (6pt).
+    assert!((240.0 - pb.bottom().unwrap().get() - 6.0).abs() < 1e-2);
+
+    // Remaining 3 horizontal presets render cleanly with xAxisPosition: Top.
+    let ghb_out = render_grouped_horizontal_bars(
+        &GroupedHorizontalBarsInput {
+            categories: vec!["A".to_owned(), "B".to_owned()],
+            series: vec![
+                BarSeriesInput {
+                    name: "S1".to_owned(),
+                    values: vec![30.0, 60.0],
+                    color: None,
+                    value_labels: None,
+                },
+                BarSeriesInput {
+                    name: "S2".to_owned(),
+                    values: vec![45.0, 75.0],
+                    color: None,
+                    value_labels: None,
+                },
+            ],
+            axis_label: Some("Score".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("{:.0f}%").unwrap()),
+            x_lim: Some((0.0, 100.0)),
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            legend_loc: Some(ChartLegendLoc::Top),
+            legend_ncol: None,
+            chrome: top_chrome,
+            marks: Vec::new(),
+        },
+        reg_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(ghb_out.diagnostics.is_empty(), "{:?}", ghb_out.diagnostics);
+
+    let shb_out = render_stacked_horizontal_bars(
+        &StackedHorizontalBarsInput {
+            categories: vec!["A".to_owned(), "B".to_owned()],
+            series: vec![
+                BarSeriesInput {
+                    name: "Core".to_owned(),
+                    values: vec![40.0, 50.0],
+                    color: None,
+                    value_labels: None,
+                },
+                BarSeriesInput {
+                    name: "Cloud".to_owned(),
+                    values: vec![30.0, 25.0],
+                    color: None,
+                    value_labels: None,
+                },
+            ],
+            axis_label: Some("Mix".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
+            x_lim: Some((0.0, 100.0)),
+            show_totals: true,
+            segment_labels: SegmentLabelMode::Fit,
+            legend_loc: Some(ChartLegendLoc::Top),
+            legend_ncol: None,
+            chrome: top_chrome,
+            marks: Vec::new(),
+            total_labels: None,
+        },
+        reg_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(shb_out.diagnostics.is_empty(), "{:?}", shb_out.diagnostics);
+
+    let ff_out = render_football_field(
+        &FootballFieldInput {
+            style: crate::spec::FootballFieldStyle::Bar,
+            mode: FootballFieldMode::Uniform {
+                ranges: vec![
+                    FootballFieldRangeInput {
+                        label: "DCF".to_owned(),
+                        low: 90.0,
+                        high: 140.0,
+                        midpoint: Some(115.0),
+                        color: None,
+                    },
+                    FootballFieldRangeInput {
+                        label: "Comps".to_owned(),
+                        low: 100.0,
+                        high: 155.0,
+                        midpoint: Some(128.0),
+                        color: None,
+                    },
+                ],
+                bar_color: None,
+                range_label: Some("Range".to_owned()),
+            },
+            midpoint_color: None,
+            midpoint_label: Some("Mid".to_owned()),
+            axis_label: Some("Implied Price".to_owned()),
+            value_fmt: Some(ValueFormatSpec::parse("${:.0f}").unwrap()),
+            x_lim: Some((80.0, 180.0)),
+            domain_mode: None,
+            show_values: true,
+            legend_loc: Some(ChartLegendLoc::Top),
+            legend_ncol: None,
+            chrome: top_chrome,
+            marks: Vec::new(),
+        },
+        reg_vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert!(ff_out.diagnostics.is_empty(), "{:?}", ff_out.diagnostics);
+
+    // 4. Scenario 6: Vertical tickUnits: TopOnly applies to BOTH primary and secondary Y axes.
+    let mut vert_top_only = base_vertical_spec();
+    vert_top_only.forecast_start = None;
+    vert_top_only.legend_entries.clear();
+    vert_top_only.legend_loc = Some(ChartLegendLoc::None);
+    vert_top_only.explicit_lim = Some((0.0, 100.0));
+    vert_top_only.value_fmt = Some(ValueFormatSpec::parse("${:.0f}M").unwrap());
+    vert_top_only.secondary_axis = Some(SecondaryValueAxisSpec {
+        domain_values: vec![0.0, 0.5],
+        domain_mode: ValueDomainMode::AutoFit,
+        explicit_lim: Some((0.0, 0.5)),
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0%}").unwrap()),
+        color: theme.actual_color,
+    });
+    vert_top_only.chrome.tick_units = TickUnitMode::TopOnly;
+    let out_vto = render_cartesian_frame(&vert_top_only, reg_vp, &theme, &shaper).unwrap();
+    assert!(out_vto.diagnostics.is_empty(), "{:?}", out_vto.diagnostics);
+    let prim_ticks: Vec<&str> = out_vto
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.tnum
+                    && t.anchor == ChartTextAnchor::End
+                    && t.baseline == ChartTextBaseline::CapCenter =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    let sec_ticks: Vec<&str> = out_vto
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t)
+                if t.tnum
+                    && t.anchor == ChartTextAnchor::Start
+                    && t.baseline == ChartTextBaseline::CapCenter =>
+            {
+                Some(t.content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prim_ticks.last().copied(), Some("$100M"));
+    assert!(
+        prim_ticks[..prim_ticks.len() - 1]
+            .iter()
+            .all(|s| !s.contains('$') && !s.contains('M'))
+    );
+    assert_eq!(sec_ticks.last().copied(), Some("50%"));
+    assert!(
+        sec_ticks[..sec_ticks.len() - 1]
+            .iter()
+            .all(|s| !s.contains('%'))
+    );
 }

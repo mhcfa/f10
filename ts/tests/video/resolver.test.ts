@@ -226,6 +226,41 @@ function makeRichDocumentTargets(): DocumentTargets {
         targets: [],
       },
     },
+    // 8b. xyLines
+    {
+      id: "c-xylines",
+      kind: "chart",
+      astPath: "c-xylines",
+      rect: RECT,
+      detail: {
+        type: "chart",
+        preset: "xyLines",
+        categories: [],
+        series: ["Vintage 24", "Baseline"],
+        marks: [
+          { markIndex: 0, kind: "referenceLine", label: "1Y" },
+          { markIndex: 1, kind: "band", label: "Target" },
+          { markIndex: 2, kind: "pointMarker", label: "Peak" },
+          { markIndex: 3, kind: "callout", label: "Breakout" },
+        ],
+        targets: [
+          {
+            target: { kind: "series", seriesIndex: 0 },
+            label: "Vintage 24",
+            hasShape: true,
+            hasLabel: true,
+            rect: RECT,
+          },
+          {
+            target: { kind: "series", seriesIndex: 1 },
+            label: "Baseline",
+            hasShape: true,
+            hasLabel: true,
+            rect: RECT,
+          },
+        ],
+      },
+    },
     // 9. stackedArea
     {
       id: "c-area",
@@ -970,16 +1005,19 @@ describe("target selector resolution across all 17 chart presets + tables, lists
 describe("action-target compatibility, unified draw, duplicate entrances & conflicts (Scenario 7)", () => {
   const docTargets = makeRichDocumentTargets();
 
-  it("resolves unified draw cleanly across rule, multiScenarioLines, stroke marks, callout, and diagram connectors", () => {
+  it("resolves unified draw cleanly across rule, multiScenarioLines, xyLines, stroke marks, callout, and diagram connectors", () => {
     const drawTargets: readonly ActionSpec[] = [
       { effect: "draw", target: target.node("divider") },
       { effect: "draw", target: target.node("c-lines") },
+      { effect: "draw", target: target.node("c-xylines") },
       { effect: "draw", target: target.mark("c-timeline", { kind: "referenceLine", index: 0 }) },
       { effect: "draw", target: target.mark("c-timeline", { kind: "categoryLine" }) },
       { effect: "draw", target: target.mark("c-timeline", { kind: "growthArrow" }) },
       { effect: "draw", target: target.mark("c-timeline", { kind: "lineOverlay" }) },
       { effect: "draw", target: target.mark("c-timeline", { kind: "callout", index: 0 }) },
       { effect: "draw", target: target.mark("c-scatter", { kind: "callout" }, "leader") },
+      { effect: "draw", target: target.mark("c-xylines", { kind: "referenceLine" }) },
+      { effect: "draw", target: target.mark("c-xylines", { kind: "callout" }, "leader") },
       { effect: "draw", target: target.node("diag") },
     ];
     const sb = storyboard({
@@ -987,6 +1025,10 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     });
     const res = resolveStoryboard(sb, docTargets, VIDEO_PRESETS["1080p"]);
     expect(res.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    const xyLinesDraw = res.scenes[0]?.actions.find(
+      (a) => a.action.effect === "draw" && a.resolvedTarget?.ownerNode?.id === "c-xylines",
+    );
+    expect(xyLinesDraw?.entranceItems.map((i) => i.chartPreset)).toEqual(["xyLines", "xyLines"]);
 
     // Explicit series stroke and individual diagram connector / bus branch draw targets also resolve cleanly
     const granularSb = storyboard({
@@ -998,6 +1040,8 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
               actions: [
                 { effect: "draw", target: target.series("c-lines", 0) },
                 { effect: "draw", target: target.series("c-lines", 1, "stroke") },
+                { effect: "draw", target: target.series("c-xylines", "Vintage 24") },
+                { effect: "draw", target: target.series("c-xylines", 1, "stroke") },
                 { effect: "draw", target: target.diagramConnector("diag", 0) },
                 {
                   effect: "draw",
@@ -1013,6 +1057,30 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     });
     const granularRes = resolveStoryboard(granularSb, docTargets, VIDEO_PRESETS["1080p"]);
     expect(granularRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // target.xyPoint stays scatter/bubble only and rejects xyLines
+    const badXyPtRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [
+              {
+                actions: [
+                  {
+                    effect: "reveal",
+                    target: target.xyPoint("c-xylines", { series: 0, point: 0 }),
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      docTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(badXyPtRes.diagnostics.some((d) => d.code === "UNKNOWN_TARGET")).toBe(true);
   });
 
   it("rejects every incompatible action-target pairing with INCOMPATIBLE_ACTION_TARGET", () => {
@@ -1398,8 +1466,8 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     ).toHaveLength(3);
   });
 
-  it("expands polymorphic revealChart across all 17 presets, 15 sub-targets, treemap layoutOrder, donut center guard, and chrome/mark composition", () => {
-    // 1. All 17 presets accepted for whole-chart revealChart (plus donut without center)
+  it("expands polymorphic revealChart across all 18 presets, 15 sub-targets, treemap layoutOrder, donut center guard, and chrome/mark composition", () => {
+    // 1. All 18 presets accepted for whole-chart revealChart (plus donut without center)
     const allWholeChartActions: readonly ActionSpec[] = [
       { effect: "revealChart", target: target.node("c-timeline") },
       { effect: "revealChart", target: target.node("c-hbars") },
@@ -1409,6 +1477,7 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       { effect: "revealChart", target: target.node("c-hstacked"), order: "category" },
       { effect: "revealChart", target: target.node("c-bridge") },
       { effect: "revealChart", target: target.node("c-lines") },
+      { effect: "revealChart", target: target.node("c-xylines") },
       { effect: "revealChart", target: target.node("c-area") },
       { effect: "revealChart", target: target.node("c-ff") },
       { effect: "revealChart", target: target.node("c-scatter") },

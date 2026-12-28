@@ -50,10 +50,10 @@ type WalkContext =
   | "chartStepObj"
   | "chartRangesArray"
   | "chartRangeObj"
-  | "scatterSeriesArray"
-  | "scatterSeriesObj"
-  | "scatterPointsArray"
-  | "scatterPointObj"
+  | "xySeriesArray"
+  | "xySeriesObj"
+  | "xyPointsArray"
+  | "xyPointObj"
   | "bubbleSeriesArray"
   | "bubbleSeriesObj"
   | "bubblePointsArray"
@@ -123,7 +123,7 @@ const CHART_SPEC_WALK_FIELDS: Readonly<
   },
   footballField: { ranges: "chartRangesArray", xLim: "axisLimitsObj", marks: "chartMarksArray" },
   scatter: {
-    series: "scatterSeriesArray",
+    series: "xySeriesArray",
     xLim: "axisLimitsObj",
     yLim: "axisLimitsObj",
     marks: "xyChartMarksArray",
@@ -133,6 +133,12 @@ const CHART_SPEC_WALK_FIELDS: Readonly<
     xLim: "axisLimitsObj",
     yLim: "axisLimitsObj",
     sizeMax: "f64",
+    marks: "xyChartMarksArray",
+  },
+  xyLines: {
+    series: "xySeriesArray",
+    xLim: "axisLimitsObj",
+    yLim: "axisLimitsObj",
     marks: "xyChartMarksArray",
   },
   pie: { slices: "pieSlicesArray" },
@@ -455,10 +461,10 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
       return "chartStepObj";
     case "chartRangesArray":
       return "chartRangeObj";
-    case "scatterSeriesArray":
-      return "scatterSeriesObj";
-    case "scatterPointsArray":
-      return "scatterPointObj";
+    case "xySeriesArray":
+      return "xySeriesObj";
+    case "xyPointsArray":
+      return "xyPointObj";
     case "bubbleSeriesArray":
       return "bubbleSeriesObj";
     case "bubblePointsArray":
@@ -496,8 +502,8 @@ function arrayElementContext(ctx: WalkContext): WalkContext {
     case "chartSeriesObj":
     case "chartStepObj":
     case "chartRangeObj":
-    case "scatterSeriesObj":
-    case "scatterPointObj":
+    case "xySeriesObj":
+    case "xyPointObj":
     case "bubbleSeriesObj":
     case "bubblePointObj":
     case "pieSliceObj":
@@ -640,9 +646,9 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
       return key === "value" ? "f64" : "normal";
     case "chartRangeObj":
       return key === "low" || key === "high" || key === "midpoint" ? "f64" : "normal";
-    case "scatterSeriesObj":
-      return key === "points" ? "scatterPointsArray" : "normal";
-    case "scatterPointObj":
+    case "xySeriesObj":
+      return key === "points" ? "xyPointsArray" : "normal";
+    case "xyPointObj":
       return key === "x" || key === "y" ? "f64" : "normal";
     case "bubbleSeriesObj":
       return key === "points" ? "bubblePointsArray" : "normal";
@@ -698,8 +704,8 @@ function nextWalkContext(obj: object, ctx: WalkContext, key: string): WalkContex
     case "chartSeriesArray":
     case "chartStepsArray":
     case "chartRangesArray":
-    case "scatterSeriesArray":
-    case "scatterPointsArray":
+    case "xySeriesArray":
+    case "xyPointsArray":
     case "bubbleSeriesArray":
     case "bubblePointsArray":
     case "pieSlicesArray":

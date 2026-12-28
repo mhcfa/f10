@@ -8,7 +8,7 @@ mod xy;
 use std::num::NonZeroUsize;
 
 pub(crate) use self::xy::{
-    BubbleSizeLegendSample, BubbleSizeLegendSpec, XyCartesianFrameSpec, XyPlotContext,
+    BubbleSizeLegendSample, BubbleSizeLegendSpec, XyCartesianFrameSpec, XyChrome, XyPlotContext,
     render_xy_cartesian_frame_with_premeasured,
 };
 #[cfg(test)]
@@ -19,10 +19,10 @@ pub(crate) use self::xy::{
 use crate::charts::legend::{
     ExternalLegendBox, FrameSpacing, ViewportDensity, format_chart_too_small_message,
 };
-pub use crate::charts::legend::{LegendEntry, LegendSwatch};
+pub use crate::charts::legend::{LegendEntry, LegendLineStroke, LegendSwatch};
 use crate::charts::scales::{
-    BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
-    compute_nice_linear_domain,
+    BandScale, LinearScale, NiceAxisDomain, NiceLinearDomain, compute_explicit_linear_ticks,
+    compute_explicit_log10_ticks, compute_nice_linear_domain, compute_nice_log10_domain,
 };
 use crate::charts::scene::{
     ChartCategoryTickStats, ChartClipState, ChartDiagnostic, ChartError, ChartOutput,
@@ -34,8 +34,8 @@ use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt, Rect};
-pub(crate) use crate::spec::{ChartLegendLoc, ValueDomainMode};
-use crate::spec::{Rgba, StrokeStyle};
+pub(crate) use crate::spec::{ChartLegendLoc, NumericScaleKind, ValueDomainMode};
+use crate::spec::{ChartVisibility, Rgba, StrokeStyle, TickUnitMode, XAxisPosition};
 use crate::text::{FontMeasurer, MissingGlyph, format_missing_glyphs_message};
 
 use self::axis::{
@@ -49,6 +49,15 @@ pub(super) const COMPACT_MAX_TICKS: usize = 5;
 
 /// Cartesian max tick counts used at runtime for compact and regular chart viewports.
 pub(crate) const CARTESIAN_MAX_TICK_COUNTS: [usize; 2] = [COMPACT_MAX_TICKS, REGULAR_MAX_TICKS];
+
+/// Returns the tick-budget cap for a single Cartesian axis given whether that axis is compact.
+pub(crate) const fn max_ticks_for_compact(is_compact_axis: bool) -> usize {
+    if is_compact_axis {
+        COMPACT_MAX_TICKS
+    } else {
+        REGULAR_MAX_TICKS
+    }
+}
 
 pub(super) const AXIS_LABEL_WEIGHT: u16 = 500;
 pub(super) const TICK_WEIGHT: u16 = 400;
@@ -69,6 +78,47 @@ impl ChartOrientation {
             Self::Horizontal => true,
             Self::Vertical => false,
         }
+    }
+}
+
+/// Shared frame-subtraction, spine/zero-baseline, tick-mark, X-axis placement, and tick-unit
+/// controls across all 10 categorical Cartesian chart presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CartesianChrome {
+    pub value_axis: ChartVisibility,
+    pub gridlines: ChartVisibility,
+    pub axis_spine: ChartVisibility,
+    pub zero_baseline: ChartVisibility,
+    pub tick_marks: ChartVisibility,
+    pub x_axis_position: XAxisPosition,
+    pub tick_units: TickUnitMode,
+}
+
+impl Default for CartesianChrome {
+    fn default() -> Self {
+        Self {
+            value_axis: ChartVisibility::Visible,
+            gridlines: ChartVisibility::Visible,
+            axis_spine: ChartVisibility::Visible,
+            zero_baseline: ChartVisibility::Visible,
+            tick_marks: ChartVisibility::Hidden,
+            x_axis_position: XAxisPosition::Bottom,
+            tick_units: TickUnitMode::All,
+        }
+    }
+}
+
+/// Returns the density-scaled tick mark length (`3.5pt` regular / `2.5pt` compact) when
+/// `tick_marks == Visible`, else `0.0`.
+pub(crate) const fn tick_mark_len_for_viewport(
+    resolved_vp: ResolvedChartViewport,
+    tick_marks: ChartVisibility,
+) -> f64 {
+    match tick_marks {
+        ChartVisibility::Visible => {
+            FrameSpacing::for_density(ViewportDensity::from_resolved(resolved_vp)).tick_mark_len
+        }
+        ChartVisibility::Hidden => 0.0,
     }
 }
 
@@ -102,6 +152,7 @@ pub struct CartesianFrameSpec {
     pub legend_entries: Vec<LegendEntry>,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: CartesianChrome,
     pub top_pad: Pt,
     pub bottom_pad: Pt,
     pub right_pad: Pt,
@@ -139,10 +190,13 @@ pub(crate) struct CartesianPlotContext<'a> {
     pub external_legend_boxes: &'a [ExternalLegendBox],
     pub frame_label_boxes: &'a [Rect],
     pub category_tick_boxes: &'a [LabeledRect],
+    pub bottom_tick_mark_len: f64,
     pub corner_legend_overlaps_series: bool,
     pub theme: &'a ChartTheme,
     pub fonts: &'a dyn FontMeasurer,
     pub clipped_primitives: Vec<ChartPrimitive>,
+    pub series_unclipped_primitives: Vec<ChartPrimitive>,
+    pub series_clipped_end: Option<usize>,
     pub unclipped_primitives: Vec<ChartPrimitive>,
     pub clip_state: ChartClipState,
     pub diagnostics: Vec<ChartDiagnostic>,
@@ -211,6 +265,95 @@ pub fn solve_value_domain(
     };
 
     compute_nice_linear_domain(lo, hi, max_ticks)
+}
+
+/// Solves a numeric axis domain (`Linear` or `Log10`) from primary and overlay/mark values.
+pub fn solve_axis_domain(
+    scale: NumericScaleKind,
+    values: &[f64],
+    extra_values: &[f64],
+    mode: ValueDomainMode,
+    explicit_lim: Option<(f64, f64)>,
+    max_ticks: usize,
+) -> Result<NiceAxisDomain, ChartError> {
+    match scale {
+        NumericScaleKind::Linear => Ok(NiceAxisDomain::Linear(solve_value_domain(
+            values,
+            extra_values,
+            mode,
+            explicit_lim,
+            max_ticks,
+        )?)),
+        NumericScaleKind::Log10 => {
+            if max_ticks < 2 {
+                return Err(ChartError::InvalidInput {
+                    field: "max_ticks",
+                    message: format!("must be >= 2 (got {max_ticks})"),
+                });
+            }
+            match mode {
+                ValueDomainMode::ZeroAnchored => {
+                    return Err(ChartError::InvalidInput {
+                        field: "domain_mode",
+                        message: "zeroAnchored domain mode is incompatible with log10 scale"
+                            .to_owned(),
+                    });
+                }
+                ValueDomainMode::AutoFit => {}
+            }
+            for (idx, &v) in values.iter().enumerate() {
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(ChartError::InvalidInput {
+                        field: "domain_values",
+                        message: format!(
+                            "domain_values[{idx}] must be finite and > 0 for log10 scale (got {v})"
+                        ),
+                    });
+                }
+            }
+            for (idx, &v) in extra_values.iter().enumerate() {
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(ChartError::InvalidInput {
+                        field: "extra_domain_values",
+                        message: format!(
+                            "extra_domain_values[{idx}] must be finite and > 0 for log10 scale (got {v})"
+                        ),
+                    });
+                }
+            }
+
+            if let Some((lo, hi)) = explicit_lim {
+                return Ok(NiceAxisDomain::Log10(compute_explicit_log10_ticks(
+                    lo, hi, max_ticks,
+                )?));
+            }
+
+            let mut min_v = f64::INFINITY;
+            let mut max_v = f64::NEG_INFINITY;
+            let mut saw_any = false;
+            for &v in values.iter().chain(extra_values.iter()) {
+                saw_any = true;
+                if v < min_v {
+                    min_v = v;
+                }
+                if v > max_v {
+                    max_v = v;
+                }
+            }
+
+            if !saw_any {
+                return Err(ChartError::InvalidInput {
+                    field: "domain_values",
+                    message: "at least one finite positive domain value is required when explicit_lim is omitted"
+                        .to_owned(),
+                });
+            }
+
+            Ok(NiceAxisDomain::Log10(compute_nice_log10_domain(
+                min_v, max_v, max_ticks,
+            )?))
+        }
+    }
 }
 
 /// Solves exact `FontMeasurer`-driven Cartesian margins and `plotBox` bounds with zero silent clamp.
@@ -416,6 +559,7 @@ where
                 domains: Some(domains),
                 category_ticks: None,
                 legend: None,
+                value_labels: None,
                 segment_labels: None,
                 end_labels: None,
                 stacked_area: None,
@@ -515,6 +659,13 @@ where
         )?;
     }
 
+    let bottom_tick_mark_len = match spec.orientation {
+        ChartOrientation::Vertical => {
+            tick_mark_len_for_viewport(solved.resolved_viewport, spec.chrome.tick_marks)
+        }
+        ChartOrientation::Horizontal => 0.0,
+    };
+
     let mut ctx = CartesianPlotContext {
         plot_box,
         resolved_viewport: solved.resolved_viewport,
@@ -529,10 +680,13 @@ where
         external_legend_boxes: &external_legend_boxes,
         frame_label_boxes: &frame_label_boxes,
         category_tick_boxes: &category_tick_boxes,
+        bottom_tick_mark_len,
         corner_legend_overlaps_series: false,
         theme,
         fonts,
         clipped_primitives: Vec::new(),
+        series_unclipped_primitives: Vec::new(),
+        series_clipped_end: None,
         unclipped_primitives: Vec::new(),
         clip_state: ChartClipState::Unclipped,
         diagnostics: Vec::new(),
@@ -611,6 +765,7 @@ where
     emit_gridlines_and_axes(
         &mut primitives,
         spec.orientation,
+        spec.chrome,
         plot_box,
         &solved.domain,
         &value_scale,
@@ -625,11 +780,36 @@ where
     );
 
     // 7. Clipped plot primitives wrapped in ClipRect { rect: plot_box, children }.
-    if !ctx.clipped_primitives.is_empty() {
-        primitives.push(ChartPrimitive::ClipRect {
-            rect: plot_box,
-            children: ctx.clipped_primitives,
-        });
+    //    When `series_unclipped_primitives` is non-empty (e.g. unclipped lollipop dots),
+    //    layer strictly as `[ClipRect(bands + stems), series_unclipped_primitives,
+    //    optional ClipRect(overlay marks)]` (omitting empty ClipRect wrappers); otherwise
+    //    emit the single existing ClipRect so all existing charts stay bit-for-bit identical.
+    if ctx.series_unclipped_primitives.is_empty() {
+        if !ctx.clipped_primitives.is_empty() {
+            primitives.push(ChartPrimitive::ClipRect {
+                rect: plot_box,
+                children: ctx.clipped_primitives,
+            });
+        }
+    } else {
+        let split = ctx
+            .series_clipped_end
+            .unwrap_or(ctx.clipped_primitives.len())
+            .min(ctx.clipped_primitives.len());
+        let overlay_clipped = ctx.clipped_primitives.split_off(split);
+        if !ctx.clipped_primitives.is_empty() {
+            primitives.push(ChartPrimitive::ClipRect {
+                rect: plot_box,
+                children: ctx.clipped_primitives,
+            });
+        }
+        primitives.extend(ctx.series_unclipped_primitives);
+        if !overlay_clipped.is_empty() {
+            primitives.push(ChartPrimitive::ClipRect {
+                rect: plot_box,
+                children: overlay_clipped,
+            });
+        }
     }
 
     // 8. Unclipped plot primitives.
@@ -669,6 +849,7 @@ where
             domains: Some(domains),
             category_ticks,
             legend,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,

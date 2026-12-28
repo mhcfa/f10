@@ -9,9 +9,9 @@ use crate::text::TextShaper;
 fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
     use crate::charts::marks::{DEFAULT_BAND_OPACITY, scale_rgba_alpha};
     use crate::charts::{
-        BandMark, BandSpan, ChartMarkerShape, FootballFieldInput, FootballFieldRangeInput,
-        MarkLabelPlacement, PointMarkerMark, VarianceBridgeInput, VarianceBridgeStepInput,
-        render_football_field, render_variance_bridge,
+        BandMark, BandSpan, ChartMarkerShape, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, MarkLabelPlacement, PointMarkerMark, VarianceBridgeInput,
+        VarianceBridgeStepInput, render_football_field, render_variance_bridge,
     };
     use crate::spec::{BridgeStepKind, Rgba};
 
@@ -106,6 +106,9 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             value: 99.0,
             text: "Note".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         }),
     ])
     .unwrap();
@@ -298,6 +301,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
 
     for bad_mark in invalid_marks {
         let tb = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,
@@ -308,11 +312,14 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![bad_mark.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let err = render_timeline_bars(&tb, vp, &theme, &shaper).unwrap_err();
         assert!(
@@ -327,6 +334,8 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             label: "S0".to_owned(),
             kind: BridgeStepKind::Total,
             value: 10.0,
+            color: None,
+            value_label: None,
         }],
         total_color: None,
         positive_color: None,
@@ -337,7 +346,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -349,6 +358,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             label_placement: None,
             color: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_variance_bridge(&vb, vp, &theme, &shaper),
@@ -356,16 +366,19 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
     ));
 
     let ff = FootballFieldInput {
-        ranges: vec![FootballFieldRangeInput {
-            label: "R0".to_owned(),
-            low: 10.0,
-            high: 20.0,
-            midpoint: None,
-            color: None,
-        }],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![FootballFieldRangeInput {
+                label: "R0".to_owned(),
+                low: 10.0,
+                high: 20.0,
+                midpoint: None,
+                color: None,
+            }],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -385,6 +398,7 @@ fn c05_scenario_2_programmatic_validate_marks_and_domain_values_parity() {
             opacity: None,
             edge_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_football_field(&ff, vp, &theme, &shaper),
@@ -411,6 +425,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
         end_value: 25.0,
         label: "+25".to_owned(),
         color: None,
+        style: crate::spec::GrowthArrowStyle::Pill,
     })];
     let domain_vals = collect_mark_domain_values(&valid_marks).unwrap();
     assert_eq!(domain_vals.len(), 2);
@@ -428,6 +443,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "+10".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -438,6 +454,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "+10".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 1,
@@ -448,6 +465,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "0".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -458,6 +476,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "+10".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -468,6 +487,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: f64::INFINITY,
             label: "+10".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -478,6 +498,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "   ".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
         GrowthArrowMark {
             start_index: 0,
@@ -488,11 +509,13 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 20.0,
             label: "bad\nlabel".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         },
     ];
 
     for bad in bad_arrows {
         let tb = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,
@@ -503,11 +526,14 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![ChartMark::GrowthArrow(bad)],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         assert!(matches!(
             render_timeline_bars(&tb, vp, &theme, &shaper),
@@ -526,6 +552,7 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
             end_value: 1.0,
             label: "x".to_owned(),
             color: None,
+            style: crate::spec::GrowthArrowStyle::Pill,
         })]),
         Err(ChartError::InvalidInput { field: "marks", .. })
     ));
@@ -534,9 +561,9 @@ fn c06_scenario_2_growth_arrow_programmatic_validation_and_domain_values() {
 #[test]
 fn category_line_programmatic_validation_and_domain_isolation() {
     use crate::charts::{
-        CategoryLineMark, CategoryLinePosition, FootballFieldInput, FootballFieldRangeInput,
-        MarkLabelPlacement, VarianceBridgeInput, VarianceBridgeStepInput, render_football_field,
-        render_variance_bridge,
+        CategoryLineMark, CategoryLinePosition, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, MarkLabelPlacement, VarianceBridgeInput, VarianceBridgeStepInput,
+        render_football_field, render_variance_bridge,
     };
     use crate::spec::BridgeStepKind;
 
@@ -612,6 +639,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
     ];
     for bad in invalid_marks {
         let tb = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["A".to_owned(), "B".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,
@@ -622,11 +650,14 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![ChartMark::CategoryLine(bad.clone())],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         assert!(
             matches!(
@@ -643,6 +674,8 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             label: "S0".to_owned(),
             kind: BridgeStepKind::Total,
             value: 10.0,
+            color: None,
+            value_label: None,
         }],
         total_color: None,
         positive_color: None,
@@ -653,7 +686,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -665,6 +698,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_variance_bridge(&vb, vp, &theme, &shaper),
@@ -672,16 +706,19 @@ fn category_line_programmatic_validation_and_domain_isolation() {
     ));
 
     let ff = FootballFieldInput {
-        ranges: vec![FootballFieldRangeInput {
-            label: "R0".to_owned(),
-            low: 10.0,
-            high: 20.0,
-            midpoint: None,
-            color: None,
-        }],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![FootballFieldRangeInput {
+                label: "R0".to_owned(),
+                low: 10.0,
+                high: 20.0,
+                midpoint: None,
+                color: None,
+            }],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -698,6 +735,7 @@ fn category_line_programmatic_validation_and_domain_isolation() {
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     assert!(matches!(
         render_football_field(&ff, vp, &theme, &shaper),

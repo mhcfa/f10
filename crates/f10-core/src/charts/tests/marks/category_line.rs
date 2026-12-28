@@ -6,12 +6,12 @@ use crate::charts::{
     BandMark, BandScale, BandSpan, CalloutMark, CategoryLineMark, CategoryLinePosition,
     ChartClipState, ChartLegendLoc, ChartMark, ChartMarkerShape, ChartPrimitive, ChartText,
     ChartTextAnchor, ChartTextBaseline, ChartViewport, EndLabelMode, FootballFieldInput,
-    FootballFieldRangeInput, GrowthArrowMark, HorizontalBarsInput, LegendEntry, LegendSwatch,
-    LineOverlayAxis, LineOverlayMark, LineSeriesInput, MarkLabelPlacement, MultiScenarioLinesInput,
-    PointMarkerMark, ReferenceLineMark, SeriesMarker, TimelineBarsInput, VarianceBridgeInput,
-    VarianceBridgeStepInput, collect_mark_legend_entries, render_football_field,
-    render_horizontal_bars, render_multi_scenario_lines, render_timeline_bars,
-    render_variance_bridge,
+    FootballFieldMode, FootballFieldRangeInput, GrowthArrowMark, HorizontalBarsInput, LegendEntry,
+    LegendSwatch, LineGapMode, LineOverlayAxis, LineOverlayMark, LineSeriesInput,
+    MarkLabelPlacement, MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, SeriesMarker,
+    TimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput, collect_mark_legend_entries,
+    render_football_field, render_horizontal_bars, render_multi_scenario_lines,
+    render_timeline_bars, render_variance_bridge,
 };
 use crate::diagnostic::DiagnosticCode;
 use crate::spec::{BridgeStepKind, Rgba, StrokeStyle};
@@ -89,6 +89,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
     // 1. Vertical timelineBars: start (outer left edge), center, end (outer right edge),
     //    plus default color/lineStyle/width and compact 0.75pt stroke width.
     let tb_input = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         values: vec![20.0, 35.0, 25.0],
         forecast_start: None,
@@ -99,7 +100,8 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -129,6 +131,8 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
                 line_style: Some(StrokeStyle::Dotted),
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let tb_out = render_timeline_bars(&tb_input, vp_reg, &theme, &shaper).unwrap();
     assert!(tb_out.diagnostics.is_empty(), "{:?}", tb_out.diagnostics);
@@ -212,6 +216,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     // 2. Vertical multiScenarioLines with interior slot_start(2) == slot_end(1) parity.
     let msl_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Y1".to_owned(), "Y2".to_owned(), "Y3".to_owned()],
         series: vec![LineSeriesInput {
             name: "Base".to_owned(),
@@ -219,12 +224,15 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
             color: None,
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -247,6 +255,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let msl_out = render_multi_scenario_lines(&msl_input, vp_reg, &theme, &shaper).unwrap();
     assert!(msl_out.diagnostics.is_empty(), "{:?}", msl_out.diagnostics);
@@ -263,6 +272,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     // 3. Horizontal horizontalBars: start (outer top edge), center, end (outer bottom edge).
     let hb_input = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Alpha".to_owned(), "Beta".to_owned(), "Gamma".to_owned()],
         values: vec![20.0, 35.0, 25.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -278,7 +288,8 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![
@@ -307,6 +318,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_out = render_horizontal_bars(&hb_input, vp_reg, &theme, &shaper).unwrap();
     assert!(hb_out.diagnostics.is_empty(), "{:?}", hb_out.diagnostics);
@@ -370,25 +382,28 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
 
     // 4. Horizontal footballField divider between range rows (`position: Start` at row 1).
     let ff_input = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 40.0,
-                high: 65.0,
-                midpoint: Some(52.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 35.0,
-                high: 55.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 40.0,
+                    high: 65.0,
+                    midpoint: Some(52.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 35.0,
+                    high: 55.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: None,
@@ -405,6 +420,7 @@ fn category_line_scenario_3_vertical_and_horizontal_positions_outer_edges_and_de
             color: Some(c_start),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_out = render_football_field(&ff_input, vp_reg, &theme, &shaper).unwrap();
     assert!(ff_out.diagnostics.is_empty(), "{:?}", ff_out.diagnostics);
@@ -441,6 +457,7 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
 
     // 1. Vertical auto-domain: solved domains match bit-for-bit with vs without categoryLine.
     let tb_auto_base = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         values: vec![12.0, 27.0, 19.0],
         forecast_start: None,
@@ -451,11 +468,14 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let tb_auto_with = TimelineBarsInput {
         marks: vec![cat_mark.clone()],
@@ -477,7 +497,7 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
 
     let tb_clipped = TimelineBarsInput {
         y_lim: Some((0.0, 20.0)), // clips value 27.0
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         ..tb_auto_with
     };
     let tb_clipped_out = render_timeline_bars(&tb_clipped, vp, &theme, &shaper).unwrap();
@@ -493,6 +513,7 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
 
     // 3. Horizontal auto-domain & tight xLim parity.
     let hb_auto_base = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned(), "B".to_owned(), "C".to_owned()],
         values: vec![15.0, 42.0, 28.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -508,10 +529,12 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
         axis_label: None,
         value_fmt: None,
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_auto_with = HorizontalBarsInput {
         marks: vec![cat_mark],
@@ -535,7 +558,7 @@ fn category_line_scenario_4_auto_domain_and_explicit_limit_clipping_isolation() 
 
     let hb_clipped = HorizontalBarsInput {
         x_lim: Some((0.0, 30.0)), // clips value 42.0
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         ..hb_auto_with
     };
     let hb_clipped_out = render_horizontal_bars(&hb_clipped, vp, &theme, &shaper).unwrap();
@@ -583,6 +606,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         line_style: Some(StrokeStyle::Solid),
     });
     let make_order_chart = |marks: Vec<ChartMark>| TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -598,11 +622,14 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
 
     let ref_first = render_timeline_bars(
@@ -655,6 +682,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     //    band fill/edges < series bars < lineOverlay polyline & markers <
     //    [categoryLine, referenceLine] in declaration order < pointMarker shape.
     let z_chart = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec![
             "Q1".to_owned(),
             "Q2".to_owned(),
@@ -670,7 +698,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -687,6 +716,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 edge_style: Some(StrokeStyle::Dotted),
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(25.0), Some(35.0), Some(50.0), Some(65.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -694,6 +724,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             ChartMark::CategoryLine(CategoryLineMark {
                 category_index: 2,
@@ -727,8 +759,11 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 end_series_index: None,
                 label: "+83%".to_owned(),
                 color: None,
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let z_out = render_timeline_bars(&z_chart, vp, &theme, &shaper).unwrap();
     let z_clipped = clipped_children_for_plot(&z_out.scene.primitives, z_out.scene.plot_box);
@@ -776,9 +811,13 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         value: 50.0,
         text: "Event".to_owned(),
         color: Some(ref_color),
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     });
     let co_base = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![20.0, 50.0, 20.0],
             forecast_start: None,
@@ -789,11 +828,14 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             axis_label: None,
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![co_mark.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -802,6 +844,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     .unwrap();
     let co_with_cl = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![20.0, 50.0, 20.0],
             forecast_start: None,
@@ -812,7 +855,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             axis_label: None,
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -827,6 +871,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 }),
                 co_mark,
             ],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -871,6 +917,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     // 4. Deferred gap-breaking around intersecting primary value labels & other mark labels,
     //    without breaking around own label.
     let gap_chart = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         values: vec![20.0, 53.0, 20.0],
         forecast_start: None,
@@ -881,7 +928,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: true, // centered "53" label sits squarely across category 1 center line
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None, // centered "53" label sits squarely across category 1 center line
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -923,6 +971,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 line_style: None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let gap_out = render_timeline_bars(&gap_chart, vp, &theme, &shaper).unwrap();
     assert!(gap_out.diagnostics.is_empty(), "{:?}", gap_out.diagnostics);
@@ -975,6 +1025,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     //    and absent when clear of series obstacles.
     let occluded_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![98.0, 98.0, 98.0],
             forecast_start: None,
@@ -985,7 +1036,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             axis_label: None,
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -997,6 +1049,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 color: Some(cat_color),
                 line_style: None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -1024,6 +1078,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
 
     let clear_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
             values: vec![10.0, 10.0, 10.0],
             forecast_start: None,
@@ -1034,7 +1089,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             axis_label: None,
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -1046,6 +1102,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                 color: Some(cat_color),
                 line_style: None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -1078,6 +1136,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
     //    meanwhile a vertical referenceLine still relocates its crossing row normally.
     let hb_out = render_horizontal_bars(
         &HorizontalBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Row A".to_owned(), "Row B".to_owned()],
             values: vec![61.0, 51.0],
             color_mode: crate::charts::BarColorMode::Uniform,
@@ -1093,7 +1152,8 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
             axis_label: None,
             value_fmt: None,
             x_lim: Some((0.0, 100.0)),
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![
@@ -1116,6 +1176,7 @@ fn category_line_scenario_5_unified_order_z_order_obstacles_gap_breaking_backdro
                     line_style: None,
                 }),
             ],
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -1197,6 +1258,9 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dotted,
                     marker: None,
+                    stroke: crate::charts::LegendLineStroke::Fixed(
+                        crate::charts::marks::REF_LINE_WIDTH_REGULAR,
+                    ),
                 },
             },
             LegendEntry {
@@ -1205,6 +1269,9 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Solid,
                     marker: None,
+                    stroke: crate::charts::LegendLineStroke::Fixed(
+                        crate::charts::marks::REF_LINE_WIDTH_REGULAR,
+                    ),
                 },
             },
             LegendEntry {
@@ -1213,6 +1280,9 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 swatch: LegendSwatch::Line {
                     style: StrokeStyle::Dashed,
                     marker: None,
+                    stroke: crate::charts::LegendLineStroke::Fixed(
+                        crate::charts::marks::REF_LINE_WIDTH_REGULAR,
+                    ),
                 },
             },
         ]
@@ -1239,6 +1309,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
     // 2. Default-legend preset (timelineBars): appends in declaration order, zero inline label.
     let tb_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned()],
             values: vec![40.0, 60.0],
             forecast_start: Some(1),
@@ -1249,7 +1320,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             axis_label: None,
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
@@ -1263,6 +1335,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                     line_style: None,
                 }),
             ],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -1292,11 +1366,15 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                     label: "Start".to_owned(),
                     kind: BridgeStepKind::Total,
                     value: 100.0,
+                    color: None,
+                    value_label: None,
                 },
                 VarianceBridgeStepInput {
                     label: "Gain".to_owned(),
                     kind: BridgeStepKind::Delta,
                     value: 25.0,
+                    color: None,
+                    value_label: None,
                 },
             ],
             total_color: None,
@@ -1308,11 +1386,12 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             axis_label: None,
             value_fmt: None,
             y_lim: None,
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![legend_cat.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -1340,6 +1419,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
     //    auto-shows marks-only Top legend without duplicating series names.
     let msl_out = render_multi_scenario_lines(
         &MultiScenarioLinesInput {
+            interpolation: crate::spec::LineInterpolation::Linear,
             categories: vec!["Y1".to_owned(), "Y2".to_owned()],
             series: vec![
                 LineSeriesInput {
@@ -1348,6 +1428,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                     color: None,
                     line_style: None,
                     marker: SeriesMarker::Auto,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 },
                 LineSeriesInput {
                     name: "Base".to_owned(),
@@ -1355,6 +1437,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                     color: None,
                     line_style: None,
                     marker: SeriesMarker::Auto,
+                    emphasis: crate::spec::SeriesEmphasis::Secondary,
+                    marker_placement: None,
                 },
             ],
             forecast_start: None,
@@ -1362,11 +1446,13 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             value_fmt: None,
             y_lim: Some((0.0, 100.0)),
             domain_mode: None,
+            gap_mode: LineGapMode::Break,
             end_labels: EndLabelMode::NameAndValue,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
             marks: vec![legend_cat],
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -1397,6 +1483,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
     let tiny_vp = ChartViewport::new(pt(60.0), pt(40.0)).unwrap();
     let tiny_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,
@@ -1407,7 +1494,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             axis_label: None,
             value_fmt: None,
             y_lim: Some((0.0, 30.0)),
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: None,
             legend_ncol: None,
@@ -1419,6 +1507,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 color: None,
                 line_style: None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         tiny_vp,
         &theme,
@@ -1441,6 +1531,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
 
     let inline_mg_out = render_timeline_bars(
         &TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: vec!["Q1".to_owned(), "Q2".to_owned()],
             values: vec![10.0, 20.0],
             forecast_start: None,
@@ -1451,7 +1542,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
             axis_label: None,
             value_fmt: None,
             y_lim: Some((0.0, 30.0)),
-            show_values: false,
+            value_label_mode: crate::charts::ValueLabelMode::None,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -1463,6 +1555,8 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
                 color: None,
                 line_style: None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         },
         vp,
         &theme,
@@ -1498,6 +1592,7 @@ fn category_line_scenario_6_legend_integration_and_chart_too_small_missing_glyph
         bottom_pad: crate::geometry::Pt::ZERO,
         right_pad: crate::geometry::Pt::ZERO,
         left_pad: crate::geometry::Pt::ZERO,
+        chrome: crate::charts::CartesianChrome::default(),
     };
     crate::charts::render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
         let obs = collect_fixed_mark_marker_obstacles(

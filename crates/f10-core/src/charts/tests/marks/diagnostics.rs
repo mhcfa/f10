@@ -16,6 +16,7 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
     // 1. CHART_LABEL_COLLISION from colliding inline band & pointMarker labels.
     let tight_vp = ChartViewport::new(pt(210.0), pt(120.0)).unwrap();
     let colliding = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: vec!["A".to_owned()],
         values: vec![10.0],
         forecast_start: None,
@@ -26,7 +27,8 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
@@ -45,6 +47,8 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
                 })
             })
             .collect(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let col_out = render_timeline_bars(&colliding, tight_vp, &theme, &shaper).unwrap();
     assert!(
@@ -250,8 +254,8 @@ fn c05_scenario_8_diagnostics_collision_missing_glyph_under_too_small_and_pdf_de
 #[test]
 fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emission() {
     use crate::charts::{
-        CalloutMark, ChartLegendLoc, EndLabelMode, LineSeriesInput, MultiScenarioLinesInput,
-        ReferenceLineMark, SeriesMarker, render_multi_scenario_lines,
+        CalloutMark, ChartLegendLoc, EndLabelMode, LineGapMode, LineSeriesInput,
+        MultiScenarioLinesInput, ReferenceLineMark, SeriesMarker, render_multi_scenario_lines,
     };
     use crate::diagnostic::Severity;
     use crate::error::ErrorCode;
@@ -266,6 +270,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
     // 1. Anchor inside UpperLeft corner legend card -> anchor dot hits legend card across every
     // direction/tier -> emits CHART_LABEL_COLLISION reporting leader/anchor overlap.
     let anchor_in_legend = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -277,6 +282,8 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Secondary Margin Series".to_owned(),
@@ -284,6 +291,8 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -291,6 +300,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft),
@@ -300,7 +310,11 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
             value: 92.0,
             text: "Note".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_legend = render_multi_scenario_lines(&anchor_in_legend, vp, &theme, &shaper).unwrap();
     let diag_legend = out_legend
@@ -321,6 +335,7 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
     // direction's ray intersects a hard label inside the untrimmed zone (even when the anchor dot
     // itself is clear of the labels, or intersects via short rays).
     let enclosed_msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "S".to_owned(),
@@ -328,12 +343,15 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
             color: None,
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -358,8 +376,12 @@ fn scenario_6a_categorical_callout_leader_or_anchor_collision_blocks_pdf_emissio
                 value: 52.0,
                 text: "Pin".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_enclosed = render_multi_scenario_lines(
         &enclosed_msl,
@@ -461,7 +483,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
     };
     use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
     use crate::charts::{
-        CalloutMark, ChartLegendLoc, ChartPrimitive, EndLabelMode, LineSeriesInput,
+        CalloutMark, ChartLegendLoc, ChartPrimitive, EndLabelMode, LineGapMode, LineSeriesInput,
         MultiScenarioLinesInput, PointMarkerMark, ReferenceLineMark, SeriesMarker,
         render_multi_scenario_lines,
     };
@@ -487,6 +509,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
     // - Left & right pointMarkers at `(Q1, 43.0)` and `(Q3, 43.0)` place their `N` inline labels
     //   straddling `y(50)` to the left and right -> blocks E/W without touching the anchor dot.
     let spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Flat".to_owned(),
@@ -494,12 +517,15 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
             color: None,
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -540,8 +566,12 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
                 value: 50.0,
                 text: "Pinned".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
@@ -719,7 +749,7 @@ fn scenario_6a_isolated_untrimmed_leader_hard_crossing_with_clear_anchor_dot_blo
 fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_false_positives() {
     use crate::charts::{
         BarSeriesInput, BridgeStepKind, ChartLegendLoc, ChartPrimitive, ChartTextAnchor,
-        FootballFieldInput, FootballFieldRangeInput, GroupedHorizontalBarsInput,
+        FootballFieldInput, FootballFieldMode, FootballFieldRangeInput, GroupedHorizontalBarsInput,
         HorizontalBarsInput, LineOverlayAxis, LineOverlayMark, ReferenceLineMark,
         StackedTimelineBarsInput, VarianceBridgeInput, VarianceBridgeStepInput,
         render_football_field, render_grouped_horizontal_bars, render_horizontal_bars,
@@ -740,6 +770,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
 
     // 1. `timelineBars`: short bars alternating with tall bars in a narrow slot.
     let tl = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["19", "20", "21", "22", "23", "24", "25", "26"]
             .into_iter()
             .map(str::to_owned)
@@ -755,11 +786,14 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let tl_narrow = render_timeline_bars(&tl, narrow_v, &theme, &shaper).unwrap();
     let tl_diag = tl_narrow
@@ -778,6 +812,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     // 2. `stackedTimelineBars`: multi-segment short stack total overlapping adjacent tall stack,
     //    while crown-relocated total inside its own outermost segment does NOT false-positive.
     let stacked = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["19", "20", "21", "22", "23", "24", "25", "26"]
             .into_iter()
             .map(str::to_owned)
@@ -789,6 +824,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                     16_000.0, 5_000.0, 18_000.0, 5_500.0, 17_000.0, 6_000.0, 19_000.0, 6_400.0,
                 ],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Add-on".to_owned(),
@@ -796,6 +832,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                     12_000.0, 5_094.5, 13_000.0, 5_681.5, 12_500.0, 6_250.5, 13_000.0, 6_940.5,
                 ],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -808,6 +845,8 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let st_narrow = render_stacked_timeline_bars(&stacked, narrow_v, &theme, &shaper).unwrap();
     let st_diag = st_narrow
@@ -823,17 +862,20 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     // Multi-segment stacked bar with a `lineOverlay` marker forcing crown relocation into its own
     // outermost segment must stay clean (own column's segments excluded).
     let stacked_crown = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: vec!["FY24".to_owned(), "FY25".to_owned(), "FY26".to_owned()],
         series: vec![
             BarSeriesInput {
                 name: "Core".to_owned(),
                 values: vec![40.0, 50.0, 60.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Add-on".to_owned(),
                 values: vec![30.0, 40.0, 50.0],
                 color: None,
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -846,6 +888,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(75.0), Some(95.0), Some(115.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -853,7 +896,11 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
             line_style: None,
             marker: SeriesMarker::Auto,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let st_crown_out =
         render_stacked_timeline_bars(&stacked_crown, wide_v, &theme, &shaper).unwrap();
@@ -870,36 +917,50 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                 label: "S0".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 10_094.5,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S1".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 15_000.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S2".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -14_000.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S3".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 17_000.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S4".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -16_000.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S5".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 12_094.5,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "S6".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 29_000.0,
+                color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -911,11 +972,12 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.1f}M").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vb_narrow = render_variance_bridge(&bridge, narrow_v, &theme, &shaper).unwrap();
     let vb_diag = vb_narrow
@@ -936,6 +998,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     let short_h = ChartViewport::new(pt(340.0), pt(90.0)).unwrap();
     let tall_h = ChartViewport::new(pt(340.0), pt(260.0)).unwrap();
     let hbars = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: (0..12).map(|i| format!("R{i}")).collect(),
         values: (0..12)
             .map(|i| if i % 2 == 0 { 100.0 } else { 10.0 })
@@ -953,10 +1016,12 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let hb_short = render_horizontal_bars(&hbars, short_h, &theme, &shaper).unwrap();
     let hb_diag = hb_short
@@ -979,25 +1044,29 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
                 name: "Short".to_owned(),
                 values: vec![12.0, 15.0, 18.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Long".to_owned(),
                 values: vec![100.0, 95.0, 90.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Mid".to_owned(),
                 values: vec![14.0, 16.0, 20.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ghb_short = render_grouped_horizontal_bars(&ghbars, short_h, &theme, &shaper).unwrap();
     let ghb_diag = ghb_short
@@ -1023,25 +1092,28 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     //    (b) Tight-height rows whose endpoint labels spill vertically onto adjacent row bars emit
     //        `CHART_LABEL_COLLISION` (`overlapping bars`).
     let ff_inside = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "DCF".to_owned(),
-                low: 40.0,
-                high: 120.0,
-                midpoint: Some(80.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Comps".to_owned(),
-                low: 50.0,
-                high: 110.0,
-                midpoint: Some(78.0),
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "DCF".to_owned(),
+                    low: 40.0,
+                    high: 120.0,
+                    midpoint: Some(80.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Comps".to_owned(),
+                    low: 50.0,
+                    high: 110.0,
+                    midpoint: Some(78.0),
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}").unwrap()),
@@ -1057,6 +1129,7 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
             color: None,
             line_style: None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let ff_in_out = render_football_field(&ff_inside, tall_h, &theme, &shaper).unwrap();
     assert!(
@@ -1080,27 +1153,31 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     assert_eq!(high_120.color, theme.marker_halo_color);
 
     let ff_cramped = FootballFieldInput {
-        ranges: (0..12)
-            .map(|i| {
-                if i % 2 == 0 {
-                    FootballFieldRangeInput {
-                        label: format!("M{i}"),
-                        low: 20.0,
-                        high: 100.0,
-                        midpoint: None,
-                        color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: (0..12)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        FootballFieldRangeInput {
+                            label: format!("M{i}"),
+                            low: 20.0,
+                            high: 100.0,
+                            midpoint: None,
+                            color: None,
+                        }
+                    } else {
+                        FootballFieldRangeInput {
+                            label: format!("M{i}"),
+                            low: 50.0,
+                            high: 65.0,
+                            midpoint: None,
+                            color: None,
+                        }
                     }
-                } else {
-                    FootballFieldRangeInput {
-                        label: format!("M{i}"),
-                        low: 50.0,
-                        high: 65.0,
-                        midpoint: None,
-                        color: None,
-                    }
-                }
-            })
-            .collect(),
+                })
+                .collect(),
+            bar_color: None,
+            range_label: None,
+        },
         marks: Vec::new(),
         ..ff_inside
     };
@@ -1120,27 +1197,31 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     //        (stored in `SeriesObstacles::rects`) also emit `overlapping bars`, whereas identical
     //        rows without midpoints (point ticks in `segments`) stay clean.
     let make_ff_point_rows = |with_midpoint: bool| FootballFieldInput {
-        ranges: (0..12)
-            .map(|i| {
-                if i % 2 == 0 {
-                    FootballFieldRangeInput {
-                        label: format!("P{i}"),
-                        low: 60.0,
-                        high: 60.0,
-                        midpoint: with_midpoint.then_some(60.0),
-                        color: None,
+        mode: FootballFieldMode::Uniform {
+            ranges: (0..12)
+                .map(|i| {
+                    if i % 2 == 0 {
+                        FootballFieldRangeInput {
+                            label: format!("P{i}"),
+                            low: 60.0,
+                            high: 60.0,
+                            midpoint: with_midpoint.then_some(60.0),
+                            color: None,
+                        }
+                    } else {
+                        FootballFieldRangeInput {
+                            label: format!("R{i}"),
+                            low: 40.0,
+                            high: 56.0,
+                            midpoint: None,
+                            color: None,
+                        }
                     }
-                } else {
-                    FootballFieldRangeInput {
-                        label: format!("R{i}"),
-                        low: 40.0,
-                        high: 56.0,
-                        midpoint: None,
-                        color: None,
-                    }
-                }
-            })
-            .collect(),
+                })
+                .collect(),
+            bar_color: None,
+            range_label: None,
+        },
         x_lim: Some((20.0, 100.0)),
         ..ff_cramped.clone()
     };
@@ -1162,7 +1243,10 @@ fn bar_value_labels_overlapping_non_host_bars_across_all_bar_presets_and_non_fal
     let ff_tick_only_out =
         render_football_field(&make_ff_point_rows(false), ff_diamond_vp, &theme, &shaper).unwrap();
     assert!(
-        ff_tick_only_out.diagnostics.is_empty(),
+        !ff_tick_only_out
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("labels overlapping bars")),
         "expected point ticks without midpoint diamonds not to emit bar-overlap collision, got {:?}",
         ff_tick_only_out.diagnostics
     );

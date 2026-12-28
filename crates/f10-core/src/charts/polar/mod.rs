@@ -11,7 +11,10 @@ use crate::charts::legend::{
     LegendSwatch, ViewportDensity, clamp_plot_box, format_chart_too_small_message,
     format_too_small_axis,
 };
-use crate::charts::scales::{validate_chart_text, validate_optional_chart_text};
+use crate::charts::scales::{
+    flatten_multiline_for_legend, validate_multiline_chart_text, validate_optional_chart_text,
+    validate_optional_multiline_chart_text,
+};
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
     ChartPolarStats, ChartPrimitive, ChartScene, ChartSliceLabelStats, ChartStroke, ChartViewport,
@@ -166,7 +169,7 @@ pub fn render_donut(
         None => f64::from(DEFAULT_DONUT_INNER_RADIUS_RATIO),
     };
     validate_optional_chart_text("center_value", spec.center_value.as_deref())?;
-    validate_optional_chart_text("center_label", spec.center_label.as_deref())?;
+    validate_optional_multiline_chart_text("center_label", spec.center_label.as_deref())?;
 
     render_polar(
         PolarKind::Donut {
@@ -226,7 +229,7 @@ fn render_polar(
 
     let mut raw_values = Vec::with_capacity(common.slices.len());
     for (idx, slice) in common.slices.iter().enumerate() {
-        validate_chart_text("slices", &format!("slices[{idx}].label"), &slice.label)?;
+        validate_multiline_chart_text("slices", &format!("slices[{idx}].label"), &slice.label)?;
         if !slice.value.is_finite() || slice.value <= 0.0 {
             return Err(ChartError::InvalidInput {
                 field: "slices",
@@ -316,7 +319,7 @@ fn render_polar(
             .iter()
             .zip(&slice_colors)
             .map(|(s, &color)| LegendEntry {
-                label: s.label.clone(),
+                label: flatten_multiline_for_legend(&s.label),
                 color,
                 swatch: LegendSwatch::Box,
             })
@@ -574,6 +577,7 @@ fn render_polar(
             domains: None,
             category_ticks: None,
             legend: legend_stats,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,
@@ -617,6 +621,7 @@ fn too_small_output(
             domains: None,
             category_ticks: None,
             legend: None,
+            value_labels: None,
             segment_labels: None,
             end_labels: None,
             stacked_area: None,

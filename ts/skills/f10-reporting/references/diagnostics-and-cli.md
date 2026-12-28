@@ -30,8 +30,8 @@ Dispose every handle via `using compiled = compile(doc)` or `.dispose()` (callin
 - **`| slack`:** Reports unused space `>= 0.1pt` (only `row` reports `+h`; painted childless `box`es and `spacer()` count as occupied, while unsized `spring()` stays `0x0`).
 - **`| overflow`:** Reports extents exceeding bounds by `>= 0.05pt` (non-geometric diagnostics such as `list` marker-gutter, `layer` inset, `rule` cross-axis, or `< 0.05pt` appear in `## Diagnostics` without `| overflow`).
 - **Key chart audit cues:**
-  - Frame & scales: `plotBox` margins `(L T R B)` (omitted on `UNBOUNDED_SIZE` or `0x0` viewport), solved raw domains (`x`/`y`/`y2`), `xTicks: <rendered>/<total>` (when `categoryTickStep` thins ticks), `compact(...)`, and `clipped`. Under `CHART_TOO_SMALL`, only `plotBox` margins, domains, and `compact(...)` emit.
-  - Preset details: `legend` (external row counts or corner `(overlaps series)`), `segLabels`, `endLabels` (`displaced`), `minBand`, `pie`/`donut` `r` & `sliceLabels`, `sankey` (`minLabelGap < 0` flags interior label overlap; `skipOcclusions` counts skip-stage ribbons behind intermediate bars), and `treemap` (`<drawn>/<total> drawn`, `name-only` degradation, top-3 omitted labels).
+  - Frame & scales: `plotBox` margins `(L T R B)` (omitted on `UNBOUNDED_SIZE` or `0x0` viewport), solved raw domains (`x`/`y`/`y2`, tagged `x(log10)`/`y(log10)` on log axes), `xTicks: <rendered>/<total>` (when `categoryTickStep` thins ticks), `compact(...)`, and `clipped`. Under `CHART_TOO_SMALL`, only `plotBox` margins, domains, and `compact(...)` emit.
+  - Preset details: `legend` (external row counts or corner `(overlaps series)`), `valLabels: <in>in/<out>out` (when inside-bar placement renders labels), `segLabels`, `endLabels` (`displaced`), `minBand`, `pie`/`donut` `r` & `sliceLabels`, `sankey` (`minLabelGap < 0` flags interior label overlap; `skipOcclusions` counts skip-stage ribbons behind intermediate bars), and `treemap` (`tiling: columns`, `groupTotals: <fitted>/<total>`, `<drawn>/<total> drawn`, `name-only` degradation, top-3 omitted labels).
 - **Debug X-ray (`emitDebugPdf`):**
   - Marks slack (cyan hatch), containers/padding/tracks/chart `plotBox` guides, `diagram` scope frames/ports/`#<anchor>` pills, and diagnostic overlays (vector highlights mark colliding diagram segments/obstacles/labels/overlaps, while amber `!CONNECTOR_COLLISION` pills attach to diagnostic-bearing `diagram` or colliding label nodes).
   - If no single registered font covers ASCII `0x20..=0x7E`, status text and pills omit while vector overlays remain.
@@ -95,7 +95,7 @@ Runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`, `f10 video`
 
 ## 5. Editable PPTX Export Contracts
 
-- **Geometry & grouping:** Requires uniform page sizes in `72..=4032pt`. Containers emit flat in z-order (painted single-child `box -> text` merges when geometry allows); `chart` nodes emit as grouped shapes so all 17 presets and 11 marks stay click-through editable.
+- **Geometry & grouping:** Requires uniform page sizes in `72..=4032pt`. Containers emit flat in z-order (painted single-child `box -> text` merges when geometry allows); `chart` nodes emit as grouped shapes so all 18 presets and 11 marks stay click-through editable.
 - **Diagrams vs SVGs:** `diagram` nodes emit flat editable cards/labels (respecting `fontMap`), unglued `straightConnector1` shapes for arrowed rules/straight edges/bus segments, and open `<a:custGeom>` polylines for multi-segment `elbow`/`corridor` routes (never connector glue).
   - Pure-vector `SVG`/`SVGZ` embeds with a 2x fallback PNG; SVGs containing `<text>`, embedded `WebP`, or nested `SVG` rasterize to PNG (capped at `2048px` max edge).
 - **Fonts & host metric behavior:** `f10` does not embed fonts inside `.pptx`; PowerPoint resolves family names (after case-insensitive `fontMap`) on the host OS.

@@ -5,9 +5,9 @@ use crate::charts::marks::{
 use crate::charts::scene::{TextBoxMetrics, chart_text_aabb};
 use crate::charts::{
     CalloutMark, ChartClipState, ChartError, ChartLegendLoc, ChartMark, ChartPrimitive,
-    ChartViewport, EndLabelMode, HorizontalBarsInput, LineSeriesInput, MultiScenarioLinesInput,
-    PathCommand, ReferenceLineMark, SeriesMarker, TimelineBarsInput, render_horizontal_bars,
-    render_multi_scenario_lines, render_timeline_bars,
+    ChartViewport, EndLabelMode, HorizontalBarsInput, LineGapMode, LineSeriesInput,
+    MultiScenarioLinesInput, PathCommand, ReferenceLineMark, SeriesMarker, TimelineBarsInput,
+    render_horizontal_bars, render_multi_scenario_lines, render_timeline_bars,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
@@ -115,6 +115,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
     let accent_red = rgb(220, 38, 38);
     let msl_callouts = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["FY22", "FY23", "FY24", "FY25E", "FY26E"]
             .into_iter()
             .map(str::to_owned)
@@ -132,6 +133,8 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 color: Some(rgb(16, 185, 129)),
                 line_style: None,
                 marker: SeriesMarker::Circle,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Bear Scenario".to_owned(),
@@ -139,6 +142,8 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 color: Some(rgb(239, 68, 68)),
                 line_style: None,
                 marker: SeriesMarker::Square,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: Some(3),
@@ -146,6 +151,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         value_fmt: Some(ValueFormatSpec::parse("${:.0f}M").unwrap()),
         y_lim: Some((20.0, 220.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::UpperLeft), // corner legend card obstacle!
@@ -157,6 +163,9 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 value: 155.0,
                 text: "Guidance".to_owned(),
                 color: Some(accent_red),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             // Second callout near first -> must also steer clear of first callout & lines!
             ChartMark::Callout(CalloutMark {
@@ -164,8 +173,12 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 value: 120.0,
                 text: "Inflection".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out_ok = render_multi_scenario_lines(&msl_callouts, vp, &theme, &shaper).unwrap();
@@ -256,6 +269,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     // with the line while its `N` leader ray WOULD cross the line, the solver must steer away
     // from `N` (e.g. `E`/`W`/`S`) to achieve `leader_crossings == 0`!
     let ray_test_input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         series: vec![LineSeriesInput {
             name: "Barrier".to_owned(),
@@ -263,12 +277,15 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
             color: Some(rgb(37, 99, 235)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 200.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -278,7 +295,11 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
             value: 100.0,
             text: "Clear".to_owned(),
             color: Some(accent_red),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ray = render_multi_scenario_lines(&ray_test_input, vp, &theme, &shaper).unwrap();
     assert!(out_ray.diagnostics.is_empty());
@@ -316,6 +337,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     // 3. Genuinely overcrowded chart with residual overlap > 0 emits CHART_LABEL_COLLISION.
     let tight_vp = ChartViewport::new(pt(210.0), pt(135.0)).unwrap();
     let crowded_callouts = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -329,7 +351,8 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -339,14 +362,22 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 value: 50.0,
                 text: "Long Callout Annotation One".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 2,
                 value: 50.0,
                 text: "Long Callout Annotation Two".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_crowded = render_timeline_bars(&crowded_callouts, tight_vp, &theme, &shaper).unwrap();
     let collision_diags: Vec<_> = out_crowded
@@ -374,7 +405,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
     );
 
     let crowded_no_values = TimelineBarsInput {
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         ..crowded_callouts
     };
     let out_crowded_no_vals =
@@ -396,6 +427,7 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
 
     // 4. Deduplicated MISSING_GLYPH across series names, referenceLine label, and callout text.
     let cjk_msl = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned()],
         series: vec![LineSeriesInput {
             name: "乐观".to_owned(),
@@ -403,12 +435,15 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
             color: None,
             line_style: None,
             marker: SeriesMarker::Circle,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: None,
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::NameAndValue,
         category_tick_step: None,
         legend_loc: None,
@@ -426,8 +461,12 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
                 value: 20.0,
                 text: "峰值".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_cjk = render_multi_scenario_lines(&cjk_msl, vp, &theme, &shaper).unwrap();
     let mg: Vec<_> = out_cjk
@@ -468,6 +507,9 @@ fn s21_scenario_6_callout_obstacle_placement_legend_card_ray_clearance_and_colli
         value: 100.0,
         text: "Bad".to_owned(),
         color: None,
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     })];
     assert!(matches!(
         render_multi_scenario_lines(&bad_mark_idx, vp, &theme, &shaper),
@@ -488,6 +530,7 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
     // Stage 1 relocates `$426M` into the FY25E bar crown (clearing both anchor dot and leader),
     // achieving 0 diagnostics and zero leader/dot intersection with `$426M`.
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["FY21", "FY22", "FY23", "FY24", "FY25E", "FY26E", "FY27E"]
             .into_iter()
             .map(str::to_owned)
@@ -501,7 +544,8 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         y_lim: Some((0.0, 740.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -510,7 +554,12 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
             value: 426.0,
             text: "Copilot GA (+28% YoY)".to_owned(),
             color: Some(callout_color),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
     assert!(
@@ -582,7 +631,7 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
     // referenceLine directly above FY25E blocking N/NE/NW, horizontal West leader grazing the
     // FY25E bar top (`y == bar_top`) incurs zero series-crossing penalty and routes cleanly West.
     let graze_spec = TimelineBarsInput {
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         marks: vec![
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: 460.0,
@@ -596,6 +645,9 @@ fn callout_leader_avoids_value_label_without_bar_top_graze_penalty() {
                 value: 426.0,
                 text: "Copilot GA (+28% YoY)".to_owned(),
                 color: Some(callout_color),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
         ..spec
@@ -634,6 +686,7 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
     // ties at 1 and cuts through the label; with `(hard, series)` precedence, the leader crosses a
     // series line instead of readable text.
     let spec = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: ["Q1", "Q2", "Q3"].into_iter().map(str::to_owned).collect(),
         series: vec![
             LineSeriesInput {
@@ -642,6 +695,8 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
             LineSeriesInput {
                 name: "Below".to_owned(),
@@ -649,6 +704,8 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
                 color: None,
                 line_style: None,
                 marker: SeriesMarker::None,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             },
         ],
         forecast_start: None,
@@ -656,6 +713,7 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -673,8 +731,12 @@ fn callout_leader_prefers_crossing_series_segment_over_hard_text_label() {
                 value: 50.0,
                 text: "Note".to_owned(),
                 color: Some(callout_color),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(&spec, vp, &theme, &shaper).unwrap();
     let (start, end) = crate::charts::tests::iter_unclipped_leaves(&out.scene.primitives)
@@ -739,6 +801,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     //    (bars, value labels, corner legend, prior callout), and out-of-range clipping.
     let accent = rgb(220, 38, 38);
     let hb = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Row A", "Row B", "Row C", "Row D"]
             .into_iter()
             .map(str::to_owned)
@@ -757,7 +820,8 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
         axis_label: Some("Score".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::UpperRight),
         legend_ncol: None,
         marks: vec![
@@ -766,20 +830,30 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
                 value: 45.0,
                 text: "Peak".to_owned(),
                 color: Some(accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 2,
                 value: 25.0,
                 text: "Secondary".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 0,
                 value: 150.0,
                 text: "ClippedOut".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_horizontal_bars(&hb, vp, &theme, &shaper).unwrap();
     assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
@@ -822,6 +896,7 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
     // 2. Crowded small horizontal chart forces residual overlap / viewport exit -> CHART_LABEL_COLLISION.
     let cramped_vp = ChartViewport::new(pt(210.0), pt(120.0)).unwrap();
     let hb_cramped = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C"].into_iter().map(str::to_owned).collect(),
         values: vec![95.0, 95.0, 95.0],
         color_mode: crate::charts::BarColorMode::Uniform,
@@ -837,7 +912,8 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
         axis_label: None,
         value_fmt: None,
         x_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -845,7 +921,11 @@ fn c03_scenario_3_horizontal_callout_transposed_anchor_obstacles_and_clipping() 
             value: 50.0,
             text: "Very Long Unavoidable Callout Card Text".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_cramped = render_horizontal_bars(&hb_cramped, cramped_vp, &theme, &shaper).unwrap();
     assert!(
@@ -872,6 +952,7 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
     // axis_label creating headroom above plot_top so the callout card and its leader exit plot_box
     // cleanly across plot_top.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![LineSeriesInput {
             name: "Base".to_owned(),
@@ -879,12 +960,15 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: Some("Index".to_owned()),
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
@@ -910,8 +994,12 @@ fn polish_scenario_9_unclipped_callout_leaders_and_diagonal_clearance() {
                 value: 100.0,
                 text: "Peak note".to_owned(),
                 color: Some(accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(
         &input,
@@ -977,6 +1065,7 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
     let accent = rgb(192, 57, 43);
 
     let make_input = |marks: Vec<ChartMark>| MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         // Keep series far at bottom so NO series obstacle sits near y=50..70.
         series: vec![LineSeriesInput {
@@ -985,17 +1074,21 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks,
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let co = ChartMark::Callout(CalloutMark {
@@ -1003,6 +1096,9 @@ fn polish_scenario_10_callout_avoids_unlabeled_reference_line() {
         value: 50.0,
         text: "Focus".to_owned(),
         color: Some(accent),
+        style: crate::spec::CalloutStyle::Card,
+        leader_style: crate::spec::CalloutLeaderStyle::Straight,
+        pointer: crate::spec::CalloutPointer::None,
     });
 
     // Baseline without referenceLine: callout picks preferred Tier-0 `N` directly above anchor.
@@ -1101,6 +1197,7 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
     // ray so diagonal `NE` (2nd in CalloutDirection::ALL) is preferred at Tier 0 (`dist = 14pt`)
     // with 0 bogus self-crossings against the optically-scaled (1.15x) Diamond pointMarker corner.
     let input = MultiScenarioLinesInput {
+        interpolation: crate::spec::LineInterpolation::Linear,
         categories: vec!["Q1".to_owned(), "Q2".to_owned(), "Q3".to_owned()],
         series: vec![LineSeriesInput {
             name: "Flat".to_owned(),
@@ -1108,12 +1205,15 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
             color: Some(rgb(30, 58, 138)),
             line_style: None,
             marker: SeriesMarker::None,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }],
         forecast_start: None,
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
         domain_mode: None,
+        gap_mode: LineGapMode::Break,
         end_labels: EndLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
@@ -1140,8 +1240,12 @@ fn polish_scenario_9_diagonal_leader_clears_host_diamond_point_marker() {
                 value: 50.0,
                 text: "Diag".to_owned(),
                 color: Some(accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_multi_scenario_lines(
         &input,
@@ -1306,6 +1410,7 @@ fn scenario_1_flanked_vertical_bar_callout_crown_relocation_regular_and_compact(
     let accent = rgb(217, 119, 6);
 
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["2026", "2027", "2028", "2029", "2030"]
             .into_iter()
             .map(str::to_owned)
@@ -1319,7 +1424,8 @@ fn scenario_1_flanked_vertical_bar_callout_crown_relocation_regular_and_compact(
         axis_label: Some("Debt Maturity ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1328,7 +1434,12 @@ fn scenario_1_flanked_vertical_bar_callout_crown_relocation_regular_and_compact(
             value: 5274.0,
             text: "$14.9B due 2026-2028".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let all_labels = ["$7,950M", "$5,274M", "$6,100M", "$4,800M", "$6,200M"];
 
@@ -1418,6 +1529,7 @@ fn scenario_2_short_and_zero_vertical_bars_fall_back_to_dotless_lifted_stem() {
 
     for (val, val_text) in [(18.0, "$18M"), (0.0, "$0M")] {
         let spec = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["2026", "2027", "2028", "2029"]
                 .into_iter()
                 .map(str::to_owned)
@@ -1431,7 +1543,8 @@ fn scenario_2_short_and_zero_vertical_bars_fall_back_to_dotless_lifted_stem() {
             axis_label: None,
             value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
             y_lim: Some((0.0, 1000.0)),
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -1440,7 +1553,12 @@ fn scenario_2_short_and_zero_vertical_bars_fall_back_to_dotless_lifted_stem() {
                 value: val,
                 text: "Refinanced trough".to_owned(),
                 color: Some(accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
         assert!(
@@ -1497,6 +1615,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
     // contrast selects dark `theme.label_color` on the outermost segment rather than light text.
     let light_top = rgb(226, 232, 240);
     let stacked_pos = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["FY23", "FY24", "FY25", "FY26"]
             .into_iter()
             .map(str::to_owned)
@@ -1506,11 +1625,13 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
                 name: "Core".to_owned(),
                 values: vec![300.0, 200.0, 320.0, 290.0],
                 color: Some(rgb(30, 58, 138)),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Cloud".to_owned(),
                 values: vec![220.0, 180.0, 240.0, 210.0],
                 color: Some(light_top),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -1527,7 +1648,12 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             value: 380.0,
             text: "Mix shift".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out_stack_pos = render_stacked_timeline_bars(&stacked_pos, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1558,11 +1684,13 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
                 name: "Core".to_owned(),
                 values: vec![-300.0, -200.0, -320.0, -290.0],
                 color: Some(rgb(30, 58, 138)),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Drag".to_owned(),
                 values: vec![-220.0, -180.0, -240.0, -210.0],
                 color: Some(rgb(153, 27, 27)),
+                value_labels: None,
             },
         ],
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1570,6 +1698,9 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             value: -380.0,
             text: "Outflow".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..stacked_pos
     };
@@ -1594,6 +1725,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
     // 2. Negative `timelineBars`: tall negative bar relocates into bottom crown, short negative
     // bar lifts downward without an anchor dot.
     let neg_tall = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Q1", "Q2", "Q3", "Q4"]
             .into_iter()
             .map(str::to_owned)
@@ -1607,7 +1739,8 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-1000.0, 0.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1616,7 +1749,12 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             value: -520.0,
             text: "Charge".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_neg_tall = render_timeline_bars(&neg_tall, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1643,6 +1781,9 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             value: -15.0,
             text: "Minor drag".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..neg_tall
     };
@@ -1677,22 +1818,25 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
                 name: "A".to_owned(),
                 values: vec![80.0, 55.0, 85.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![90.0, 60.0, 95.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "C".to_owned(),
                 values: vec![75.0, 58.0, 80.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1701,7 +1845,11 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             value: 60.0,
             text: "Mid trough".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_grouped = render_grouped_bars(&grouped, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1725,21 +1873,29 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
                 label: "FY24".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 100.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Volume".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: 35.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "Mix".to_owned(),
                 kind: BridgeStepKind::Delta,
                 value: -20.0,
+                color: None,
+                value_label: None,
             },
             VarianceBridgeStepInput {
                 label: "FY25".to_owned(),
                 kind: BridgeStepKind::Total,
                 value: 115.0,
+                color: None,
+                value_label: None,
             },
         ],
         total_color: None,
@@ -1751,7 +1907,7 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1760,7 +1916,11 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
             value: 135.0,
             text: "Pricing lift".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_bridge = render_variance_bridge(&bridge, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1781,8 +1941,9 @@ fn scenario_3_vertical_presets_stacked_grouped_bridge_and_negative_bars() {
 #[test]
 fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     use crate::charts::{
-        BarSeriesInput, ChartTextAnchor, FootballFieldInput, FootballFieldRangeInput,
-        GroupedHorizontalBarsInput, render_football_field, render_grouped_horizontal_bars,
+        BarSeriesInput, ChartTextAnchor, FootballFieldInput, FootballFieldMode,
+        FootballFieldRangeInput, GroupedHorizontalBarsInput, render_football_field,
+        render_grouped_horizontal_bars,
     };
 
     let fonts = bundled_latin_fonts();
@@ -1794,6 +1955,7 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     // (a) Non-colliding horizontal bar callout (top bar with open N/NE space): Stage 0 commits
     // cleanly with `leader_series_crossings == 0` leaving the outside value label untouched.
     let hb_clear = HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["Alpha", "Beta", "Gamma"]
             .into_iter()
             .map(str::to_owned)
@@ -1812,7 +1974,8 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1820,7 +1983,11 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
             value: 45.0,
             text: "Leader".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_clear = render_horizontal_bars(&hb_clear, vp, &theme, &shaper).unwrap();
     assert!(
@@ -1851,6 +2018,9 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
             value: 42.0,
             text: "Trough".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..hb_clear.clone()
     };
@@ -1894,6 +2064,9 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
             value: -42.0,
             text: "Drag".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..hb_clear
     };
@@ -1925,22 +2098,25 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
                 name: "FY24".to_owned(),
                 values: vec![85.0, 88.0, 82.0],
                 color: Some(rgb(100, 116, 139)),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "FY25".to_owned(),
                 values: vec![90.0, 44.0, 88.0],
                 color: Some(rgb(30, 58, 138)),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "FY26".to_owned(),
                 values: vec![86.0, 89.0, 84.0],
                 color: Some(rgb(71, 85, 105)),
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: vec![ChartMark::Callout(CalloutMark {
@@ -1948,7 +2124,11 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
             value: 44.0,
             text: "Gap".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ghb = render_grouped_horizontal_bars(&ghb, vp, &theme, &shaper).unwrap();
     assert!(out_ghb.diagnostics.is_empty(), "{:?}", out_ghb.diagnostics);
@@ -1978,54 +2158,57 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     let make_flanked_ff =
         |mid_range: FootballFieldRangeInput, callout_val: f64, callout_text: &str| {
             FootballFieldInput {
-                ranges: vec![
-                    FootballFieldRangeInput {
-                        label: "Peer 1".to_owned(),
-                        low: 10.0,
-                        high: 92.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    FootballFieldRangeInput {
-                        label: "Peer 2".to_owned(),
-                        low: 10.0,
-                        high: 90.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    FootballFieldRangeInput {
-                        label: "Peer 3".to_owned(),
-                        low: 10.0,
-                        high: 91.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    mid_range,
-                    FootballFieldRangeInput {
-                        label: "Peer 4".to_owned(),
-                        low: 10.0,
-                        high: 90.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    FootballFieldRangeInput {
-                        label: "Peer 5".to_owned(),
-                        low: 10.0,
-                        high: 91.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                    FootballFieldRangeInput {
-                        label: "Peer 6".to_owned(),
-                        low: 10.0,
-                        high: 92.0,
-                        midpoint: None,
-                        color: None,
-                    },
-                ],
-                bar_color: None,
+                style: crate::spec::FootballFieldStyle::Bar,
+                mode: FootballFieldMode::Uniform {
+                    ranges: vec![
+                        FootballFieldRangeInput {
+                            label: "Peer 1".to_owned(),
+                            low: 10.0,
+                            high: 92.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        FootballFieldRangeInput {
+                            label: "Peer 2".to_owned(),
+                            low: 10.0,
+                            high: 90.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        FootballFieldRangeInput {
+                            label: "Peer 3".to_owned(),
+                            low: 10.0,
+                            high: 91.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        mid_range,
+                        FootballFieldRangeInput {
+                            label: "Peer 4".to_owned(),
+                            low: 10.0,
+                            high: 90.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        FootballFieldRangeInput {
+                            label: "Peer 5".to_owned(),
+                            low: 10.0,
+                            high: 91.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                        FootballFieldRangeInput {
+                            label: "Peer 6".to_owned(),
+                            low: 10.0,
+                            high: 92.0,
+                            midpoint: None,
+                            color: None,
+                        },
+                    ],
+                    bar_color: None,
+                    range_label: None,
+                },
                 midpoint_color: None,
-                range_label: None,
                 midpoint_label: None,
                 axis_label: None,
                 value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
@@ -2039,7 +2222,11 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
                     value: callout_val,
                     text: callout_text.to_owned(),
                     color: Some(accent),
+                    style: crate::spec::CalloutStyle::Card,
+                    leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                    pointer: crate::spec::CalloutPointer::None,
                 })],
+                chrome: crate::charts::CartesianChrome::default(),
             }
         };
 
@@ -2222,62 +2409,69 @@ fn scenario_4_horizontal_bar_symmetry_and_football_field_edge_cases() {
     // flanking bars `[2, 90]`): only E is series-clear, so Stage 2 lifts rightward past `"5"`
     // without an anchor dot.
     let ff_point = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "Peer 1".to_owned(),
-                low: 2.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 2".to_owned(),
-                low: 2.0,
-                high: 90.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 3".to_owned(),
-                low: 2.0,
-                high: 91.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Spot".to_owned(),
-                low: 5.0,
-                high: 5.0,
-                midpoint: Some(5.0),
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 4".to_owned(),
-                low: 2.0,
-                high: 90.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 5".to_owned(),
-                low: 2.0,
-                high: 91.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Peer 6".to_owned(),
-                low: 2.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "Peer 1".to_owned(),
+                    low: 2.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 2".to_owned(),
+                    low: 2.0,
+                    high: 90.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 3".to_owned(),
+                    low: 2.0,
+                    high: 91.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Spot".to_owned(),
+                    low: 5.0,
+                    high: 5.0,
+                    midpoint: Some(5.0),
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 4".to_owned(),
+                    low: 2.0,
+                    high: 90.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 5".to_owned(),
+                    low: 2.0,
+                    high: 91.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Peer 6".to_owned(),
+                    low: 2.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         marks: vec![ChartMark::Callout(CalloutMark {
             category_index: 3,
             value: 5.0,
             text: "Current".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..ff
     };
@@ -2317,6 +2511,7 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
         (4_usize, "Wide right-edge maturity commentary", false),
     ] {
         let spec = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["2026", "2027", "2028", "2029", "2030"]
                 .into_iter()
                 .map(str::to_owned)
@@ -2330,7 +2525,8 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
             axis_label: None,
             value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
             y_lim: Some((0.0, 100.0)),
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -2339,7 +2535,12 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
                 value: 45.0,
                 text: label.to_owned(),
                 color: Some(accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
         assert!(
@@ -2383,6 +2584,7 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
     let wide_vp = ChartViewport::new(pt(340.0), pt(220.0)).unwrap();
     for (cat_idx, pin_left) in [(0_usize, true), (2_usize, false)] {
         let wide_spec = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["2026", "2027", "2028"]
                 .into_iter()
                 .map(str::to_owned)
@@ -2396,7 +2598,8 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
             axis_label: Some("Debt ($M)".to_owned()),
             value_fmt: Some(ValueFormatSpec::parse("${:,.0f}M").unwrap()),
             y_lim: Some((0.0, 100.0)),
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
@@ -2406,7 +2609,12 @@ fn scenario_5_edge_bar_cross_axis_viewport_clamping() {
                 text: "Extended multi-year debt refinancing commentary spanning full chart width"
                     .to_owned(),
                 color: Some(accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             })],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let out_wide = render_timeline_bars(&wide_spec, wide_vp, &theme, &shaper).unwrap();
         assert!(
@@ -2467,6 +2675,7 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
     // edge pass through bar 1's crown (where Stage 1 relocates `"50"`).
     // First probe bar 1's outside label y and crown y via a baseline render without callout.
     let base_spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["2026", "2027", "2028", "2029"]
             .into_iter()
             .map(str::to_owned)
@@ -2480,11 +2689,14 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_base = render_timeline_bars(&base_spec, vp, &theme, &shaper).unwrap();
     let old_lbl_aabb = measure_text_aabb(
@@ -2515,6 +2727,7 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
                 edge_style: Some(StrokeStyle::Dashed),
             }),
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![
                     Some(outside_mid_val),
                     Some(outside_mid_val),
@@ -2527,6 +2740,8 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::None,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             ChartMark::ReferenceLine(ReferenceLineMark {
                 value: crown_ref_val,
@@ -2540,6 +2755,9 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
                 value: 55.0,
                 text: "Crown reloc".to_owned(),
                 color: Some(accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
         ..base_spec.clone()
@@ -2635,6 +2853,7 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
     let blocked_crown_spec = TimelineBarsInput {
         marks: vec![
             ChartMark::LineOverlay(LineOverlayMark {
+                interpolation: crate::spec::LineInterpolation::Linear,
                 values: vec![Some(80.0), Some(crown_ref_val), Some(80.0), Some(80.0)],
                 axis: LineOverlayAxis::Primary,
                 label: None,
@@ -2642,12 +2861,17 @@ fn scenario_7_deferred_line_overlay_backdrop_and_stroke_gap_breaking_parity() {
                 line_style: Some(StrokeStyle::Solid),
                 marker: SeriesMarker::Circle,
                 show_values: false,
+                emphasis: crate::spec::SeriesEmphasis::Secondary,
+                marker_placement: None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 1,
                 value: 55.0,
                 text: "Blocked crown".to_owned(),
                 color: Some(accent),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
         ..base_spec
@@ -2677,6 +2901,7 @@ fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() 
     // Bar 1's top (`value = 55`). Callout 1 must NOT relocate `"55"` onto Callout 0's anchor dot
     // or leader line—it must reject Stage 1 and fall back cleanly to Stage 2 (dotless lifted stem).
     let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["2026", "2027", "2028", "2029"]
             .into_iter()
             .map(str::to_owned)
@@ -2690,7 +2915,8 @@ fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() 
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -2700,14 +2926,22 @@ fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() 
                 value: 49.0,
                 text: "Target".to_owned(),
                 color: Some(red),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 1,
                 value: 55.0,
                 text: "Peak".to_owned(),
                 color: Some(amber),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
 
     let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
@@ -2744,7 +2978,8 @@ fn hardening_multi_callout_stage1_crown_protects_prior_callout_dot_and_leader() 
 #[test]
 fn hardening_football_field_dual_out_two_callouts_enforce_bar_label_gap() {
     use crate::charts::{
-        ChartTextAnchor, FootballFieldInput, FootballFieldRangeInput, render_football_field,
+        ChartTextAnchor, FootballFieldInput, FootballFieldMode, FootballFieldRangeInput,
+        render_football_field,
     };
 
     let fonts = bundled_latin_fonts();
@@ -2758,60 +2993,63 @@ fn hardening_football_field_dual_out_two_callouts_enforce_bar_label_gap() {
     // Bar width fits one inside label cleanly, but placing BOTH inside would leave < 3.5pt gap.
     // Callout 0 moves `"40"` inside; Callout 1 must reject Stage 1 and lift via Stage 2.
     let spec = FootballFieldInput {
-        ranges: vec![
-            FootballFieldRangeInput {
-                label: "P1".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P2".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P3".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "Target".to_owned(),
-                low: 40.0,
-                high: 47.5,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P4".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P5".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-            FootballFieldRangeInput {
-                label: "P6".to_owned(),
-                low: 10.0,
-                high: 92.0,
-                midpoint: None,
-                color: None,
-            },
-        ],
-        bar_color: None,
+        style: crate::spec::FootballFieldStyle::Bar,
+        mode: FootballFieldMode::Uniform {
+            ranges: vec![
+                FootballFieldRangeInput {
+                    label: "P1".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P2".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P3".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "Target".to_owned(),
+                    low: 40.0,
+                    high: 47.5,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P4".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P5".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+                FootballFieldRangeInput {
+                    label: "P6".to_owned(),
+                    low: 10.0,
+                    high: 92.0,
+                    midpoint: None,
+                    color: None,
+                },
+            ],
+            bar_color: None,
+            range_label: None,
+        },
         midpoint_color: None,
-        range_label: None,
         midpoint_label: None,
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
@@ -2826,14 +3064,21 @@ fn hardening_football_field_dual_out_two_callouts_enforce_bar_label_gap() {
                 value: 40.0,
                 text: "Low end".to_owned(),
                 color: Some(red),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 3,
                 value: 47.5,
                 text: "High end".to_owned(),
                 color: Some(amber),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     let out = render_football_field(&spec, vp, &theme, &shaper).unwrap();
@@ -2879,6 +3124,7 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
     // relocated inside-crown `"65"` label (with zero orphaned gap at the vacated outside spot)
     // while keeping `growthArrow` primitives strictly before `callout` primitives in z-order.
     let spec = StackedTimelineBarsInput {
+        end_labels: crate::spec::EndLabelMode::None,
         categories: ["2026", "2027", "2028", "2029"]
             .into_iter()
             .map(str::to_owned)
@@ -2888,11 +3134,13 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
                 name: "Base".to_owned(),
                 values: vec![20.0, 25.0, 35.0, 30.0],
                 color: Some(rgb(30, 58, 138)),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Add".to_owned(),
                 values: vec![60.0, 40.0, 50.0, 55.0],
                 color: Some(rgb(15, 23, 42)),
+                value_labels: None,
             },
         ],
         forecast_start: None,
@@ -2914,14 +3162,20 @@ fn hardening_deferred_growth_arrow_bracket_breaks_around_callout_relocated_crown
                 end_value: 35.0,
                 label: "+40%".to_owned(),
                 color: Some(teal),
+                style: crate::spec::GrowthArrowStyle::Pill,
             }),
             ChartMark::Callout(CalloutMark {
                 category_index: 1,
                 value: 65.0,
                 text: "Mix peak".to_owned(),
                 color: Some(amber),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
+        total_labels: None,
     };
     let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
     assert!(
@@ -3022,6 +3276,7 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
         assert_eq!(resolved_vp.is_compact, expect_compact);
 
         let overlay_mark = ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(40.0), Some(overlay_val), Some(40.0), Some(40.0)],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -3029,9 +3284,12 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
             line_style: Some(StrokeStyle::Solid),
             marker: SeriesMarker::Circle,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         });
 
         let overlay_only = TimelineBarsInput {
+            style: crate::spec::BarStyle::Bar,
             categories: ["2026", "2027", "2028", "2029"]
                 .into_iter()
                 .map(str::to_owned)
@@ -3045,11 +3303,14 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
             axis_label: None,
             value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
             y_lim: Some((0.0, 100.0)),
-            show_values: true,
+            value_label_mode: crate::charts::ValueLabelMode::Outside,
+            value_labels: None,
             category_tick_step: None,
             legend_loc: Some(ChartLegendLoc::None),
             legend_ncol: None,
             marks: vec![overlay_mark.clone()],
+            chrome: crate::charts::CartesianChrome::default(),
+            highlights: Vec::new(),
         };
         let out_overlay = render_timeline_bars(&overlay_only, vp, &theme, &shaper).unwrap();
         assert!(
@@ -3072,6 +3333,9 @@ fn hardening_line_overlay_crown_relocation_clears_same_bar_callout_dot() {
                     value: 55.0,
                     text: "Peak margin".to_owned(),
                     color: Some(amber),
+                    style: crate::spec::CalloutStyle::Card,
+                    leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                    pointer: crate::spec::CalloutPointer::None,
                 }),
             ],
             ..overlay_only
@@ -3134,6 +3398,7 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
     // Stage 2 must NOT silently detach a mid-bar anchor upward above `"100"` — it must keep the
     // dot and leader origin at `value = 99.2` and report `CHART_LABEL_COLLISION`.
     let mid_bar_spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: ["A", "B", "C", "D"]
             .into_iter()
             .map(str::to_owned)
@@ -3147,7 +3412,8 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 120.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -3156,7 +3422,12 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
             value: 99.2,
             text: "Mid".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
+        highlights: Vec::new(),
     };
     let out_mid = render_timeline_bars(&mid_bar_spec, vp, &theme, &shaper).unwrap();
     let dot = find_callout_dot(&out_mid.scene.primitives, accent)
@@ -3200,6 +3471,9 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
             value: 100.0,
             text: "Top".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..mid_bar_spec.clone()
     };
@@ -3220,6 +3494,9 @@ fn hardening_mid_bar_callout_near_top_does_not_detach_via_stage2() {
             value: 2.0,
             text: "Trough".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         ..mid_bar_spec
     };
@@ -3259,22 +3536,25 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
                 name: "Left".to_owned(),
                 values: vec![0.4, 0.4, 0.4, 1.6, 0.4, 0.4, 0.4, 0.4],
                 color: Some(rgb(71, 85, 105)),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Mid".to_owned(),
                 values: vec![0.4, 0.4, 0.4, 1.0, 0.4, 0.4, 0.4, 0.4],
                 color: Some(rgb(30, 58, 138)),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Right".to_owned(),
                 values: vec![0.4, 0.4, 0.4, 1.6, 0.4, 0.4, 0.4, 0.4],
                 color: Some(rgb(100, 116, 139)),
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 3.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -3283,7 +3563,11 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
             value: 1.0,
             text: "Dip".to_owned(),
             color: Some(accent),
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_unbacked = render_grouped_bars(&base, vp, &theme, &shaper).unwrap();
     assert!(
@@ -3321,6 +3605,7 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
     with_seg.marks.insert(
         0,
         ChartMark::LineOverlay(LineOverlayMark {
+            interpolation: crate::spec::LineInterpolation::Linear,
             values: vec![Some(seg_val); 8],
             axis: LineOverlayAxis::Primary,
             label: None,
@@ -3328,6 +3613,8 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
             line_style: Some(StrokeStyle::Solid),
             marker: SeriesMarker::None,
             show_values: false,
+            emphasis: crate::spec::SeriesEmphasis::Secondary,
+            marker_placement: None,
         }),
     );
     let out_seg = render_grouped_bars(&with_seg, vp, &theme, &shaper).unwrap();

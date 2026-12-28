@@ -105,8 +105,11 @@ pub(super) fn render_overlay_marks(
     );
 
     // 1. Prepend `band` fills strictly behind preset series and record deferred boundary edges.
+    let mut series_clipped_end = ctx.clipped_primitives.len();
+    let before_bands = ctx.clipped_primitives.len();
     let (pending_band_labels, pending_band_edges) =
         render_bands_background(ctx, &bands, &env, &mut outcome)?;
+    series_clipped_end += ctx.clipped_primitives.len().saturating_sub(before_bands);
     let mut active_obstacles: Option<SeriesObstacles> = None;
 
     // 3. `lineOverlay` clipped polylines, clipped haloed markers (registering obstacles), capture
@@ -274,6 +277,7 @@ pub(super) fn render_overlay_marks(
         primary_labels.entries.iter().map(|entry| &entry.rect),
         &outcome.mark_label_boxes,
     )?;
+    let before_band_edges = ctx.clipped_primitives.len();
     splice_band_edge_segments(
         &mut ctx.clipped_primitives,
         &pending_band_edges,
@@ -282,6 +286,11 @@ pub(super) fn render_overlay_marks(
         primary_labels.entries.iter().map(|entry| &entry.rect),
         &outcome.mark_label_boxes,
     )?;
+    series_clipped_end += ctx
+        .clipped_primitives
+        .len()
+        .saturating_sub(before_band_edges);
+    ctx.series_clipped_end = Some(series_clipped_end);
 
     Ok(outcome)
 }

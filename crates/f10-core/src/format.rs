@@ -7,6 +7,9 @@ use std::cmp::Ordering;
 /// Maximum decimal precision permitted in a `ValueFormatSpec`.
 pub(crate) const MAX_FORMAT_DECIMALS: usize = 100;
 
+/// Excel-parity significant decimal digit budget applied before `%` shifting and decimal rounding.
+const EXCEL_SIG_FIGS: usize = 15;
+
 /// Compact 21-range Unicode 16.0 General Category `Sc` (`Currency_Symbol`, 63 codepoints).
 const UNICODE_SC_RANGES: &[(u32, u32)] = &[
     (0x0024, 0x0024),   // $
@@ -74,6 +77,18 @@ enum GroupingMode {
 enum PositiveSignPolicy {
     SpecDefault,
     ForcePlus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum AffixMode {
+    Full,
+    Bare,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SigFigNormalization {
+    Excel15,
+    Exact,
 }
 
 /// Validated numeric format specification `<prefix>{:[+(]?[,]?[.<prec>]?[fd%]?}<suffix>`.
@@ -214,60 +229,76 @@ impl ValueFormatSpec {
 
     /// Formats a finite `f64` according to this format specification.
     pub fn format(&self, value: f64) -> Result<String, FormatError> {
-        self.format_inner(value, PositiveSignPolicy::SpecDefault)
+        self.format_inner(value, PositiveSignPolicy::SpecDefault, AffixMode::Full)
+    }
+
+    /// Formats a finite `f64` without leading prefix, currency prefix, `%`, or suffix while
+    /// retaining percent `x100` scaling, `PercentageOverflow` checks, grouping, decimals,
+    /// `-0.0` normalization, and sign formatting (`-`, `+`, or accounting parentheses).
+    pub fn format_bare(&self, value: f64) -> Result<String, FormatError> {
+        self.format_inner(value, PositiveSignPolicy::SpecDefault, AffixMode::Bare)
     }
 
     /// Formats a finite `f64` as a signed delta (`+` on positive, spec sign on negative, unsigned zero).
     pub fn format_signed_delta(&self, value: f64) -> Result<String, FormatError> {
-        self.format_inner(value, PositiveSignPolicy::ForcePlus)
+        self.format_inner(value, PositiveSignPolicy::ForcePlus, AffixMode::Full)
     }
 
     fn format_inner(
         &self,
         value: f64,
         positive_sign: PositiveSignPolicy,
+        affix_mode: AffixMode,
     ) -> Result<String, FormatError> {
         if !value.is_finite() {
             return Err(FormatError::NonFiniteValue);
         }
 
-        let (digits, is_zero) = match (self.kind, self.decimals) {
-            (FormatKind::Percent, None) => {
+        let exp_shift = match self.kind {
+            FormatKind::Percent => {
                 if !(value * 100.0).is_finite() {
                     return Err(FormatError::PercentageOverflow);
                 }
-                let shifted = shift_decimal_right_2(&format!("{}", value.abs()));
-                finalize_abs_digits(shifted, self.grouping)
+                2_i32
             }
-            (FormatKind::Percent, Some(prec)) => {
-                let pct = value * 100.0;
-                if !pct.is_finite() {
-                    return Err(FormatError::PercentageOverflow);
-                }
-                format_abs_digits(pct.abs(), Some(prec), self.grouping)
-            }
-            (FormatKind::Default | FormatKind::Fixed | FormatKind::Integer, decimals) => {
-                format_abs_digits(value.abs(), decimals, self.grouping)
-            }
+            FormatKind::Default | FormatKind::Fixed | FormatKind::Integer => 0_i32,
         };
-        let percent_str = match self.kind {
-            FormatKind::Percent => "%",
-            FormatKind::Default | FormatKind::Fixed | FormatKind::Integer => "",
+        let (digits, is_zero) = format_abs_decimal(
+            value.abs(),
+            self.decimals,
+            exp_shift,
+            self.grouping,
+            SigFigNormalization::Excel15,
+        );
+        let (leading_prefix, currency_prefix, suffix, percent_str) = match affix_mode {
+            AffixMode::Full => {
+                let pct = match self.kind {
+                    FormatKind::Percent => "%",
+                    FormatKind::Default | FormatKind::Fixed | FormatKind::Integer => "",
+                };
+                (
+                    self.leading_prefix.as_str(),
+                    self.currency_prefix.as_str(),
+                    self.suffix.as_str(),
+                    pct,
+                )
+            }
+            AffixMode::Bare => ("", "", "", ""),
         };
 
         if is_zero {
             let mut out = String::with_capacity(
-                self.leading_prefix.len()
-                    + self.currency_prefix.len()
+                leading_prefix.len()
+                    + currency_prefix.len()
                     + digits.len()
                     + percent_str.len()
-                    + self.suffix.len(),
+                    + suffix.len(),
             );
-            out.push_str(&self.leading_prefix);
-            out.push_str(&self.currency_prefix);
+            out.push_str(leading_prefix);
+            out.push_str(currency_prefix);
             out.push_str(&digits);
             out.push_str(percent_str);
-            out.push_str(&self.suffix);
+            out.push_str(suffix);
             return Ok(out);
         }
 
@@ -275,37 +306,37 @@ impl ValueFormatSpec {
             match self.sign {
                 SignMode::AccountingParens => {
                     let mut out = String::with_capacity(
-                        self.leading_prefix.len()
-                            + self.currency_prefix.len()
+                        leading_prefix.len()
+                            + currency_prefix.len()
                             + digits.len()
                             + percent_str.len()
-                            + self.suffix.len()
+                            + suffix.len()
                             + 2,
                     );
-                    out.push_str(&self.leading_prefix);
+                    out.push_str(leading_prefix);
                     out.push('(');
-                    out.push_str(&self.currency_prefix);
+                    out.push_str(currency_prefix);
                     out.push_str(&digits);
                     out.push_str(percent_str);
-                    out.push_str(&self.suffix);
+                    out.push_str(suffix);
                     out.push(')');
                     Ok(out)
                 }
                 SignMode::MinusOnly | SignMode::AlwaysPlus => {
                     let mut out = String::with_capacity(
-                        self.leading_prefix.len()
+                        leading_prefix.len()
                             + 1
-                            + self.currency_prefix.len()
+                            + currency_prefix.len()
                             + digits.len()
                             + percent_str.len()
-                            + self.suffix.len(),
+                            + suffix.len(),
                     );
-                    out.push_str(&self.leading_prefix);
+                    out.push_str(leading_prefix);
                     out.push('-');
-                    out.push_str(&self.currency_prefix);
+                    out.push_str(currency_prefix);
                     out.push_str(&digits);
                     out.push_str(percent_str);
-                    out.push_str(&self.suffix);
+                    out.push_str(suffix);
                     Ok(out)
                 }
             }
@@ -318,21 +349,21 @@ impl ValueFormatSpec {
                 },
             };
             let mut out = String::with_capacity(
-                self.leading_prefix.len()
+                leading_prefix.len()
                     + usize::from(emit_plus)
-                    + self.currency_prefix.len()
+                    + currency_prefix.len()
                     + digits.len()
                     + percent_str.len()
-                    + self.suffix.len(),
+                    + suffix.len(),
             );
-            out.push_str(&self.leading_prefix);
+            out.push_str(leading_prefix);
             if emit_plus {
                 out.push('+');
             }
-            out.push_str(&self.currency_prefix);
+            out.push_str(currency_prefix);
             out.push_str(&digits);
             out.push_str(percent_str);
-            out.push_str(&self.suffix);
+            out.push_str(suffix);
             Ok(out)
         }
     }
@@ -348,6 +379,7 @@ pub fn format_number(value: f64, spec: Option<&ValueFormatSpec>) -> Result<Strin
         None,
         GroupingMode::Thousands,
         PositiveSignPolicy::SpecDefault,
+        SigFigNormalization::Excel15,
     )
 }
 
@@ -364,6 +396,7 @@ pub fn format_signed_delta(
         None,
         GroupingMode::Thousands,
         PositiveSignPolicy::ForcePlus,
+        SigFigNormalization::Excel15,
     )
 }
 
@@ -377,6 +410,7 @@ pub(crate) fn format_fixed_grouped(value: f64, decimals: usize) -> Result<String
         Some(decimals),
         GroupingMode::Thousands,
         PositiveSignPolicy::SpecDefault,
+        SigFigNormalization::Exact,
     )
 }
 
@@ -385,11 +419,12 @@ fn format_default(
     decimals: Option<usize>,
     grouping: GroupingMode,
     positive_sign: PositiveSignPolicy,
+    normalization: SigFigNormalization,
 ) -> Result<String, FormatError> {
     if !value.is_finite() {
         return Err(FormatError::NonFiniteValue);
     }
-    let (digits, is_zero) = format_abs_digits(value.abs(), decimals, grouping);
+    let (digits, is_zero) = format_abs_decimal(value.abs(), decimals, 0, grouping, normalization);
     if is_zero {
         return Ok(digits);
     }
@@ -411,79 +446,208 @@ fn format_default(
     }
 }
 
-fn format_abs_digits(
+fn format_abs_decimal(
     abs_val: f64,
     decimals: Option<usize>,
+    exp_shift: i32,
     grouping: GroupingMode,
+    normalization: SigFigNormalization,
 ) -> (String, bool) {
-    let raw = match decimals {
-        Some(prec) => format!("{abs_val:.prec$}"),
-        None => format!("{abs_val}"),
-    };
-    finalize_abs_digits(raw, grouping)
-}
+    if abs_val == 0.0 {
+        return (format_zero_digits(decimals), true);
+    }
 
-fn shift_decimal_right_2(raw: &str) -> String {
-    let (int_part, frac_part) = match raw.split_once('.') {
-        Some((int_p, frac_p)) => (int_p, frac_p),
-        None => (raw, ""),
+    let Some((mut digits, mut exp10)) = extract_scientific_digits(abs_val) else {
+        return (format_zero_digits(decimals), true);
     };
-    let mut shifted_int = String::with_capacity(int_part.len() + 2);
-    shifted_int.push_str(int_part);
-    let mut frac_bytes = frac_part.as_bytes();
-    for _ in 0..2 {
-        if let Some((&first, rest)) = frac_bytes.split_first() {
-            shifted_int.push(char::from(first));
-            frac_bytes = rest;
+
+    match normalization {
+        SigFigNormalization::Excel15 => {
+            round_sig_figs_half_away(&mut digits, &mut exp10, EXCEL_SIG_FIGS);
+        }
+        SigFigNormalization::Exact => {}
+    }
+
+    exp10 = exp10.saturating_add(exp_shift);
+
+    if let Some(prec) = decimals {
+        let keep_signed = i64::from(exp10) + (prec as i64) + 1;
+        if keep_signed < 0 {
+            return (format_zero_digits(Some(prec)), true);
+        }
+        if keep_signed == 0 {
+            if digits.first().copied().is_some_and(|d| d >= b'5') {
+                digits.clear();
+                digits.push(b'1');
+                exp10 = -(prec as i32);
+            } else {
+                return (format_zero_digits(Some(prec)), true);
+            }
         } else {
-            shifted_int.push('0');
+            let keep = usize::try_from(keep_signed).unwrap_or(usize::MAX);
+            round_sig_figs_half_away(&mut digits, &mut exp10, keep);
         }
     }
-    let trimmed_int = shifted_int.trim_start_matches('0');
-    let canonical_int = if trimmed_int.is_empty() {
-        "0"
+
+    (render_decimal(&digits, exp10, decimals, grouping), false)
+}
+
+fn format_zero_digits(decimals: Option<usize>) -> String {
+    match decimals {
+        None | Some(0) => "0".to_owned(),
+        Some(prec) => {
+            let mut out = String::with_capacity(2 + prec);
+            out.push_str("0.");
+            for _ in 0..prec {
+                out.push('0');
+            }
+            out
+        }
+    }
+}
+
+fn extract_scientific_digits(abs_val: f64) -> Option<(Vec<u8>, i32)> {
+    let sci = format!("{abs_val:e}");
+    let (mantissa, exp_str) = sci.split_once('e')?;
+    let exp10 = exp_str.parse::<i32>().ok()?;
+    let mut digits = Vec::with_capacity(mantissa.len());
+    for byte in mantissa.bytes() {
+        if byte.is_ascii_digit() {
+            digits.push(byte);
+        }
+    }
+    while digits.last() == Some(&b'0') {
+        digits.pop();
+    }
+    if digits.is_empty() {
+        return None;
+    }
+    Some((digits, exp10))
+}
+
+/// Rounds `digits` (non-empty significant decimal digits with `digits[0]` at `10^exp10`)
+/// to at most `keep` significant digits (`keep >= 1`) using half-away-from-zero,
+/// propagating all-9 carries into `exp10` and stripping trailing zeros.
+fn round_sig_figs_half_away(digits: &mut Vec<u8>, exp10: &mut i32, keep: usize) {
+    if keep == 0 {
+        return;
+    }
+    if let Some(&guard) = digits.get(keep) {
+        digits.truncate(keep);
+        if guard >= b'5' {
+            let mut carry = true;
+            for digit in digits.iter_mut().rev() {
+                if *digit < b'9' {
+                    *digit += 1;
+                    carry = false;
+                    break;
+                }
+                *digit = b'0';
+            }
+            if carry {
+                digits.clear();
+                digits.push(b'1');
+                *exp10 = exp10.saturating_add(1);
+            }
+        }
+    }
+    while digits.last() == Some(&b'0') {
+        digits.pop();
+    }
+}
+
+fn render_decimal(
+    digits: &[u8],
+    exp10: i32,
+    decimals: Option<usize>,
+    grouping: GroupingMode,
+) -> String {
+    if exp10 >= 0 {
+        let int_len = (exp10.unsigned_abs() as usize) + 1;
+        let comma_count = match grouping {
+            GroupingMode::None => 0,
+            GroupingMode::Thousands => int_len.saturating_sub(1) / 3,
+        };
+        if let Some((int_bytes, frac_bytes)) = digits.split_at_checked(int_len) {
+            let frac_len = match decimals {
+                None => frac_bytes.len(),
+                Some(prec) => prec,
+            };
+            let cap = int_len + comma_count + if frac_len > 0 { 1 + frac_len } else { 0 };
+            let mut out = String::with_capacity(cap);
+            push_integer_digits(&mut out, int_bytes, 0, grouping);
+            if frac_len > 0 {
+                out.push('.');
+                for &b in frac_bytes.iter().take(frac_len) {
+                    out.push(char::from(b));
+                }
+                for _ in frac_bytes.len()..frac_len {
+                    out.push('0');
+                }
+            }
+            out
+        } else {
+            let trailing_int_zeros = int_len.saturating_sub(digits.len());
+            let frac_zeros = decimals.unwrap_or(0);
+            let cap = int_len + comma_count + if frac_zeros > 0 { 1 + frac_zeros } else { 0 };
+            let mut out = String::with_capacity(cap);
+            push_integer_digits(&mut out, digits, trailing_int_zeros, grouping);
+            if frac_zeros > 0 {
+                out.push('.');
+                for _ in 0..frac_zeros {
+                    out.push('0');
+                }
+            }
+            out
+        }
     } else {
-        trimmed_int
-    };
-    if frac_bytes.is_empty() {
-        canonical_int.to_owned()
-    } else {
-        let rem_frac = &frac_part[frac_part.len() - frac_bytes.len()..];
-        let mut out = String::with_capacity(canonical_int.len() + 1 + rem_frac.len());
-        out.push_str(canonical_int);
-        out.push('.');
-        out.push_str(rem_frac);
+        let leading_frac_zeros = (exp10.unsigned_abs() as usize).saturating_sub(1);
+        let written_frac = leading_frac_zeros + digits.len();
+        let target_frac = decimals.unwrap_or(written_frac);
+        if target_frac == 0 {
+            return "0".to_owned();
+        }
+        let mut out = String::with_capacity(2 + target_frac);
+        out.push_str("0.");
+        let mut emitted = 0_usize;
+        for _ in 0..leading_frac_zeros.min(target_frac) {
+            out.push('0');
+            emitted += 1;
+        }
+        for &b in digits.iter().take(target_frac.saturating_sub(emitted)) {
+            out.push(char::from(b));
+            emitted += 1;
+        }
+        for _ in emitted..target_frac {
+            out.push('0');
+        }
         out
     }
 }
 
-fn finalize_abs_digits(raw: String, grouping: GroupingMode) -> (String, bool) {
-    let is_zero = !raw.bytes().any(|b| b.is_ascii_digit() && b != b'0');
-    match grouping {
-        GroupingMode::None => return (raw, is_zero),
-        GroupingMode::Thousands => {}
-    }
-    let (int_part, frac_part) = match raw.split_once('.') {
-        Some((int_p, frac_p)) => (int_p, Some(frac_p)),
-        None => (raw.as_str(), None),
+fn push_integer_digits(
+    out: &mut String,
+    prefix_digits: &[u8],
+    trailing_zeros: usize,
+    grouping: GroupingMode,
+) {
+    let total_len = prefix_digits.len() + trailing_zeros;
+    let group_thousands = match grouping {
+        GroupingMode::None => false,
+        GroupingMode::Thousands => true,
     };
-    let extra_commas = int_part.len().saturating_sub(1) / 3;
-    let mut grouped = String::with_capacity(raw.len() + extra_commas);
-    push_grouped_int(&mut grouped, int_part);
-    if let Some(frac) = frac_part {
-        grouped.push('.');
-        grouped.push_str(frac);
-    }
-    (grouped, is_zero)
-}
-
-fn push_grouped_int(out: &mut String, int_digits: &str) {
-    let len = int_digits.len();
-    for (idx, ch) in int_digits.chars().enumerate() {
-        if idx > 0 && (len - idx).is_multiple_of(3) {
+    for (idx, &digit) in prefix_digits.iter().enumerate() {
+        if group_thousands && idx > 0 && (total_len - idx).is_multiple_of(3) {
             out.push(',');
         }
-        out.push(ch);
+        out.push(char::from(digit));
+    }
+    for zero_offset in 0..trailing_zeros {
+        let idx = prefix_digits.len() + zero_offset;
+        if group_thousands && idx > 0 && (total_len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push('0');
     }
 }
 
@@ -847,5 +1011,201 @@ mod tests {
             pct_grouped.format(1e308).unwrap_err(),
             FormatError::PercentageOverflow
         );
+    }
+
+    #[test]
+    fn excel_parity_midpoints_and_binary64_arithmetic() {
+        let pct_1 = ValueFormatSpec::parse("{:.1%}").unwrap();
+        let pp_1 = ValueFormatSpec::parse("{:+.1f} pp").unwrap();
+        let pp_unsigned = ValueFormatSpec::parse("{:.1f} pp").unwrap();
+        let pct_0 = ValueFormatSpec::parse("{:.0%}").unwrap();
+        let fixed_2 = ValueFormatSpec::parse("{:.2f}").unwrap();
+        let fixed_1 = ValueFormatSpec::parse("{:.1f}").unwrap();
+        let fixed_0 = ValueFormatSpec::parse("{:.0f}").unwrap();
+        let int_d = ValueFormatSpec::parse("{:d}").unwrap();
+
+        assert_eq!(pct_1.format(0.7 + 0.1435).unwrap(), "84.4%");
+        assert_eq!(pct_1.format(0.8435).unwrap(), "84.4%");
+        assert_eq!(pp_1.format(14.35).unwrap(), "+14.4 pp");
+        assert_eq!(pct_1.format(0.1435).unwrap(), "14.4%");
+        assert_eq!(pct_0.format(0.145).unwrap(), "15%");
+        assert_eq!(pct_0.format(0.285).unwrap(), "29%");
+        assert_eq!(fixed_2.format(2.675).unwrap(), "2.68");
+        assert_eq!(fixed_1.format(1.25).unwrap(), "1.3");
+        assert_eq!(fixed_0.format(2.5).unwrap(), "3");
+        assert_eq!(fixed_0.format(-2.5).unwrap(), "-3");
+        assert_eq!(int_d.format(2.5).unwrap(), "3");
+        assert_eq!(int_d.format(-2.5).unwrap(), "-3");
+
+        assert_eq!(format_number(0.7 + 0.1435, Some(&pct_1)).unwrap(), "84.4%");
+        assert_eq!(format_number(14.35, Some(&pp_1)).unwrap(), "+14.4 pp");
+        assert_eq!(
+            format_signed_delta(14.35, Some(&pp_unsigned)).unwrap(),
+            "+14.4 pp"
+        );
+        assert_eq!(format_signed_delta(2.5, Some(&fixed_0)).unwrap(), "+3");
+        assert_eq!(format_signed_delta(-2.5, Some(&fixed_0)).unwrap(), "-3");
+        assert_eq!(format_signed_delta(2.5, Some(&int_d)).unwrap(), "+3");
+        assert_eq!(format_signed_delta(-2.5, Some(&int_d)).unwrap(), "-3");
+    }
+
+    #[test]
+    fn excel_parity_omitted_precision_default_and_percent_normalization() {
+        let bare = ValueFormatSpec::parse("{:}").unwrap();
+        let pct = ValueFormatSpec::parse("{:%}").unwrap();
+
+        assert_eq!(format_number(0.1 + 0.2, None).unwrap(), "0.3");
+        assert_eq!(bare.format(0.1 + 0.2).unwrap(), "0.3");
+        assert_eq!(format_number(0.7 + 0.1435, None).unwrap(), "0.8435");
+        assert_eq!(bare.format(0.7 + 0.1435).unwrap(), "0.8435");
+        assert_eq!(pct.format(0.7 + 0.1435).unwrap(), "84.35%");
+        assert_eq!(pct.format(0.29).unwrap(), "29%");
+        assert_eq!(pct.format(0.0).unwrap(), "0%");
+        assert_eq!(pct.format(-0.0).unwrap(), "0%");
+        assert_eq!(
+            format_number(1_234_567_890_123_456.0, None).unwrap(),
+            "1,234,567,890,123,460"
+        );
+        assert_eq!(
+            bare.format(1_234_567_890_123_456.0).unwrap(),
+            "1234567890123460"
+        );
+        assert_eq!(
+            format_number(1e22, None).unwrap(),
+            "10,000,000,000,000,000,000,000"
+        );
+        assert_eq!(bare.format(1e22).unwrap(), "10000000000000000000000");
+        assert_eq!(pct.format(1e25).unwrap(), "1000000000000000000000000000%");
+        assert_eq!(
+            pct.format(5e-324).unwrap(),
+            format!("0.{}5%", "0".repeat(321))
+        );
+    }
+
+    #[test]
+    fn excel_parity_carry_post_rounding_zero_and_max_precision() {
+        let bare = ValueFormatSpec::parse("{:}").unwrap();
+        let fixed_2 = ValueFormatSpec::parse("{:.2f}").unwrap();
+        let fixed_1 = ValueFormatSpec::parse("{:.1f}").unwrap();
+        let grouped_1 = ValueFormatSpec::parse("{:,.1f}").unwrap();
+        let plus_usd_0 = ValueFormatSpec::parse("${:+.0f}").unwrap();
+        let parens_1 = ValueFormatSpec::parse("{:(.1f}").unwrap();
+        let fixed_20 = ValueFormatSpec::parse("{:.20f}").unwrap();
+        let fixed_100 = ValueFormatSpec::parse("{:.100f}").unwrap();
+        let fixed_0 = ValueFormatSpec::parse("{:.0f}").unwrap();
+
+        assert_eq!(fixed_2.format(0.9999999999999999).unwrap(), "1.00");
+        assert_eq!(bare.format(0.9999999999999999).unwrap(), "1");
+        assert_eq!(fixed_1.format(9.95).unwrap(), "10.0");
+        assert_eq!(grouped_1.format(999.95).unwrap(), "1,000.0");
+        assert_eq!(fixed_1.format(-0.05).unwrap(), "-0.1");
+        assert_eq!(fixed_1.format(-0.049).unwrap(), "0.0");
+        assert_eq!(fixed_1.format(-0.001).unwrap(), "0.0");
+        assert_eq!(plus_usd_0.format(-0.001).unwrap(), "$0");
+        assert_eq!(plus_usd_0.format(0.001).unwrap(), "$0");
+        assert_eq!(parens_1.format(-0.049).unwrap(), "0.0");
+        assert_eq!(fixed_20.format(0.1).unwrap(), "0.10000000000000000000");
+        assert_eq!(
+            fixed_100.format(1.5).unwrap(),
+            format!("1.5{}", "0".repeat(99))
+        );
+        assert_eq!(
+            fixed_100.format(5e-101).unwrap(),
+            format!("0.{}1", "0".repeat(99))
+        );
+        assert_eq!(
+            fixed_100.format(-5e-101).unwrap(),
+            format!("-0.{}1", "0".repeat(99))
+        );
+        assert_eq!(
+            fixed_100.format(-4.9e-101).unwrap(),
+            format!("0.{}", "0".repeat(100))
+        );
+
+        let max_formatted = fixed_0.format(f64::MAX).unwrap();
+        assert_eq!(max_formatted.len(), 309);
+        assert_eq!(max_formatted, format!("179769313486232{}", "0".repeat(294)));
+    }
+
+    #[test]
+    fn format_fixed_grouped_uses_exact_half_away_without_excel15_rounding() {
+        assert_eq!(format_fixed_grouped(2.5, 0).unwrap(), "3");
+        assert_eq!(format_fixed_grouped(-2.5, 0).unwrap(), "-3");
+        assert_eq!(format_fixed_grouped(1.25, 1).unwrap(), "1.3");
+        assert_eq!(format_fixed_grouped(-0.05, 1).unwrap(), "-0.1");
+        assert_eq!(format_fixed_grouped(-0.049, 1).unwrap(), "0.0");
+        assert_eq!(
+            format_fixed_grouped(1_234_567_890_123_456.0, 0).unwrap(),
+            "1,234,567,890,123,456"
+        );
+        assert_eq!(
+            format_fixed_grouped(1.0_f64.next_up(), 16).unwrap(),
+            "1.0000000000000002"
+        );
+
+        // Contrast against Excel15 ValueFormatSpec on the same 16-digit safe integer.
+        let grouped_0 = ValueFormatSpec::parse("{:,.0f}").unwrap();
+        assert_eq!(
+            grouped_0.format(1_234_567_890_123_456.0).unwrap(),
+            "1,234,567,890,123,460"
+        );
+    }
+
+    #[test]
+    fn format_bare_strips_affixes_while_retaining_scaling_signs_grouping_and_errors() {
+        let usd = ValueFormatSpec::parse("${:,.1f}M").unwrap();
+        assert_eq!(usd.format_bare(1234.56).unwrap(), "1,234.6");
+        assert_eq!(usd.format_bare(-45.0).unwrap(), "-45.0");
+        assert_eq!(usd.format_bare(0.0).unwrap(), "0.0");
+        assert_eq!(usd.format_bare(-0.0).unwrap(), "0.0");
+        assert_eq!(usd.format_bare(-0.001).unwrap(), "0.0");
+
+        let acct = ValueFormatSpec::parse("${:(,.0f}M").unwrap();
+        assert_eq!(acct.format_bare(-45.0).unwrap(), "(45)");
+        assert_eq!(acct.format_bare(45.0).unwrap(), "45");
+        assert_eq!(acct.format_bare(0.0).unwrap(), "0");
+        assert_eq!(acct.format_bare(-0.001).unwrap(), "0");
+
+        let prefixed_plus = ValueFormatSpec::parse("Rev: US${:+.0f}M").unwrap();
+        assert_eq!(prefixed_plus.format_bare(45.0).unwrap(), "+45");
+        assert_eq!(prefixed_plus.format_bare(-45.0).unwrap(), "-45");
+        assert_eq!(prefixed_plus.format_bare(0.0).unwrap(), "0");
+
+        let pct_1 = ValueFormatSpec::parse("{:.1%}").unwrap();
+        assert_eq!(pct_1.format_bare(0.342).unwrap(), "34.2");
+        assert_eq!(pct_1.format_bare(-0.342).unwrap(), "-34.2");
+        assert_eq!(pct_1.format_bare(0.0).unwrap(), "0.0");
+        assert_eq!(
+            pct_1.format_bare(1e308).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+        assert_eq!(
+            pct_1.format_bare(-1e308).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+
+        let pct_0 = ValueFormatSpec::parse("{:.0%}").unwrap();
+        assert_eq!(pct_0.format_bare(0.5).unwrap(), "50");
+        assert_eq!(pct_0.format_bare(-0.25).unwrap(), "-25");
+
+        let mult = ValueFormatSpec::parse("{:.1f}x").unwrap();
+        assert_eq!(mult.format_bare(12.5).unwrap(), "12.5");
+        assert_eq!(mult.format_bare(-3.25).unwrap(), "-3.3");
+
+        let bps = ValueFormatSpec::parse("{:,d} bps").unwrap();
+        assert_eq!(bps.format_bare(1250.0).unwrap(), "1,250");
+        assert_eq!(bps.format_bare(-50.0).unwrap(), "-50");
+        assert_eq!(bps.format_bare(-0.1).unwrap(), "0");
+
+        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                usd.format_bare(non_finite).unwrap_err(),
+                FormatError::NonFiniteValue
+            );
+            assert_eq!(
+                pct_1.format_bare(non_finite).unwrap_err(),
+                FormatError::NonFiniteValue
+            );
+        }
     }
 }

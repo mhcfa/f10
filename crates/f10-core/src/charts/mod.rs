@@ -4,6 +4,7 @@
 
 pub(crate) mod bars;
 pub(crate) mod cartesian;
+pub(crate) mod curves;
 pub(crate) mod football_field;
 pub(crate) mod grouped_bars;
 pub(crate) mod grouped_horizontal_bars;
@@ -32,24 +33,30 @@ use crate::text::FontMeasurer;
 
 #[cfg(test)]
 pub(crate) use crate::spec::{
-    BarColorMode, BridgeStepKind, BubbleSizeLegendLoc, CategoryLinePosition, EndLabelMode,
-    MarkLabelPlacement, PieLegendLoc, SankeyLinkColorMode, SankeyNodeLabelMode, SegmentLabelMode,
-    SeriesMarker, SliceLabelMode, SliceLabelPlacement, StackMode, TreemapLabelMode,
-    TreemapLegendLoc, TreemapSort, XyAxis,
+    BarColorMode, BarStyle, BridgeStepKind, BubbleSizeLegendLoc, BubbleSizeLegendStyle,
+    CategoryLinePosition, ChartVisibility, EndLabelMode, FootballFieldStyle, LineGapMode,
+    LineInterpolation, MarkLabelPlacement, MarkerPlacement, PieLegendLoc, SankeyLinkColorMode,
+    SankeyNodeLabelMode, SegmentLabelMode, SeriesEmphasis, SeriesMarker, SliceLabelMode,
+    SliceLabelPlacement, StackMode, TickUnitMode, TreemapLabelMode, TreemapLegendLoc,
+    TreemapPercentBase, TreemapSort, TreemapTiling, XAxisPosition, XyAxis, XyGridlinesMode,
+    XyTickMarksMode, XyZeroBaselineMode,
 };
-pub(crate) use bars::BarSeriesInput;
+pub(crate) use bars::{BarSeriesInput, ValueLabelMode};
 #[cfg(test)]
 pub(crate) use cartesian::{
     BubbleSizeLegendSample, BubbleSizeLegendSpec, CartesianFrameSpec, ChartLegendLoc, LegendEntry,
-    LegendSwatch, SecondaryValueAxisSpec, XyCartesianFrameSpec, render_cartesian_frame,
-    render_cartesian_frame_with, render_xy_cartesian_frame, render_xy_cartesian_frame_with,
-    solve_plot_box, solve_xy_plot_box,
+    LegendLineStroke, LegendSwatch, SecondaryValueAxisSpec, XyCartesianFrameSpec,
+    render_cartesian_frame, render_cartesian_frame_with, render_xy_cartesian_frame,
+    render_xy_cartesian_frame_with, solve_plot_box, solve_value_domain, solve_xy_plot_box,
 };
-pub(crate) use cartesian::{ChartOrientation, ValueDomainMode, solve_value_domain};
+pub(crate) use cartesian::{
+    CartesianChrome, ChartOrientation, ValueDomainMode, XyChrome, solve_axis_domain,
+};
 #[cfg(test)]
 pub(crate) use football_field::FOOTBALL_FIELD_BAND_PADDING;
 pub(crate) use football_field::{
-    FootballFieldInput, FootballFieldRangeInput, render_football_field,
+    DivergingFootballFieldRangeInput, FootballFieldInput, FootballFieldMode,
+    FootballFieldRangeInput, render_football_field,
 };
 #[cfg(test)]
 pub(crate) use grouped_bars::{GROUPED_BARS_BAND_PADDING, GROUPED_BARS_INNER_FILL_RATIO};
@@ -84,7 +91,7 @@ pub(crate) use sankey::DEFAULT_SANKEY_FILL_OPACITY;
 pub(crate) use sankey::{
     SankeyInput, SankeyLinkInput, SankeyNodeInput, SankeyStageInput, render_sankey,
 };
-pub(crate) use scales::format_ticks;
+pub(crate) use scales::format_axis_ticks_with_mode;
 #[cfg(test)]
 pub(crate) use scales::{BandScale, LinearScale};
 pub(crate) use scene::{
@@ -102,7 +109,7 @@ pub(crate) use scene::{
 };
 #[cfg(test)]
 pub(crate) use stacked_area::DEFAULT_STACKED_AREA_FILL_OPACITY;
-pub(crate) use stacked_area::{StackedAreaInput, render_stacked_area};
+pub(crate) use stacked_area::{AreaSeriesInput, StackedAreaInput, render_stacked_area};
 #[cfg(test)]
 pub(crate) use stacked_horizontal_bars::STACKED_HORIZONTAL_BARS_BAND_PADDING;
 pub(crate) use stacked_horizontal_bars::{
@@ -113,11 +120,12 @@ pub(crate) use stacked_timeline_bars::STACKED_TIMELINE_BARS_BAND_PADDING;
 pub(crate) use stacked_timeline_bars::{StackedTimelineBarsInput, render_stacked_timeline_bars};
 pub(crate) use tag::{ChartPart, ChartRole, ChartTag, ChartTarget};
 pub(crate) use theme::{
-    ChartCompactThresholds, ChartMinPlotSize, ChartTheme, ChartTypography, ChartTypographyScale,
+    ChartCompactThresholds, ChartLineWidthScale, ChartLineWidths, ChartMinPlotSize, ChartTheme,
+    ChartTypography, ChartTypographyScale,
 };
 #[cfg(test)]
 pub(crate) use timeline_bars::TIMELINE_BARS_BAND_PADDING;
-pub(crate) use timeline_bars::{TimelineBarsInput, render_timeline_bars};
+pub(crate) use timeline_bars::{BarHighlightInput, TimelineBarsInput, render_timeline_bars};
 pub(crate) use treemap::{
     GroupedTreemapInput, TreemapGroupInput, TreemapInput, TreemapItemInput, render_grouped_treemap,
     render_treemap, treemap_layout_ranks,
@@ -128,6 +136,9 @@ pub(crate) use variance_bridge::{
 #[cfg(test)]
 pub(crate) use xy::bubble::DEFAULT_BUBBLE_FILL_OPACITY;
 pub(crate) use xy::bubble::{BubbleInput, BubblePointInput, BubbleSeriesInput, render_bubble};
+#[cfg(test)]
+pub(crate) use xy::lines::clip_segment_2d;
+pub(crate) use xy::lines::{XyLinePointInput, XyLineSeriesInput, XyLinesInput, render_xy_lines};
 pub(crate) use xy::scatter::{ScatterInput, ScatterPointInput, ScatterSeriesInput, render_scatter};
 
 /// Bound chart preset union dispatched by `render_chart`.
@@ -145,6 +156,7 @@ pub enum ChartRenderSpec {
     FootballField(FootballFieldInput),
     Scatter(ScatterInput),
     Bubble(BubbleInput),
+    XyLines(XyLinesInput),
     Pie(PieInput),
     Donut(DonutInput),
     Sankey(SankeyInput),
@@ -168,6 +180,7 @@ impl ChartRenderSpec {
             Self::FootballField(_) => "footballField",
             Self::Scatter(_) => "scatter",
             Self::Bubble(_) => "bubble",
+            Self::XyLines(_) => "xyLines",
             Self::Pie(_) => "pie",
             Self::Donut(_) => "donut",
             Self::Sankey(_) => "sankey",
@@ -211,6 +224,7 @@ pub fn render_chart(
         }
         ChartRenderSpec::Scatter(input) => render_scatter(input, viewport, theme, fonts),
         ChartRenderSpec::Bubble(input) => render_bubble(input, viewport, theme, fonts),
+        ChartRenderSpec::XyLines(input) => render_xy_lines(input, viewport, theme, fonts),
         ChartRenderSpec::Pie(input) => render_pie(input, viewport, theme, fonts),
         ChartRenderSpec::Donut(input) => render_donut(input, viewport, theme, fonts),
         ChartRenderSpec::Sankey(input) => render_sankey(input, viewport, theme, fonts),

@@ -752,12 +752,12 @@ fn extract_chart_targets(
             }
         }
         ChartRenderSpec::FootballField(spec) => {
-            categories = spec.ranges.iter().map(|r| r.label.clone()).collect();
+            categories = spec.range_labels();
             marks = extract_cartesian_marks(&spec.marks);
-            for (range_index, range) in spec.ranges.iter().enumerate() {
+            for (range_index, label) in categories.iter().enumerate() {
                 let target = ChartTarget::Range { range_index };
                 let p = direct_presence(&presence, &target);
-                push_target_entry(&mut targets, target, Some(range.label.clone()), p, &bboxes);
+                push_target_entry(&mut targets, target, Some(label.clone()), p, &bboxes);
             }
         }
         ChartRenderSpec::Scatter(spec) => {
@@ -779,6 +779,15 @@ fn extract_chart_targets(
                 .map(|s| s.points.iter().map(|p| p.label.clone()).collect())
                 .collect();
             populate_xy_targets(&mut targets, &series, &point_labels, &presence, &bboxes);
+        }
+        ChartRenderSpec::XyLines(spec) => {
+            series = spec.series.iter().map(|s| s.name.clone()).collect();
+            marks = extract_xy_marks(&spec.marks);
+            for (series_index, name) in series.iter().enumerate() {
+                let target = ChartTarget::Series { series_index };
+                let p = direct_presence(&presence, &target);
+                push_target_entry(&mut targets, target, Some(name.clone()), p, &bboxes);
+            }
         }
         ChartRenderSpec::Pie(spec) => {
             categories = spec.slices.iter().map(|s| s.label.clone()).collect();

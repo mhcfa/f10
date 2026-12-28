@@ -296,6 +296,7 @@ mod tests {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let empty = OverlayMarksOutcome::default();
         render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
@@ -381,7 +382,7 @@ mod tests {
                 BarHostRect, BarLabelHost, BarLabelPlacement, BarObstacleSpan, PrimaryBarLabelHost,
             };
             use crate::charts::marks::geom::Aabb;
-            use crate::charts::scene::TextBoxMetrics;
+            use crate::charts::scene::{TextBlockMetrics, TextBoxMetrics};
             use crate::geometry::Rect;
 
             let bar0 = Aabb::from_ltrb(100.0, 80.0, 120.0, 150.0);
@@ -403,12 +404,12 @@ mod tests {
                     placement: VerticalLabelPlacement::Above,
                     x: pt(110.0),
                 },
-                metrics: TextBoxMetrics {
+                metrics: TextBlockMetrics::from_box(TextBoxMetrics {
                     width: pt(16.0),
                     ascent: pt(6.5),
                     descent: pt(1.5),
                     cap_height: pt(5.5),
-                },
+                }),
                 color: theme.label_color,
             })];
             for hosts in [&fixed_hosts[..], &reloc_hosts[..]] {
@@ -523,6 +524,7 @@ mod tests {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         render_cartesian_frame_with(&corner_spec, vp, &theme, &shaper, |ctx| {
             let card = ctx
@@ -661,6 +663,7 @@ mod tests {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
 
         render_cartesian_frame_with(&frame_spec, vp, &theme, &shaper, |ctx| {
@@ -785,6 +788,7 @@ mod tests {
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         };
         let empty = OverlayMarksOutcome::default();
 

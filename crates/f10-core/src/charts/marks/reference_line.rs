@@ -6,8 +6,9 @@ use crate::charts::marks::bar_label::{
     PrimaryLabelPlacementState, PrimaryLabelTable, RelocationEnv, try_relocate_bar_label_crown,
 };
 use crate::charts::marks::common::{
-    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT, MarkRenderEnv,
-    PlotCanvas, inline_label, mark_label_gap_pt, place_scored_inline_label,
+    CanvasMarkEnv, InlineLabelColor, InlineLabelRequest, MARK_LABEL_EDGE_INSET_PT,
+    MARK_LABEL_WEIGHT, MarkRenderEnv, PlotCanvas, inline_label, mark_label_gap_pt,
+    place_scored_inline_label,
 };
 use crate::charts::marks::geom::{
     Aabb, AxisSpanOrientation, Segment2D, SeriesObstacles, break_axis_aligned_intervals,
@@ -26,8 +27,8 @@ use crate::charts::theme::ResolvedChartViewport;
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, StrokeStyle};
 
-const REF_LINE_WIDTH_REGULAR_PT: f64 = 1.0;
-const REF_LINE_WIDTH_COMPACT_PT: f64 = 0.75;
+pub(crate) const REF_LINE_WIDTH_REGULAR: Pt = Pt::from_positive_const(1.0);
+const REF_LINE_WIDTH_COMPACT: Pt = Pt::from_positive_const(0.75);
 
 /// Horizontal clearance padding around a vertical `referenceLine` stroke when testing whether
 /// an outside horizontal bar label should relocate inside its host bar (`0.5 * stroke_w + 1.5pt`).
@@ -35,9 +36,9 @@ pub(crate) const REF_LINE_AVOID_PAD_PT: f64 = 1.5;
 
 pub(crate) const fn ref_line_stroke_width_pt(resolved_vp: ResolvedChartViewport) -> f64 {
     if resolved_vp.is_compact {
-        REF_LINE_WIDTH_COMPACT_PT
+        REF_LINE_WIDTH_COMPACT.get() as f64
     } else {
-        REF_LINE_WIDTH_REGULAR_PT
+        REF_LINE_WIDTH_REGULAR.get() as f64
     }
 }
 
@@ -286,6 +287,7 @@ pub(super) fn render_resolved_reference_lines(
                     mark_index: rl.mark_index,
                     text: label_text,
                     color: InlineLabelColor::Fixed(rl.color),
+                    weight: MARK_LABEL_WEIGHT,
                     tnum: false,
                     backdrop_field: "ref_label.backdrop",
                     series_obstacles: active_obstacles.as_ref().unwrap_or(env.series_obstacles),

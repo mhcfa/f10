@@ -1691,22 +1691,53 @@ describe("WASM numeric formatters (formatNumber / formatSignedDelta)", () => {
     expect(formatNumber(-0.0, "{:}")).toBe("0");
     expect(formatNumber(1234.5, "{:,}")).toBe("1,234.5");
 
-    // Negative zero, post-rounding zero, half-to-even rounding, 100-decimal boundary, large values
+    // Negative zero, post-rounding zero, Excel half-away-from-zero rounding, 15-sig-fig normalization,
+    // 100-decimal boundary, and large values
     expect(formatNumber(-0.001, "{:.1f}")).toBe("0.0");
     expect(formatNumber(-0.0, "{:.1f}")).toBe("0.0");
-    expect(formatNumber(2.5, "{:.0f}")).toBe("2");
+    expect(formatNumber(2.5, "{:.0f}")).toBe("3");
+    expect(formatNumber(-2.5, "{:.0f}")).toBe("-3");
     expect(formatNumber(3.5, "{:.0f}")).toBe("4");
+    expect(formatNumber(2.5, "{:d}")).toBe("3");
+    expect(formatNumber(-2.5, "{:d}")).toBe("-3");
+    expect(formatNumber(0.7 + 0.1435, "{:.1%}")).toBe("84.4%");
+    expect(formatNumber(0.8435, "{:.1%}")).toBe("84.4%");
+    expect(formatNumber(14.35, "{:+.1f} pp")).toBe("+14.4 pp");
+    expect(formatNumber(0.1435, "{:.1%}")).toBe("14.4%");
+    expect(formatNumber(0.145, "{:.0%}")).toBe("15%");
+    expect(formatNumber(0.285, "{:.0%}")).toBe("29%");
+    expect(formatNumber(2.675, "{:.2f}")).toBe("2.68");
+    expect(formatNumber(1.25, "{:.1f}")).toBe("1.3");
+    expect(formatNumber(0.1 + 0.2)).toBe("0.3");
+    expect(formatNumber(0.1 + 0.2, "{:}")).toBe("0.3");
+    expect(formatNumber(0.7 + 0.1435)).toBe("0.8435");
+    expect(formatNumber(0.7 + 0.1435, "{:%}")).toBe("84.35%");
+    expect(formatNumber(0.29, "{:%}")).toBe("29%");
+    expect(formatNumber(0, "{:%}")).toBe("0%");
+    expect(formatNumber(-0, "{:%}")).toBe("0%");
+    expect(formatNumber(1_234_567_890_123_456)).toBe("1,234,567,890,123,460");
+    expect(formatNumber(0.9999999999999999, "{:.2f}")).toBe("1.00");
+    expect(formatNumber(0.9999999999999999, "{:}")).toBe("1");
+    expect(formatNumber(999.95, "{:,.1f}")).toBe("1,000.0");
+    expect(formatNumber(-0.05, "{:.1f}")).toBe("-0.1");
+    expect(formatNumber(-0.049, "{:.1f}")).toBe("0.0");
+    expect(formatNumber(0.1, "{:.20f}")).toBe("0.10000000000000000000");
     expect(formatNumber(1, "{:.100f}")).toBe(`1.${"0".repeat(100)}`);
+    expect(formatNumber(5e-101, "{:.100f}")).toBe(`0.${"0".repeat(99)}1`);
     expect(formatNumber(1e22, "{:,.0f}")).toBe("10,000,000,000,000,000,000,000");
     expect(formatNumber(-1e22, "{:,.0f}")).toBe("-10,000,000,000,000,000,000,000");
+    expect(formatNumber(Number.MAX_VALUE, "{:.0f}")).toBe(`179769313486232${"0".repeat(294)}`);
 
-    // Signed deltas on accounting specs
+    // Signed deltas on accounting specs and midpoints
     expect(formatSignedDelta(38, "${:(,.0f}M")).toBe("+$38M");
     expect(formatSignedDelta(-14, "${:(,.0f}M")).toBe("($14M)");
     expect(formatSignedDelta(0, "${:(,.0f}M")).toBe("$0M");
     expect(formatSignedDelta(-0.001, "${:(,.0f}M")).toBe("$0M");
     expect(formatSignedDelta(45, "Rev: US${:(,.0f}M")).toBe("Rev: +US$45M");
     expect(formatSignedDelta(-45, "Rev: US${:(,.0f}M")).toBe("Rev: (US$45M)");
+    expect(formatSignedDelta(14.35, "{:.1f} pp")).toBe("+14.4 pp");
+    expect(formatSignedDelta(2.5, "{:.0f}")).toBe("+3");
+    expect(formatSignedDelta(-2.5, "{:.0f}")).toBe("-3");
   });
 
   it("rejects control characters, invalid specs, non-finite numbers, percentage overflow, and wrong JS types without astPath", () => {

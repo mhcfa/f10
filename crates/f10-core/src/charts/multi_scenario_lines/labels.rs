@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::legend::frame_outer_pad_pt;
 use crate::charts::marks::{
-    Aabb, LabelBackdrop, LabelSlotScore, PrimaryLabelEntry, SeriesObstacles,
-    collect_hard_obstacles, compute_hard_overlap_area, compute_series_overlap_score,
-    emit_label_backdrop, expand_label_backdrop, score_label_slot,
+    Aabb, LabelBackdrop, LabelSlotScore, PlotCanvas, PrimaryLabelEntry, SeriesObstacles,
+    compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
+    expand_label_backdrop, score_label_slot,
 };
 use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
@@ -18,10 +18,13 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::resolve_legible_label_color;
 use crate::geometry::{Point, Pt, Rect};
-use crate::spec::{Rgba, StrokeStyle};
+use crate::spec::{Rgba, SeriesEmphasis, StrokeStyle};
 
-use super::series::marker_obstacle_extent;
-use super::{END_LABEL_WEIGHT, PreparedEndLabel, PreparedSeries, category_center};
+use super::series::{
+    emphasis_label_fallback_color, emphasis_label_weight, emphasis_marker_radius_pt,
+    marker_obstacle_extent, should_draw_series_marker,
+};
+use super::{PreparedSeries, category_center};
 
 const END_LABEL_CONNECTOR_INSET_PT: f64 = 1.5;
 const END_LABEL_CONNECTOR_STROKE_PT: f64 = 0.6;
@@ -44,13 +47,17 @@ pub(crate) struct PavLabelInput {
 pub(crate) enum RightEdgeTieBreak {
     SeriesIndexAscending,
     SeriesIndexDescending,
+    Custom,
 }
 
 /// One right-edge direct endpoint label candidate relaxed via 1D PAV and emitted outside `plot_box`.
 pub(crate) struct RightEdgeEndLabelItem<'a> {
     pub(crate) series_idx: usize,
+    pub(crate) target: ChartTarget,
+    pub(crate) tie_key: isize,
     pub(crate) text: &'a str,
     pub(crate) color: Rgba,
+    pub(crate) emphasis: SeriesEmphasis,
     pub(crate) metrics: TextBoxMetrics,
     pub(crate) top_offset: f64,
     pub(crate) bottom_offset: f64,
@@ -58,15 +65,33 @@ pub(crate) struct RightEdgeEndLabelItem<'a> {
     pub(crate) marker_clearance_pt: f64,
 }
 
-type EarlyEndEntry<'a> = (&'a PreparedSeries, &'a PreparedEndLabel, f64);
+/// One inline early-ending endpoint label candidate placed at `EarlyEndLabelGroup::anchor_x`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EarlyEndLabelItem<'a> {
+    pub(crate) series_idx: usize,
+    pub(crate) text: &'a str,
+    pub(crate) color: Rgba,
+    pub(crate) emphasis: SeriesEmphasis,
+    pub(crate) metrics: TextBoxMetrics,
+    pub(crate) top_offset: f64,
+    pub(crate) bottom_offset: f64,
+    pub(crate) target_y: f64,
+    pub(crate) marker_clearance_pt: f64,
+}
+
+/// Group of early-ending series sharing one horizontal `anchor_x` coordinate.
+pub(crate) struct EarlyEndLabelGroup<'a> {
+    pub(crate) anchor_x: Pt,
+    pub(crate) items: Vec<EarlyEndLabelItem<'a>>,
+}
 
 pub(super) struct PartitionedEndLabels<'a> {
     pub(super) right_edge: Vec<RightEdgeEndLabelItem<'a>>,
-    pub(super) early_groups: BTreeMap<usize, Vec<EarlyEndEntry<'a>>>,
+    pub(super) early_groups: Vec<EarlyEndLabelGroup<'a>>,
 }
 
 pub(crate) struct RightEdgeLabelParams {
-    pub(crate) last_cat_idx: usize,
+    pub(crate) anchor_x_f64: f64,
     pub(crate) end_label_gap: f64,
     pub(crate) min_gap: f64,
     pub(crate) max_right_top_offset: f64,
@@ -75,50 +100,62 @@ pub(crate) struct RightEdgeLabelParams {
     pub(crate) tie_break: RightEdgeTieBreak,
 }
 
-pub(super) struct EarlyEndLabelParams {
-    pub(super) min_gap: f64,
-    pub(super) marker_radius_f64: f64,
-    pub(super) end_label_tnum: bool,
+pub(crate) struct EarlyEndLabelParams {
+    pub(crate) min_gap: f64,
+    pub(crate) end_label_tnum: bool,
 }
 
 struct EarlyLabelEmit<'a> {
-    series: &'a PreparedSeries,
-    label: &'a PreparedEndLabel,
+    item: EarlyEndLabelItem<'a>,
     position: Point,
     anchor: ChartTextAnchor,
     baseline: ChartTextBaseline,
     raw_rect: Rect,
     effective: Aabb,
     needs_backdrop: bool,
-    pub(super) end_label_tnum: bool,
+    end_label_tnum: bool,
 }
 
 pub(super) fn partition_end_labels<'a>(
     ctx: &CartesianPlotContext<'_>,
     prepared_series: &'a [PreparedSeries],
     last_cat_idx: usize,
-    marker_radius_f64: f64,
 ) -> Result<PartitionedEndLabels<'a>, ChartError> {
     let (d_min, d_max) = ctx.value_scale.domain();
+    let is_compact = ctx.resolved_viewport.is_compact;
     let mut right_edge: Vec<RightEdgeEndLabelItem<'a>> = Vec::new();
-    let mut early_groups: BTreeMap<usize, Vec<EarlyEndEntry<'a>>> = BTreeMap::new();
+    let mut early_by_idx: BTreeMap<usize, Vec<EarlyEndLabelItem<'a>>> = BTreeMap::new();
     for s in prepared_series {
         let Some(label) = s.end_label.as_ref() else {
             continue;
         };
         let clamped_point_y = f64::from(ctx.value_scale.map(s.last_val.clamp(d_min, d_max))?.get());
+        let drew_marker = s.marker.filter(|_| {
+            s.last_val >= d_min
+                && s.last_val <= d_max
+                && should_draw_series_marker(
+                    s.last_idx,
+                    s.first_idx,
+                    s.last_idx,
+                    s.marker_placement,
+                )
+        });
+        let marker_clearance_pt = match drew_marker {
+            Some(shape) => {
+                marker_obstacle_extent(shape, emphasis_marker_radius_pt(s.emphasis, is_compact))
+            }
+            None => 0.0,
+        };
         if s.last_idx == last_cat_idx {
-            let drew_marker = s
-                .marker
-                .filter(|_| s.last_val >= d_min && s.last_val <= d_max);
-            let marker_clearance_pt = match drew_marker {
-                Some(shape) => marker_obstacle_extent(shape, marker_radius_f64),
-                None => 0.0,
-            };
             right_edge.push(RightEdgeEndLabelItem {
                 series_idx: s.series_idx,
+                target: ChartTarget::Series {
+                    series_index: s.series_idx,
+                },
+                tie_key: s.series_idx as isize,
                 text: &label.text,
                 color: s.color,
+                emphasis: s.emphasis,
                 metrics: label.metrics,
                 top_offset: label.top_offset,
                 bottom_offset: label.bottom_offset,
@@ -126,11 +163,28 @@ pub(super) fn partition_end_labels<'a>(
                 marker_clearance_pt,
             });
         } else {
-            early_groups
+            early_by_idx
                 .entry(s.last_idx)
                 .or_default()
-                .push((s, label, clamped_point_y));
+                .push(EarlyEndLabelItem {
+                    series_idx: s.series_idx,
+                    text: &label.text,
+                    color: s.color,
+                    emphasis: s.emphasis,
+                    metrics: label.metrics,
+                    top_offset: label.top_offset,
+                    bottom_offset: label.bottom_offset,
+                    target_y: clamped_point_y,
+                    marker_clearance_pt,
+                });
         }
+    }
+    let mut early_groups = Vec::with_capacity(early_by_idx.len());
+    for (last_idx, items) in early_by_idx {
+        early_groups.push(EarlyEndLabelGroup {
+            anchor_x: category_center(ctx, last_idx)?,
+            items,
+        });
     }
     Ok(PartitionedEndLabels {
         right_edge,
@@ -139,7 +193,7 @@ pub(super) fn partition_end_labels<'a>(
 }
 
 pub(crate) fn emit_right_edge_end_labels(
-    ctx: &mut CartesianPlotContext<'_>,
+    canvas: &mut PlotCanvas<'_>,
     right_edge_items: &mut [RightEdgeEndLabelItem<'_>],
     params: RightEdgeLabelParams,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
@@ -148,12 +202,12 @@ pub(crate) fn emit_right_edge_end_labels(
         return Ok(None);
     }
 
-    let plot_left_f64 = f64::from(ctx.plot_box.x().get());
-    let plot_top_f64 = f64::from(ctx.plot_box.y().get());
-    let plot_right_f64 = plot_left_f64 + f64::from(ctx.plot_box.width().get());
-    let plot_bottom_f64 = plot_top_f64 + f64::from(ctx.plot_box.height().get());
-    let pad_outer = frame_outer_pad_pt(ctx.resolved_viewport);
-    let value_size = ctx.resolved_viewport.typography.value_size;
+    let plot_left_f64 = f64::from(canvas.plot_box.x().get());
+    let plot_top_f64 = f64::from(canvas.plot_box.y().get());
+    let plot_right_f64 = plot_left_f64 + f64::from(canvas.plot_box.width().get());
+    let plot_bottom_f64 = plot_top_f64 + f64::from(canvas.plot_box.height().get());
+    let pad_outer = frame_outer_pad_pt(canvas.resolved_viewport);
+    let value_size = canvas.resolved_viewport.typography.value_size;
 
     right_edge_items.sort_by(|a, b| {
         a.target_y
@@ -161,6 +215,10 @@ pub(crate) fn emit_right_edge_end_labels(
             .then_with(|| match params.tie_break {
                 RightEdgeTieBreak::SeriesIndexAscending => a.series_idx.cmp(&b.series_idx),
                 RightEdgeTieBreak::SeriesIndexDescending => b.series_idx.cmp(&a.series_idx),
+                RightEdgeTieBreak::Custom => a
+                    .tie_key
+                    .cmp(&b.tie_key)
+                    .then_with(|| a.series_idx.cmp(&b.series_idx)),
             })
     });
 
@@ -173,30 +231,72 @@ pub(crate) fn emit_right_edge_end_labels(
         })
         .collect();
 
+    let label_x_f64 = plot_right_f64 + params.end_label_gap;
+    let max_right_label_w = right_edge_items
+        .iter()
+        .map(|item| f64::from(item.metrics.width.get()))
+        .fold(0.0_f64, f64::max);
+    let label_right_f64 = label_x_f64 + max_right_label_w;
+    let overlaps_label_x = |rect: &Rect| -> bool {
+        let left = f64::from(rect.x().get());
+        let right = left + f64::from(rect.width().get());
+        right > label_x_f64 && left < label_right_f64
+    };
+
+    let plot_mid_y = 0.5 * (plot_top_f64 + plot_bottom_f64);
+
     let top_from_plot = plot_top_f64 - params.max_right_top_offset;
-    let top_from_legend = ctx
+    let top_from_legend = canvas
         .external_legend_boxes
         .iter()
         .filter(|b| f64::from(b.rect.y().get()) + f64::from(b.rect.height().get()) <= plot_top_f64)
         .map(|b| f64::from(b.rect.y().get()) + f64::from(b.rect.height().get()) + params.min_gap)
         .fold(pad_outer, f64::max);
-    let allowed_top = top_from_plot.max(top_from_legend) + PAV_QUANT_MARGIN_PT;
+    let top_from_frame = canvas
+        .frame_label_boxes
+        .iter()
+        .filter_map(|b| {
+            if !overlaps_label_x(b) {
+                return None;
+            }
+            let top = f64::from(b.y().get());
+            let bottom = top + f64::from(b.height().get());
+            let center_y = 0.5 * (top + bottom);
+            (top < plot_top_f64 && center_y < plot_mid_y).then_some(bottom + params.min_gap)
+        })
+        .fold(pad_outer, f64::max);
+    let allowed_top = top_from_plot.max(top_from_legend).max(top_from_frame) + PAV_QUANT_MARGIN_PT;
 
     let max_bottom_from_plot = plot_bottom_f64 + params.max_right_bot_offset;
     let max_bottom_from_viewport =
-        f64::from(ctx.resolved_viewport.viewport.height().get()) - pad_outer;
-    let max_bottom_from_legend = ctx
+        f64::from(canvas.resolved_viewport.viewport.height().get()) - pad_outer;
+    let max_bottom_from_legend = canvas
         .external_legend_boxes
         .iter()
         .filter(|b| f64::from(b.rect.y().get()) >= plot_bottom_f64)
         .map(|b| f64::from(b.rect.y().get()) - params.min_gap)
         .fold(max_bottom_from_viewport, f64::min);
-    let allowed_bottom = max_bottom_from_plot.min(max_bottom_from_legend) - PAV_QUANT_MARGIN_PT;
+    let max_bottom_from_frame = canvas
+        .frame_label_boxes
+        .iter()
+        .filter_map(|b| {
+            if !overlaps_label_x(b) {
+                return None;
+            }
+            let top = f64::from(b.y().get());
+            let bottom = top + f64::from(b.height().get());
+            let center_y = 0.5 * (top + bottom);
+            (bottom > plot_bottom_f64 && center_y >= plot_mid_y).then_some(top - params.min_gap)
+        })
+        .fold(max_bottom_from_viewport, f64::min);
+    let allowed_bottom = max_bottom_from_plot
+        .min(max_bottom_from_legend)
+        .min(max_bottom_from_frame)
+        - PAV_QUANT_MARGIN_PT;
 
     let relaxed_ys = solve_pav_1d(&pav_inputs, params.min_gap, allowed_top, allowed_bottom);
-    let last_cat_x_f64 = f64::from(category_center(ctx, params.last_cat_idx)?.get());
-    let label_x = pt_from_f64("end_label.x", plot_right_f64 + params.end_label_gap)?;
-    let conn_x1_f64 = plot_right_f64 + params.end_label_gap - END_LABEL_CONNECTOR_INSET_PT;
+    let label_x = pt_from_f64("end_label.x", label_x_f64)?;
+    let conn_x1_f64 = label_x_f64 - END_LABEL_CONNECTOR_INSET_PT;
     let conn_x1 = pt_from_f64("end_label.connector_x1", conn_x1_f64)?;
     let conn_width =
         pt_non_neg_from_f64("end_label.connector_width", END_LABEL_CONNECTOR_STROKE_PT)?;
@@ -204,19 +304,18 @@ pub(crate) fn emit_right_edge_end_labels(
     let mut displaced = 0_usize;
     let mut max_shift_f64 = 0.0_f64;
     for (item, relaxed_y) in right_edge_items.iter().zip(relaxed_ys) {
-        let target = ChartTarget::Series {
-            series_index: item.series_idx,
-        };
+        let target = item.target.clone();
         let shift = (relaxed_y - item.target_y).abs();
         if shift > END_LABEL_CONNECTOR_SHIFT_THRESHOLD_PT {
             displaced += 1;
             max_shift_f64 = max_shift_f64.max(shift);
-            let point_clearance = item.marker_clearance_pt + END_LABEL_CONNECTOR_INSET_PT;
             let conn_x0 = pt_from_f64(
                 "end_label.connector_x0",
-                (last_cat_x_f64 + point_clearance).min(conn_x1_f64),
+                ((params.anchor_x_f64 + item.marker_clearance_pt).min(plot_right_f64)
+                    + END_LABEL_CONNECTOR_INSET_PT)
+                    .min(conn_x1_f64),
             )?;
-            ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+            canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
                 ChartTag::target(target.clone(), ChartPart::Leader, None),
                 ChartPrimitive::Line {
                     start: Point {
@@ -248,11 +347,11 @@ pub(crate) fn emit_right_edge_end_labels(
         )?;
         let label_color = resolve_legible_label_color(
             item.color,
-            ctx.theme.marker_halo_color,
-            ctx.theme.label_color,
+            canvas.theme.marker_halo_color,
+            emphasis_label_fallback_color(item.emphasis, canvas.theme),
         );
-        let text_prim_idx = ctx.unclipped_primitives.len();
-        ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+        let text_prim_idx = canvas.unclipped_primitives.len();
+        canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
             ChartTag::target(target.clone(), ChartPart::Label, None),
             ChartPrimitive::Text(ChartText {
                 content: item.text.to_owned(),
@@ -260,7 +359,7 @@ pub(crate) fn emit_right_edge_end_labels(
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::CapCenter,
                 size: value_size,
-                weight: END_LABEL_WEIGHT,
+                weight: emphasis_label_weight(item.emphasis),
                 italic: false,
                 tnum: params.end_label_tnum,
                 color: label_color,
@@ -294,9 +393,9 @@ struct EarlyLabelEnv<'a> {
     params: EarlyEndLabelParams,
 }
 
-pub(super) fn emit_early_ending_labels(
-    ctx: &mut CartesianPlotContext<'_>,
-    early_groups: BTreeMap<usize, Vec<EarlyEndEntry<'_>>>,
+pub(crate) fn emit_early_ending_labels(
+    canvas: &mut PlotCanvas<'_>,
+    early_groups: Vec<EarlyEndLabelGroup<'_>>,
     series_obstacles: &SeriesObstacles,
     params: EarlyEndLabelParams,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
@@ -306,24 +405,26 @@ pub(super) fn emit_early_ending_labels(
     }
 
     let env = EarlyLabelEnv {
-        base_early_clearance: if ctx.resolved_viewport.is_compact {
+        base_early_clearance: if canvas.resolved_viewport.is_compact {
             EARLY_LABEL_CLEARANCE_COMPACT_PT
         } else {
             EARLY_LABEL_CLEARANCE_REGULAR_PT
         },
-        plot_aabb: Aabb::from_rect(ctx.plot_box),
-        viewport_aabb: Aabb::from_viewport(ctx.resolved_viewport.viewport),
+        plot_aabb: Aabb::from_rect(canvas.plot_box),
+        viewport_aabb: Aabb::from_viewport(canvas.resolved_viewport.viewport),
         series_obstacles,
         params,
     };
-    let early_label_count = early_groups.values().map(Vec::len).sum();
-    let mut early_hard_obstacles = collect_hard_obstacles(ctx, primary_labels, early_label_count);
+    let early_label_count = early_groups.iter().map(|group| group.items.len()).sum();
+    let (mut early_hard_obstacles, _) = canvas.collect_hard_obstacles(
+        primary_labels.iter().map(|entry| entry.rect),
+        early_label_count,
+    );
 
-    for (last_idx, group) in early_groups {
-        let anchor_x = category_center(ctx, last_idx)?;
-        if let &[entry] = group.as_slice() {
+    for EarlyEndLabelGroup { anchor_x, items } in early_groups {
+        if let &[entry] = items.as_slice() {
             emit_single_early_end_label(
-                ctx,
+                canvas,
                 entry,
                 anchor_x,
                 &env,
@@ -332,8 +433,8 @@ pub(super) fn emit_early_ending_labels(
             )?;
         } else {
             emit_multi_early_end_label_group(
-                ctx,
-                group,
+                canvas,
+                items,
                 anchor_x,
                 &env,
                 &mut early_hard_obstacles,
@@ -346,20 +447,20 @@ pub(super) fn emit_early_ending_labels(
 }
 
 fn emit_early_label_with_backdrop(
-    ctx: &mut CartesianPlotContext<'_>,
+    canvas: &mut PlotCanvas<'_>,
     emit: EarlyLabelEmit<'_>,
     early_hard_obstacles: &mut Vec<Aabb>,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
     let target = ChartTarget::Series {
-        series_index: emit.series.series_idx,
+        series_index: emit.item.series_idx,
     };
     let (recorded_rect, backdrop) = if emit.needs_backdrop {
         let pill_rect = emit.effective.to_rect("early_label.backdrop")?;
         emit_label_backdrop(
-            &mut ctx.unclipped_primitives,
+            canvas.unclipped_primitives,
             pill_rect,
-            ctx.theme.callout_fill,
+            canvas.theme.callout_fill,
             target.clone(),
         )?;
         (pill_rect, LabelBackdrop::PreEmitted)
@@ -368,20 +469,20 @@ fn emit_early_label_with_backdrop(
     };
     early_hard_obstacles.push(Aabb::from_rect(recorded_rect));
     let label_color = resolve_legible_label_color(
-        emit.series.color,
-        ctx.theme.marker_halo_color,
-        ctx.theme.label_color,
+        emit.item.color,
+        canvas.theme.marker_halo_color,
+        emphasis_label_fallback_color(emit.item.emphasis, canvas.theme),
     );
-    let text_prim_idx = ctx.unclipped_primitives.len();
-    ctx.unclipped_primitives.push(ChartPrimitive::tagged_one(
+    let text_prim_idx = canvas.unclipped_primitives.len();
+    canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
         ChartTag::target(target.clone(), ChartPart::Label, None),
         ChartPrimitive::Text(ChartText {
-            content: emit.label.text.clone(),
+            content: emit.item.text.to_owned(),
             position: emit.position,
             anchor: emit.anchor,
             baseline: emit.baseline,
-            size: ctx.resolved_viewport.typography.value_size,
-            weight: END_LABEL_WEIGHT,
+            size: canvas.resolved_viewport.typography.value_size,
+            weight: emphasis_label_weight(emit.item.emphasis),
             italic: false,
             tnum: emit.end_label_tnum,
             color: label_color,
@@ -391,29 +492,24 @@ fn emit_early_label_with_backdrop(
         recorded_rect,
         text_prim_idx,
         backdrop,
-        emit.label.text.clone(),
+        emit.item.text.to_owned(),
         target,
     ));
     Ok(())
 }
 
 fn emit_single_early_end_label(
-    ctx: &mut CartesianPlotContext<'_>,
-    (s, label, clamped_point_y): EarlyEndEntry<'_>,
+    canvas: &mut PlotCanvas<'_>,
+    item: EarlyEndLabelItem<'_>,
     anchor_x: Pt,
     env: &EarlyLabelEnv<'_>,
     early_hard_obstacles: &mut Vec<Aabb>,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
-    let is_compact = ctx.resolved_viewport.is_compact;
-    let clearance = match s.marker {
-        Some(shape) => {
-            marker_obstacle_extent(shape, env.params.marker_radius_f64) + env.base_early_clearance
-        }
-        None => env.base_early_clearance,
-    };
-    let y_above = pt_from_f64("early_label.y", clamped_point_y - clearance)?;
-    let y_below = pt_from_f64("early_label.y", clamped_point_y + clearance)?;
+    let is_compact = canvas.resolved_viewport.is_compact;
+    let clearance = item.marker_clearance_pt + env.base_early_clearance;
+    let y_above = pt_from_f64("early_label.y", item.target_y - clearance)?;
+    let y_below = pt_from_f64("early_label.y", item.target_y + clearance)?;
     let candidates = [
         (
             y_above,
@@ -444,7 +540,7 @@ fn emit_single_early_end_label(
             x: anchor_x,
             y: pos_y,
         };
-        let rect = chart_text_aabb(pos, anchor, baseline, label.metrics)?;
+        let rect = chart_text_aabb(pos, anchor, baseline, item.metrics)?;
         let (effective, needs_backdrop, score) = score_label_slot(
             Aabb::from_rect(rect),
             env.viewport_aabb,
@@ -482,10 +578,9 @@ fn emit_single_early_end_label(
     )) = best
     {
         emit_early_label_with_backdrop(
-            ctx,
+            canvas,
             EarlyLabelEmit {
-                series: s,
-                label,
+                item,
                 position: chosen_pos,
                 anchor: chosen_anchor,
                 baseline: chosen_baseline,
@@ -502,46 +597,40 @@ fn emit_single_early_end_label(
 }
 
 fn emit_multi_early_end_label_group(
-    ctx: &mut CartesianPlotContext<'_>,
-    mut group: Vec<EarlyEndEntry<'_>>,
+    canvas: &mut PlotCanvas<'_>,
+    group: Vec<EarlyEndLabelItem<'_>>,
     anchor_x: Pt,
     env: &EarlyLabelEnv<'_>,
     early_hard_obstacles: &mut Vec<Aabb>,
     primary_labels: &mut Vec<PrimaryLabelEntry>,
 ) -> Result<(), ChartError> {
-    let is_compact = ctx.resolved_viewport.is_compact;
-    let plot_top_f64 = f64::from(ctx.plot_box.y().get());
-    let plot_bottom_f64 = plot_top_f64 + f64::from(ctx.plot_box.height().get());
+    let is_compact = canvas.resolved_viewport.is_compact;
+    let plot_top_f64 = f64::from(canvas.plot_box.y().get());
+    let plot_bottom_f64 = plot_top_f64 + f64::from(canvas.plot_box.height().get());
 
-    // Multiple series terminate at the same `last_idx`: evaluate horizontal anchor
+    // Multiple series terminate at the same horizontal `anchor_x`: evaluate horizontal anchor
     // candidates with corner-legend-aware 1D PAV vertical separation at `anchor_x`.
-    let mut candidates: Vec<EarlyEndEntry<'_>> = Vec::with_capacity(group.len());
-    for (s, label, clamped_point_y) in group.drain(..) {
-        let clearance = match s.marker {
-            Some(shape) => {
-                marker_obstacle_extent(shape, env.params.marker_radius_f64)
-                    + env.base_early_clearance
-            }
-            None => env.base_early_clearance,
-        };
-        let above_center = clamped_point_y - clearance - label.bottom_offset;
-        let target_y = if above_center - label.top_offset < plot_top_f64 {
-            clamped_point_y + clearance + label.top_offset
+    let mut candidates: Vec<(EarlyEndLabelItem<'_>, f64)> = Vec::with_capacity(group.len());
+    for item in group {
+        let clearance = item.marker_clearance_pt + env.base_early_clearance;
+        let above_center = item.target_y - clearance - item.bottom_offset;
+        let target_y = if above_center - item.top_offset < plot_top_f64 {
+            item.target_y + clearance + item.top_offset
         } else {
             above_center
         };
-        candidates.push((s, label, target_y));
+        candidates.push((item, target_y));
     }
     candidates.sort_by(|a, b| {
-        a.2.total_cmp(&b.2)
+        a.1.total_cmp(&b.1)
             .then_with(|| a.0.series_idx.cmp(&b.0.series_idx))
     });
     let pav_inputs: Vec<PavLabelInput> = candidates
         .iter()
-        .map(|(_, label, target_y)| PavLabelInput {
+        .map(|(item, target_y)| PavLabelInput {
             target_y: *target_y,
-            top_offset: label.top_offset,
-            bottom_offset: label.bottom_offset,
+            top_offset: item.top_offset,
+            bottom_offset: item.bottom_offset,
         })
         .collect();
     let base_top = (plot_top_f64 + PAV_QUANT_MARGIN_PT).min(plot_bottom_f64);
@@ -553,10 +642,10 @@ fn emit_multi_early_end_label_group(
         + ((pav_inputs.len().saturating_sub(1)) as f64) * env.params.min_gap;
     let max_label_w = candidates
         .iter()
-        .map(|(_, label, _)| f64::from(label.metrics.width.get()))
+        .map(|(item, _)| f64::from(item.metrics.width.get()))
         .fold(0.0_f64, f64::max);
     let anchor_x_f64 = f64::from(anchor_x.get());
-    let legend_card_aabb = ctx.legend_card_box.map(Aabb::from_rect);
+    let legend_card_aabb = canvas.legend_card_box.map(Aabb::from_rect);
 
     const ANCHORS: [ChartTextAnchor; 3] = [
         ChartTextAnchor::Middle,
@@ -612,17 +701,13 @@ fn emit_multi_early_end_label_group(
         let mut sum_hard_overlap = 0.0_f64;
         let mut sum_series_overlap = 0.0_f64;
         let mut sum_displacement_pt = 0.0_f64;
-        for ((_, label, target_y), relaxed_y) in candidates.iter().zip(relaxed_ys) {
+        for ((item, target_y), relaxed_y) in candidates.iter().zip(relaxed_ys) {
             let position = Point {
                 x: anchor_x,
                 y: pt_from_f64("early_label.y", relaxed_y)?,
             };
-            let raw_rect = chart_text_aabb(
-                position,
-                anchor,
-                ChartTextBaseline::CapCenter,
-                label.metrics,
-            )?;
+            let raw_rect =
+                chart_text_aabb(position, anchor, ChartTextBaseline::CapCenter, item.metrics)?;
             let raw_aabb = Aabb::from_rect(raw_rect);
             let series_overlap = compute_series_overlap_score(raw_aabb, env.series_obstacles);
             let needs_backdrop = series_overlap > 0.0;
@@ -659,18 +744,17 @@ fn emit_multi_early_end_label_group(
     }
 
     if let Some((chosen_anchor, placed_items, _)) = best_group {
-        for ((s, label, _), item) in candidates.iter().zip(placed_items) {
+        for ((item, _), placed) in candidates.into_iter().zip(placed_items) {
             emit_early_label_with_backdrop(
-                ctx,
+                canvas,
                 EarlyLabelEmit {
-                    series: s,
-                    label,
-                    position: item.position,
+                    item,
+                    position: placed.position,
                     anchor: chosen_anchor,
                     baseline: ChartTextBaseline::CapCenter,
-                    raw_rect: item.raw_rect,
-                    effective: item.effective,
-                    needs_backdrop: item.needs_backdrop,
+                    raw_rect: placed.raw_rect,
+                    effective: placed.effective,
+                    needs_backdrop: placed.needs_backdrop,
                     end_label_tnum: env.params.end_label_tnum,
                 },
                 early_hard_obstacles,

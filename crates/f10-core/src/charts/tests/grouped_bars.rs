@@ -31,31 +31,36 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
                 name: "S1".to_owned(),
                 values: vec![40.0, 50.0, 60.0],
                 color: Some(explicit_color),
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![30.0, 42.0, 55.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S3".to_owned(),
                 values: vec![20.0, 35.0, 48.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S4".to_owned(),
                 values: vec![15.0, 28.0, 38.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: Some("Revenue ($M)".to_owned()),
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let vp = ChartViewport::new(pt(520.0), pt(280.0)).unwrap();
 
@@ -210,15 +215,17 @@ fn grouped_bars_scenario_4_cluster_geometry_palette_cycling_legend_and_k1_symmet
             name: "Only".to_owned(),
             values: vec![25.0, 50.0],
             color: None,
+            value_labels: None,
         }],
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_k1 = render_grouped_bars(&k1_spec, vp, &theme, &shaper).unwrap();
     assert!(out_k1.diagnostics.is_empty(), "{:?}", out_k1.diagnostics);
@@ -275,21 +282,24 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
                 name: "Pos".to_owned(),
                 values: vec![40.0, 0.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Neg".to_owned(),
                 values: vec![-25.0, -0.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-50.0, 50.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_mixed = render_grouped_bars(&mixed, vp, &theme, &shaper).unwrap();
     assert!(
@@ -350,21 +360,24 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
                 name: "S1".to_owned(),
                 values: vec![0.0, -0.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![0.0, 0.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_zero = render_grouped_bars(&all_zero, vp, &theme, &shaper).unwrap();
     assert!(
@@ -397,15 +410,17 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
             name: "Val".to_owned(),
             values: vec![1.0e-12, 0.1],
             color: None,
+            value_labels: None,
         }],
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ts = render_grouped_bars(&tiny_vs_short, vp, &theme, &shaper).unwrap();
     let ts_children = clipped_children_for_plot(&out_ts.scene.primitives, out_ts.scene.plot_box);
@@ -431,6 +446,7 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
             name: format!("S{s}"),
             values: vec![50.0; 10],
             color: None,
+            value_labels: None,
         })
         .collect();
     let dense = GroupedBarsInput {
@@ -439,11 +455,12 @@ fn grouped_bars_scenario_5_negative_mixed_zero_narrow_short_and_quantized_bars()
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let narrow_vp = ChartViewport::new(pt(240.0), pt(160.0)).unwrap();
     let out_dense = render_grouped_bars(&dense, narrow_vp, &theme, &shaper).unwrap();
@@ -482,21 +499,28 @@ fn grouped_bars_scenario_6_auto_domain_headroom_and_show_values_toggle() {
                 name: "Up".to_owned(),
                 values: vec![100.0, 60.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Down".to_owned(),
                 values: vec![-100.0, -40.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values,
+        value_label_mode: if show_values {
+            crate::charts::ValueLabelMode::Outside
+        } else {
+            crate::charts::ValueLabelMode::None
+        },
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
 
     // Regular viewport: 12% headroom pushes [-100, 100] -> [-124, 124], expanding ticks beyond ±100.
@@ -635,36 +659,42 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
                 name: "Zero".to_owned(),
                 values: vec![0.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Below".to_owned(),
                 values: vec![30.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Edge".to_owned(),
                 values: vec![50.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Mid".to_owned(),
                 values: vec![75.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Over".to_owned(),
                 values: vec![120.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((50.0, 100.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_ps = render_grouped_bars(&pos_shift, vp, &theme, &shaper).unwrap();
     assert_eq!(out_ps.scene.clip_state, ChartClipState::Clipped);
@@ -709,7 +739,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
 
     // 2. Explicit yLim top_pad: Above label adds label_gap + max_above_ascent; Below-only keeps 0.
     let mut pos_shift_hidden = pos_shift.clone();
-    pos_shift_hidden.show_values = false;
+    pos_shift_hidden.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_ps_hidden = render_grouped_bars(&pos_shift_hidden, vp, &theme, &shaper).unwrap();
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
     let label_style = TextMeasureStyle {
@@ -751,6 +781,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -769,24 +800,27 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
                 name: "Edge".to_owned(),
                 values: vec![-50.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Mid".to_owned(),
                 values: vec![-75.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((-100.0, -50.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut neg_shift_hidden = neg_shift.clone();
-    neg_shift_hidden.show_values = false;
+    neg_shift_hidden.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_ns = render_grouped_bars(&neg_shift, vp, &theme, &shaper).unwrap();
     let out_ns_hidden = render_grouped_bars(&neg_shift_hidden, vp, &theme, &shaper).unwrap();
     assert_eq!(out_ns.scene.clip_state, ChartClipState::Clipped);
@@ -804,15 +838,17 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
             name: "TinyNeg".to_owned(),
             values: vec![-1.0e-12],
             color: None,
+            value_labels: None,
         }],
         axis_label: None,
         value_fmt: None,
         y_lim: Some((0.0, 100.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_oob_tiny = render_grouped_bars(&oob_tiny, vp, &theme, &shaper).unwrap();
     assert_eq!(out_oob_tiny.scene.clip_state, ChartClipState::Clipped);
@@ -859,21 +895,24 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
                 name: "S0".to_owned(),
                 values: vec![11.0, 33.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S1".to_owned(),
                 values: vec![-22.0, 44.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}#").unwrap()),
         y_lim: Some((-50.0, 50.0)),
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let mut mg_auto = mg_spec.clone();
     mg_auto.y_lim = None;
@@ -913,15 +952,17 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
             name: "A".to_owned(),
             values: vec![10.0],
             color: None,
+            value_labels: None,
         }],
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let invalid_cases: Vec<(&str, GroupedBarsInput)> = vec![
         (
@@ -952,6 +993,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
                     name: " ".to_owned(),
                     values: vec![10.0],
                     color: None,
+                    value_labels: None,
                 }],
                 ..valid_base.clone()
             },
@@ -963,6 +1005,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
                     name: "A".to_owned(),
                     values: vec![10.0, 20.0],
                     color: None,
+                    value_labels: None,
                 }],
                 ..valid_base.clone()
             },
@@ -974,6 +1017,7 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
                     name: "A".to_owned(),
                     values: vec![f64::NAN],
                     color: None,
+                    value_labels: None,
                 }],
                 ..valid_base.clone()
             },
@@ -985,8 +1029,9 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
                     name: "A".to_owned(),
                     values: vec![1.7e308],
                     color: None,
+                    value_labels: None,
                 }],
-                show_values: true,
+                value_label_mode: crate::charts::ValueLabelMode::Outside,
                 ..valid_base.clone()
             },
         ),
@@ -1005,6 +1050,9 @@ fn grouped_bars_scenario_7_explicit_ylim_clipping_top_pad_missing_glyph_parity_a
                     value: 10.0,
                     text: "OOB".to_owned(),
                     color: None,
+                    style: crate::spec::CalloutStyle::Card,
+                    leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                    pointer: crate::spec::CalloutPointer::None,
                 })],
                 ..valid_base.clone()
             },
@@ -1041,17 +1089,19 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
                 name: "A".to_owned(),
                 values: vec![20.0, 30.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![15.0, 25.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
@@ -1068,8 +1118,12 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
                 value: 180.0,
                 text: "Stretch".to_owned(),
                 color: None,
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_md = render_grouped_bars(&mark_domain, vp, &theme, &shaper).unwrap();
     let max_tick = out_md
@@ -1106,17 +1160,23 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
                 name: "A".to_owned(),
                 values: vec![50.0, 20.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![20.0, 20.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 100.0)),
-        show_values,
+        value_label_mode: if show_values {
+            crate::charts::ValueLabelMode::Outside
+        } else {
+            crate::charts::ValueLabelMode::None
+        },
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1127,6 +1187,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
             color: Some(ref_color),
             line_style: Some(StrokeStyle::Dashed),
         })],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let count_ref_segments = |out: &crate::charts::ChartOutput| -> usize {
         clipped_children_for_plot(&out.scene.primitives, out.scene.plot_box)
@@ -1156,17 +1217,19 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
                 name: "A".to_owned(),
                 values: vec![0.0, 95.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "B".to_owned(),
                 values: vec![0.0, 95.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         y_lim: Some((0.0, 120.0)),
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
@@ -1183,8 +1246,12 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
                 value: 80.0,
                 text: "Peak Callout".to_owned(),
                 color: Some(rgb(217, 119, 6)),
+                style: crate::spec::CalloutStyle::Card,
+                leader_style: crate::spec::CalloutLeaderStyle::Straight,
+                pointer: crate::spec::CalloutPointer::None,
             }),
         ],
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_obs = render_grouped_bars(&obstacle_spec, vp, &theme, &shaper).unwrap();
     assert!(out_obs.diagnostics.is_empty(), "{:?}", out_obs.diagnostics);
@@ -1211,31 +1278,36 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
                 name: "S1".to_owned(),
                 values: vec![12345.0, 12345.0, 12345.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![12345.0, 12345.0, 12345.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S3".to_owned(),
                 values: vec![12345.0, 12345.0, 12345.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S4".to_owned(),
                 values: vec![12345.0, 12345.0, 12345.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let narrow_vp = ChartViewport::new(pt(240.0), pt(180.0)).unwrap();
     let out_crowd_on = render_grouped_bars(&crowded_cluster, narrow_vp, &theme, &shaper).unwrap();
@@ -1251,7 +1323,7 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
     );
 
     let mut crowded_off = crowded_cluster;
-    crowded_off.show_values = false;
+    crowded_off.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_crowd_off = render_grouped_bars(&crowded_off, narrow_vp, &theme, &shaper).unwrap();
     assert!(
         !out_crowd_off
@@ -1319,15 +1391,17 @@ fn grouped_bars_scenario_8_overlay_marks_and_cluster_label_collisions() {
             name: "Only".to_owned(),
             values: vec![987_654.0; 8],
             color: None,
+            value_labels: None,
         }],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_inter = render_grouped_bars(&inter_cluster, narrow_vp, &theme, &shaper).unwrap();
     let inter_diag = out_inter
@@ -1355,21 +1429,24 @@ fn polish_scenario_2_grouped_bars_zero_boundary_and_normal_parity() {
                 name: "S1".to_owned(),
                 values: vec![-100.0, -50.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "S2".to_owned(),
                 values: vec![-80.0, 0.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: None,
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_neg = render_grouped_bars(
         &all_neg,
@@ -1393,11 +1470,12 @@ fn polish_scenario_2_grouped_bars_zero_boundary_and_normal_parity() {
             name: "S1".to_owned(),
             values: vec![25.0, 75.0],
             color: None,
+            value_labels: None,
         }],
         ..all_neg
     };
     let pos_hidden = GroupedBarsInput {
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         ..pos.clone()
     };
     let vp_std = ChartViewport::new(pt(400.0), pt(240.0)).unwrap();
@@ -1433,21 +1511,24 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
                 name: "Series A".to_owned(),
                 values: vec![980.0, 1094.0, 1181.0, 1320.0, 1450.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Series B".to_owned(),
                 values: vec![1850.0, 2150.0, 2480.0, 2790.0, 3100.0],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:,.0f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::Top),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out = render_grouped_bars(&overlapping, vp, &theme, &shaper).unwrap();
     let diag = out
@@ -1471,7 +1552,7 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
 
     // Disabling `show_values` clears the diagnostic on the narrow slot.
     let hidden = GroupedBarsInput {
-        show_values: false,
+        value_label_mode: crate::charts::ValueLabelMode::None,
         ..overlapping.clone()
     };
     let out_hidden = render_grouped_bars(&hidden, vp, &theme, &shaper).unwrap();
@@ -1493,16 +1574,19 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
                 name: "Series A".to_owned(),
                 values: vec![2850.0, 3100.0, 2940.0, 3250.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Series B".to_owned(),
                 values: vec![1094.0, 1181.0, 1220.0, 1150.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Series C".to_owned(),
                 values: vec![2400.0, 2650.0, 2780.0, 2900.0],
                 color: None,
+                value_labels: None,
             },
         ],
         ..overlapping.clone()
@@ -1529,11 +1613,13 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
                 name: "Series A".to_owned(),
                 values: vec![-980.0, -1094.0, -1181.0, -1320.0, -1450.0],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Series B".to_owned(),
                 values: vec![-1850.0, -2150.0, -2480.0, -2790.0, -3100.0],
                 color: None,
+                value_labels: None,
             },
         ],
         ..overlapping
@@ -1562,21 +1648,24 @@ fn grouped_bars_value_labels_overlapping_adjacent_taller_bars_emit_collision() {
                 name: "Zero".to_owned(),
                 values: vec![0.0; 5],
                 color: None,
+                value_labels: None,
             },
             BarSeriesInput {
                 name: "Tall".to_owned(),
                 values: vec![2000.0; 5],
                 color: None,
+                value_labels: None,
             },
         ],
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("${:,.2f}").unwrap()),
         y_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
         category_tick_step: None,
         legend_loc: Some(ChartLegendLoc::None),
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     };
     let out_zero_tall = render_grouped_bars(&zero_vs_tall, vp, &theme, &shaper).unwrap();
     let zt_diag = out_zero_tall

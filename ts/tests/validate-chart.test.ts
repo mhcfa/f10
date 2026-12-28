@@ -6,6 +6,7 @@ import type { DocumentSpec, NodeSpec } from "../src/spec.js";
 import {
   normalizeAxisLimitsSpec,
   normalizeBandSpan,
+  normalizeBarHighlight,
   normalizeBarSeries,
   normalizeBubblePoint,
   normalizeBubbleSeries,
@@ -33,6 +34,7 @@ import {
   normalizeStackedAreaSpec,
   normalizeStackedHorizontalBarsSpec,
   normalizeStackedTimelineBarsSpec,
+  normalizeTimelineBarsSpec,
   normalizeTreemapGroup,
   normalizeTreemapItem,
   normalizeTreemapSpec,
@@ -40,6 +42,9 @@ import {
   normalizeVarianceBridgeStep,
   normalizeXyBandSpan,
   normalizeXyChartMark,
+  normalizeXyLinePoint,
+  normalizeXyLineSeries,
+  normalizeXyLinesSpec,
 } from "../src/validate-chart.js";
 import {
   assertFiniteDocumentSpec,
@@ -1656,7 +1661,59 @@ describe("C03 Scenario 10 (validate): horizontalBars & groupedHorizontalBars Wal
       "spec",
     );
     expect(Object.hasOwn(noMarks, "marks")).toBe(false);
+    expect(Object.hasOwn(noMarks, "colorMode")).toBe(false);
     expect(Object.is(noMarks.ranges[0]?.low, 0)).toBe(true);
+
+    // Diverging mode normalizers preserve canonical keys and reject unknown keys strictly.
+    const divNorm = normalizeFootballFieldSpec(
+      {
+        ranges: [
+          {
+            label: "WACC",
+            low: -0,
+            high: 150,
+            midpoint: 110,
+            lowColor: "#15803d",
+            highColor: "#b91c1c",
+          },
+        ],
+        colorMode: "diverging",
+        lowColor: "#dc2626",
+        highColor: "#16a34a",
+        midpointColor: "ink",
+        lowLabel: "Downside",
+        highLabel: "Upside",
+        midpointLabel: "Base",
+      },
+      "spec",
+    );
+    expect(Object.keys(divNorm)).toEqual([
+      "type",
+      "ranges",
+      "colorMode",
+      "lowColor",
+      "highColor",
+      "midpointColor",
+      "lowLabel",
+      "highLabel",
+      "midpointLabel",
+    ]);
+    expect(Object.keys(divNorm.ranges[0] ?? {})).toEqual([
+      "label",
+      "low",
+      "high",
+      "midpoint",
+      "lowColor",
+      "highColor",
+    ]);
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeFootballFieldRange, undefined, [
+          { label: "A", low: 10, high: 20, midpoint: 15, extraColor: "#fff" },
+          "spec.ranges[0]",
+        ]),
+      "spec.ranges[0].extraColor",
+    );
   });
 });
 
@@ -3791,6 +3848,936 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
     expect(typeof serialized).toBe("string");
     if (typeof serialized === "string") {
       expect(serialized).toContain('"categoryTickStep":2');
+    }
+  });
+
+  it("preserves gapMode on multiScenarioLines while passing unknown gap_mode and lineOverlay.gapMode verbatim to Rust", () => {
+    for (const gapMode of ["break", "connect"] as const) {
+      const doc = baseDoc({
+        type: "chart",
+        spec: {
+          type: "multiScenarioLines",
+          categories: ["C0", "C1", "C2"],
+          series: [{ name: "Base", values: [10, null, -0] }],
+          gapMode,
+        },
+      });
+      const norm = assertFiniteDocumentSpec(doc);
+      expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+      const root = norm.pages[0]?.root;
+      if (root?.type === "chart" && root.spec.type === "multiScenarioLines") {
+        expect(root.spec.gapMode).toBe(gapMode);
+        expect(Object.is(root.spec.series[0]?.values[2], 0)).toBe(true);
+      } else {
+        expect.unreachable("expected multiScenarioLines chart");
+      }
+    }
+
+    const omittedDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "multiScenarioLines",
+        categories: ["C0", "C1", "C2"],
+        series: [{ name: "Base", values: [10, null, 30] }],
+      },
+    });
+    const omittedNorm = assertFiniteDocumentSpec(omittedDoc);
+    const omittedRoot = omittedNorm.pages[0]?.root;
+    if (omittedRoot?.type === "chart") {
+      expect(Object.hasOwn(omittedRoot.spec, "gapMode")).toBe(false);
+    }
+
+    // Unknown `gap_mode` and `lineOverlay.gapMode` pass through `serializeDocumentSpec` for Rust `deny_unknown_fields`.
+    const rawUnknowns = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["C0", "C1", "C2"],
+              series: [{ name: "Base", values: [10, null, 30] }],
+              gap_mode: "connect",
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [10, null, 20],
+                  axis: { type: "primary" },
+                  gapMode: "connect",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [rawUnknowns]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain('"gap_mode":"connect"');
+      expect(serialized).toContain('"gapMode":"connect"');
+    }
+  });
+
+  it("normalizes xyLines f64 points/xLim/yLim/marks, supports order-independent walking, preserves unknown keys, and rejects sparse/cycles", () => {
+    const doc = baseDoc({
+      type: "box",
+      child: {
+        type: "chart",
+        spec: {
+          type: "xyLines",
+          series: [
+            {
+              name: "Vintage",
+              points: [
+                { x: -0, y: 1e100 },
+                { x: 1e100, y: -0 },
+              ],
+              color: "accent",
+              lineStyle: "dashed",
+              marker: "diamond",
+            },
+          ],
+          xLim: { min: -2e100, max: 2e100 },
+          yLim: { min: -1e100, max: 3e100 },
+          legendNcol: -0,
+          marks: [
+            { type: "referenceLine", axis: "x", value: -0, label: "Origin" },
+            { type: "band", span: { type: "y", start: -1e100, end: 1e100 } },
+            { type: "callout", x: 1e100, y: -0, text: "End" },
+          ],
+        },
+      },
+    });
+
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+    const root = norm.pages[0]?.root;
+    if (
+      root?.type === "box" &&
+      root.child?.type === "chart" &&
+      root.child.spec.type === "xyLines"
+    ) {
+      expect(Object.is(root.child.spec.series[0]?.points[0]?.x, 0)).toBe(true);
+      expect(root.child.spec.series[0]?.points[0]?.y).toBe(1e100);
+      expect(Object.is(root.child.spec.series[0]?.points[1]?.y, 0)).toBe(true);
+      expect(Object.is(root.child.spec.legendNcol, 0)).toBe(true);
+      const m0 = root.child.spec.marks?.[0];
+      expect(Object.is(m0?.type === "referenceLine" ? m0.value : undefined, 0)).toBe(true);
+    } else {
+      expect.unreachable("expected box > chart > xyLines");
+    }
+
+    // Order-independent `series` before `type` still walks points as f64.
+    const seriesFirst = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              series: [{ name: "S", points: [{ x: 2e100, y: -3e100 }] }],
+              xLim: { min: 0, max: 4e100 },
+              type: "xyLines",
+            },
+          },
+        },
+      ],
+    };
+    const serialized: unknown = Reflect.apply(serializeDocumentSpec, undefined, [seriesFirst]);
+    expect(typeof serialized).toBe("string");
+    if (typeof serialized === "string") {
+      expect(serialized).toContain("2e+100");
+      expect(serialized).toContain("-3e+100");
+    }
+
+    // Non-finite point x/y and f32 overflow on legendNcol fail with exact astPaths.
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              series: [{ name: "S", points: [{ x: Number.NaN, y: 1 }] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].points[0].x",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              series: [{ name: "S", points: [{ x: 0, y: Number.POSITIVE_INFINITY }] }],
+            },
+          }),
+        ),
+      "pages[0].root.spec.series[0].points[0].y",
+    );
+    expectInvalidValueAt(
+      () =>
+        assertFiniteDocumentSpec(
+          baseDoc({
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              series: [{ name: "S", points: [{ x: 0, y: 1 }] }],
+              legendNcol: 1e39,
+            },
+          }),
+        ),
+      "pages[0].root.spec.legendNcol",
+    );
+
+    // Focused normalizers enforce canonical Rust field order, sparse holes, and cycle guards.
+    expect(Object.keys(normalizeXyLinePoint({ y: 2, x: -0 }, "pt"))).toEqual(["x", "y"]);
+    expect(
+      Object.keys(
+        normalizeXyLineSeries(
+          {
+            marker: "square",
+            lineStyle: "dotted",
+            color: "ink",
+            points: [{ x: 0, y: 1 }],
+            name: "S",
+          },
+          "s",
+        ),
+      ),
+    ).toEqual(["name", "points", "color", "lineStyle", "marker"]);
+
+    const sparsePoints: unknown[] = [];
+    sparsePoints[1] = { x: 1, y: 2 };
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeXyLinesSpec, undefined, [
+          { series: [{ name: "S", points: sparsePoints }] },
+          "spec",
+        ]),
+      "spec.series[0].points[0]",
+    );
+
+    const cyclicXy: { type: "xyLines"; series: unknown[] } = { type: "xyLines", series: [] };
+    cyclicXy.series.push(cyclicXy);
+    expect(
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [cyclicXy, "spec"]),
+        "spec.series[0]",
+      ).message,
+    ).toMatch(/cyclic reference/);
+  });
+
+  it("normalizes editorial Tier 1a chrome, emphasis, markerPlacement, highlights, and bridge step color with cycle/sparse/unknown-key guards", () => {
+    // normalizeBarHighlight canonical key order, -0 -> 0, sparse holes, f32 overflow, and cycle guard.
+    const hl = normalizeBarHighlight(
+      { label: "Shock", color: "accent", indices: [-0, 2] },
+      "highlights[0]",
+    );
+    expect(Object.keys(hl)).toEqual(["indices", "color", "label"]);
+    expect(Object.is(hl.indices[0], 0)).toBe(true);
+
+    const sparseIdx: number[] = [];
+    sparseIdx[1] = 2;
+    expectInvalidValueAt(
+      () => normalizeBarHighlight({ indices: sparseIdx, color: "accent" }, "highlights[0]"),
+      "highlights[0].indices[0]",
+    );
+    expectInvalidValueAt(
+      () => normalizeBarHighlight({ indices: [1e39], color: "accent" }, "highlights[0]"),
+      "highlights[0].indices[0]",
+    );
+    const cyclicTb: {
+      type: "timelineBars";
+      categories: string[];
+      values: number[];
+      highlights: unknown[];
+    } = {
+      type: "timelineBars",
+      categories: ["A"],
+      values: [1],
+      highlights: [],
+    };
+    cyclicTb.highlights.push(cyclicTb);
+    expect(
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [cyclicTb, "spec"]),
+        "spec.highlights[0]",
+      ).message,
+    ).toMatch(/cyclic reference/);
+
+    // Empty highlights array omitted in normalizeChartSpec.
+    const tbOmit = normalizeChartSpec(
+      {
+        type: "timelineBars",
+        categories: ["A"],
+        values: [10],
+        highlights: [],
+        valueAxis: "hidden",
+        tickUnits: "topOnly",
+      },
+      "spec",
+    );
+    expect(Object.hasOwn(tbOmit, "highlights")).toBe(false);
+    expect(Object.keys(tbOmit)).toEqual(["type", "categories", "values", "valueAxis", "tickUnits"]);
+
+    // normalizeVarianceBridgeStep canonical order with color.
+    const step = normalizeVarianceBridgeStep(
+      { color: "accent", value: -0, kind: "delta", label: "FX" },
+      "steps[0]",
+    );
+    expect(Object.keys(step)).toEqual(["label", "kind", "value", "color"]);
+    expect(Object.is(step.value, 0)).toBe(true);
+
+    // Full DocumentSpec validation & serialization round-trip with Tier 1a fields across vertical, horizontal, and XY.
+    const doc = baseDoc({
+      type: "stack",
+      children: [
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["FY22", "FY23"],
+              values: [1e100, -0],
+              highlights: [{ indices: [-0], color: "accent", label: "Lead" }],
+              valueAxis: "hidden",
+              gridlines: "hidden",
+              axisSpine: "hidden",
+              zeroBaseline: "visible",
+              tickMarks: "visible",
+              tickUnits: "topOnly",
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [1e100, 2e100],
+                  axis: { type: "primary" },
+                  emphasis: "primary",
+                  markerPlacement: "last",
+                },
+              ],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "horizontalBars",
+              categories: ["A"],
+              values: [10],
+              xAxisPosition: "top",
+              tickMarks: "visible",
+              tickUnits: "topOnly",
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              series: [
+                {
+                  name: "Lead",
+                  points: [{ x: -0, y: 1e100 }],
+                  emphasis: "primary",
+                  markerPlacement: "endpoints",
+                },
+              ],
+              xAxis: "visible",
+              yAxis: "hidden",
+              gridlines: "horizontal",
+              xSpine: "visible",
+              ySpine: "hidden",
+              zeroBaseline: "none",
+              tickMarks: "x",
+              xAxisPosition: "top",
+              tickUnits: "topOnly",
+            },
+          },
+        },
+      ],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Canonical normalizeChartSpec rejects xAxisPosition on vertical presets and chrome keys on non-Cartesian presets.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["A"], values: [1], xAxisPosition: "top" },
+          "spec",
+        ]),
+      "spec.xAxisPosition",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "pie", slices: [{ label: "A", value: 1 }], gridlines: "hidden" },
+          "spec",
+        ]),
+      "spec.gridlines",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "timelineBars",
+            categories: ["A"],
+            values: [1],
+            highlights: [{ indices: [0], color: "accent", unknown: true }],
+          },
+          "spec",
+        ]),
+      "spec.highlights[0].unknown",
+    );
+  });
+
+  it("preserves all Increment 2 (Tier 1b) fields without stripping, rejects sparse/invalid label arrays, and rejects valueLabels on stackedArea", () => {
+    const doc = baseDoc({
+      type: "stack",
+      children: [
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "timelineBars",
+              categories: ["FY22\nAct", "FY23\nAct"],
+              values: [1e100, -0],
+              valueLabelPlacement: "insideEnd",
+              valueLabels: ["$100M\nBase", null],
+              marks: [
+                {
+                  type: "callout",
+                  categoryIndex: 1,
+                  value: -0,
+                  text: "Note\nLine2",
+                  style: "plain",
+                  leaderStyle: "curved",
+                  pointer: "anchor",
+                },
+                {
+                  type: "growthArrow",
+                  startIndex: 0,
+                  endIndex: 1,
+                  startValue: 1e100,
+                  endValue: 2e100,
+                  label: "+100%",
+                  style: "plain",
+                },
+              ],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["Q1", "Q2"],
+              series: [{ name: "Core", values: [60, 70], valueLabels: ["60\n(60%)", null] }],
+              totalLabels: ["60\nTot", null],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "varianceBridge",
+              steps: [
+                { label: "Start", kind: "total", value: 100, valueLabel: "$100M" },
+                {
+                  label: "FX",
+                  kind: "delta",
+                  value: -10,
+                  color: "accent",
+                  valueLabel: "-10\n(FX)",
+                },
+              ],
+              valueLabelPlacement: "insideCenter",
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "scatter",
+              series: [{ name: "S", points: [{ x: 1, y: 2, label: "A\nB" }] }],
+              marks: [
+                {
+                  type: "callout",
+                  x: 1,
+                  y: 2,
+                  text: "Outlier\nPoint",
+                  style: "plain",
+                  leaderStyle: "curved",
+                  pointer: "label",
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Direct chart mark normalizers preserve style / leaderStyle / pointer.
+    expect(
+      normalizeChartMark(
+        {
+          type: "callout",
+          categoryIndex: 0,
+          value: -0,
+          text: "Hi",
+          style: "plain",
+          leaderStyle: "curved",
+          pointer: "label",
+        },
+        "marks[0]",
+      ),
+    ).toEqual({
+      type: "callout",
+      categoryIndex: 0,
+      value: 0,
+      text: "Hi",
+      style: "plain",
+      leaderStyle: "curved",
+      pointer: "label",
+    });
+    expect(
+      normalizeXyChartMark(
+        {
+          type: "callout",
+          x: -0,
+          y: 1e100,
+          text: "Hi",
+          style: "plain",
+          leaderStyle: "curved",
+          pointer: "anchor",
+        },
+        "marks[0]",
+      ),
+    ).toEqual({
+      type: "callout",
+      x: 0,
+      y: 1e100,
+      text: "Hi",
+      style: "plain",
+      leaderStyle: "curved",
+      pointer: "anchor",
+    });
+    expect(
+      normalizeChartMark(
+        {
+          type: "growthArrow",
+          startIndex: 0,
+          endIndex: 1,
+          startValue: 1,
+          endValue: 2,
+          label: "+100%",
+          style: "plain",
+        },
+        "marks[0]",
+      ),
+    ).toEqual({
+      type: "growthArrow",
+      startIndex: 0,
+      endIndex: 1,
+      startValue: 1,
+      endValue: 2,
+      label: "+100%",
+      style: "plain",
+    });
+
+    // Sparse holes & non-string/non-null elements rejected with exact astPath.
+    const sparse: (string | null)[] = [];
+    sparse[0] = "ok";
+    sparse[2] = "after-hole";
+    expectInvalidValueAt(
+      () =>
+        normalizeChartSpec(
+          {
+            type: "timelineBars",
+            categories: ["A", "B", "C"],
+            values: [1, 2, 3],
+            valueLabels: sparse,
+          },
+          "spec",
+        ),
+      "spec.valueLabels[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        normalizeChartSpec(
+          {
+            type: "stackedHorizontalBars",
+            categories: ["A", "B", "C"],
+            series: [{ name: "S", values: [1, 2, 3] }],
+            totalLabels: sparse,
+          },
+          "spec",
+        ),
+      "spec.totalLabels[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "groupedBars",
+            categories: ["A"],
+            series: [{ name: "S", values: [1], valueLabels: [42] }],
+          },
+          "spec",
+        ]),
+      "spec.series[0].valueLabels[0]",
+    );
+
+    // stackedArea rejects valueLabels on AreaSeriesSpec via normalizeStackedAreaSpec.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeStackedAreaSpec, undefined, [
+          {
+            categories: ["Q1", "Q2"],
+            series: [{ name: "S", values: [1, 2], valueLabels: ["1", "2"] }],
+          },
+          "spec",
+        ]),
+      "spec.series[0].valueLabels",
+    );
+  });
+
+  it("preserves all Increment 3 (Tier 2a) options in canonical Rust field order and rejects disallowed keys", () => {
+    const doc = baseDoc({
+      type: "stack",
+      children: [
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "stackedTimelineBars",
+              categories: ["FY22", "FY23"],
+              series: [{ name: "Core", values: [10, 20] }],
+              endLabels: "nameAndValue",
+              marks: [
+                {
+                  type: "lineOverlay",
+                  values: [5, 15],
+                  axis: { type: "primary" },
+                  interpolation: "smooth",
+                },
+              ],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "footballField",
+              style: "dumbbell",
+              ranges: [{ label: "DCF", low: 20, high: 80, midpoint: 50 }],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "groupedTreemap",
+              tiling: "columns",
+              tilePercentBase: "group",
+              showGroupTotals: true,
+              groups: [{ label: "NA", items: [{ label: "Cloud", value: 10 }] }],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "bubble",
+              sizeLegendLoc: "bottom",
+              sizeLegendStyle: "nested",
+              series: [{ name: "Peers", points: [{ x: 1, y: 2, size: 10 }] }],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              interpolation: "smooth",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Base", values: [1, 3, 2] }],
+            },
+          },
+        },
+        {
+          node: {
+            type: "chart",
+            spec: {
+              type: "xyLines",
+              interpolation: "smooth",
+              series: [
+                {
+                  name: "Curve",
+                  points: [
+                    { x: 0, y: 1 },
+                    { x: 5, y: 8 },
+                    { x: 10, y: 2 },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      ],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Canonical key ordering on normalizeGroupedTreemapSpec & normalizeChartSpec.
+    const gtm = normalizeGroupedTreemapSpec(
+      {
+        showGroupTotals: true,
+        tilePercentBase: "group",
+        tiling: "columns",
+        sort: "none",
+        groups: [{ label: "NA", items: [{ label: "A", value: 10 }] }],
+      },
+      "spec",
+    );
+    expect(Object.keys(gtm)).toEqual([
+      "type",
+      "groups",
+      "tiling",
+      "sort",
+      "tilePercentBase",
+      "showGroupTotals",
+    ]);
+
+    // Flat treemap rejects groupedTreemap-only keys; stackedArea rejects interpolation.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "treemap", items: [{ label: "A", value: 1 }], showGroupTotals: true },
+          "spec",
+        ]),
+      "spec.showGroupTotals",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "stackedArea",
+            categories: ["Q1", "Q2"],
+            series: [{ name: "A", values: [1, 2] }],
+            interpolation: "smooth",
+          },
+          "spec",
+        ]),
+      "spec.interpolation",
+    );
+  });
+
+  it("preserves Increment 4 (Tier 2b) xScale and yScale on XY specs in canonical order and rejects disallowed keys", () => {
+    const sc = normalizeScatterSpec(
+      {
+        yScale: "log10",
+        xScale: "linear",
+        yDomainMode: "autoFit",
+        xDomainMode: "zeroAnchored",
+        series: [{ name: "S", points: [{ x: 1, y: 10 }] }],
+      },
+      "spec",
+    );
+    expect(Object.keys(sc)).toEqual([
+      "type",
+      "series",
+      "xDomainMode",
+      "yDomainMode",
+      "xScale",
+      "yScale",
+    ]);
+
+    const bub = normalizeBubbleSpec(
+      {
+        yScale: "log10",
+        xScale: "log10",
+        series: [{ name: "B", points: [{ x: 1, y: 10, size: 5 }] }],
+      },
+      "spec",
+    );
+    expect(Object.keys(bub)).toEqual(["type", "series", "xScale", "yScale"]);
+
+    const xl = normalizeXyLinesSpec(
+      {
+        interpolation: "smooth",
+        yScale: "log10",
+        xScale: "log10",
+        series: [
+          {
+            name: "L",
+            points: [
+              { x: 1, y: 10 },
+              { x: 10, y: 100 },
+            ],
+          },
+        ],
+      },
+      "spec",
+    );
+    expect(Object.keys(xl)).toEqual(["type", "series", "xScale", "yScale", "interpolation"]);
+
+    const doc = baseDoc({
+      type: "stack",
+      children: [
+        { node: { type: "chart", spec: sc } },
+        { node: { type: "chart", spec: bub } },
+        { node: { type: "chart", spec: xl } },
+      ],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Reject xScale/yScale on non-XY presets and snake_case on XY presets.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["Q1"], values: [10], yScale: "log10" },
+          "spec",
+        ]),
+      "spec.yScale",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "multiScenarioLines",
+            categories: ["Q1", "Q2"],
+            series: [{ name: "A", values: [1, 2] }],
+            xScale: "log10",
+          },
+          "spec",
+        ]),
+      "spec.xScale",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          {
+            type: "scatter",
+            series: [{ name: "S", points: [{ x: 1, y: 2 }] }],
+            x_scale: "log10",
+          },
+          "spec",
+        ]),
+      "spec.x_scale",
+    );
+  });
+
+  it("normalizes style?: BarStyle on timelineBars and horizontalBars in canonical order and rejects disallowed keys", () => {
+    const tb = normalizeTimelineBarsSpec(
+      {
+        forecastStart: 1,
+        style: "lollipop",
+        categories: ["FY24", "FY25E"],
+        values: [100, -0],
+      },
+      "spec",
+    );
+    expect(Object.keys(tb)).toEqual(["type", "categories", "values", "style", "forecastStart"]);
+    expect(tb.style).toBe("lollipop");
+    expect(Object.is(tb.values[1], 0)).toBe(true);
+
+    const tbDefault = normalizeTimelineBarsSpec({ categories: ["FY24"], values: [50] }, "spec");
+    expect("style" in tbDefault).toBe(false);
+
+    const hb = normalizeHorizontalBarsSpec(
+      {
+        colorMode: "bySign",
+        style: "lollipop",
+        categories: ["North", "South"],
+        values: [25, -15],
+      },
+      "spec",
+    );
+    expect(Object.keys(hb)).toEqual(["type", "categories", "values", "style", "colorMode"]);
+    expect(hb.style).toBe("lollipop");
+
+    const hbDefault = normalizeHorizontalBarsSpec({ categories: ["North"], values: [25] }, "spec");
+    expect("style" in hbDefault).toBe(false);
+
+    const doc = baseDoc({
+      type: "stack",
+      children: [{ node: { type: "chart", spec: tb } }, { node: { type: "chart", spec: hb } }],
+    });
+    const norm = assertFiniteDocumentSpec(doc);
+    expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
+
+    // Reject unknown keys on timelineBars / horizontalBars and `style` on out-of-scope bar presets.
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["Q1"], values: [10], barStyle: "lollipop" },
+          "spec",
+        ]),
+      "spec.barStyle",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "horizontalBars", categories: ["A"], values: [10], stemWidth: 2 },
+          "spec",
+        ]),
+      "spec.stemWidth",
+    );
+    for (const badSpec of [
+      {
+        type: "groupedBars",
+        categories: ["Q1"],
+        series: [{ name: "A", values: [10] }],
+        style: "lollipop",
+      },
+      {
+        type: "stackedTimelineBars",
+        categories: ["Q1"],
+        series: [{ name: "A", values: [10] }],
+        style: "lollipop",
+      },
+      {
+        type: "groupedHorizontalBars",
+        categories: ["A"],
+        series: [{ name: "S", values: [10] }],
+        style: "lollipop",
+      },
+      {
+        type: "stackedHorizontalBars",
+        categories: ["A"],
+        series: [{ name: "S", values: [10] }],
+        style: "lollipop",
+      },
+      {
+        type: "varianceBridge",
+        steps: [{ label: "Start", kind: "total", value: 10 }],
+        style: "lollipop",
+      },
+    ]) {
+      expectInvalidValueAt(
+        () => Reflect.apply(normalizeChartSpec, undefined, [badSpec, "spec"]),
+        "spec.style",
+      );
     }
   });
 });

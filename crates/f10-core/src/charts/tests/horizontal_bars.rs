@@ -6,10 +6,11 @@ use super::{
 };
 use crate::charts::marks::Aabb;
 use crate::charts::{
-    BandScale, BarColorMode, CalloutMark, CartesianFrameSpec, ChartClipState, ChartError,
-    ChartLegendLoc, ChartMark, ChartOrientation, ChartPrimitive, ChartRenderSpec, ChartTextAnchor,
-    ChartTextBaseline, ChartViewport, HORIZONTAL_BARS_BAND_PADDING, HorizontalBarsInput,
-    LinearScale, ReferenceLineMark, ValueDomainMode, render_chart, render_horizontal_bars,
+    BandMark, BandScale, BandSpan, BarColorMode, BarStyle, CalloutMark, CartesianFrameSpec,
+    ChartClipState, ChartError, ChartLegendLoc, ChartMark, ChartOrientation, ChartPrimitive,
+    ChartRenderSpec, ChartTextAnchor, ChartTextBaseline, ChartViewport, GrowthArrowMark,
+    HORIZONTAL_BARS_BAND_PADDING, HorizontalBarsInput, LinearScale, ReferenceLineMark,
+    ValueDomainMode, ValueLabelMode, XAxisPosition, render_chart, render_horizontal_bars,
     solve_plot_box,
 };
 use crate::diagnostic::{DiagnosticCode, Severity};
@@ -19,6 +20,7 @@ use crate::text::{FontMeasurer, TextMeasureStyle, TextShaper};
 
 fn base_horizontal_bars(categories: &[&str], values: Vec<f64>) -> HorizontalBarsInput {
     HorizontalBarsInput {
+        style: crate::spec::BarStyle::Bar,
         categories: categories.iter().map(|s| (*s).to_owned()).collect(),
         values,
         color_mode: BarColorMode::Uniform,
@@ -34,10 +36,12 @@ fn base_horizontal_bars(categories: &[&str], values: Vec<f64>) -> HorizontalBars
         axis_label: None,
         value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
         x_lim: None,
-        show_values: true,
+        value_label_mode: crate::charts::ValueLabelMode::Outside,
+        value_labels: None,
         legend_loc: None,
         legend_ncol: None,
         marks: Vec::new(),
+        chrome: crate::charts::CartesianChrome::default(),
     }
 }
 
@@ -309,6 +313,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
             bottom_pad: Pt::ZERO,
             right_pad: expected_right_pad,
             left_pad: Pt::ZERO,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -319,7 +324,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
 
     // showValues: false sets both left_pad and right_pad to 0pt, expanding plot width.
     let mut pos_hidden = pos.clone();
-    pos_hidden.show_values = false;
+    pos_hidden.value_label_mode = crate::charts::ValueLabelMode::None;
     let out_hidden = render_horizontal_bars(&pos_hidden, vp, &theme, &shaper).unwrap();
     assert!(out_hidden.scene.plot_box.width() > out_pos.scene.plot_box.width());
     assert_eq!(out_hidden.scene.plot_box.x(), out_pos.scene.plot_box.x());
@@ -396,6 +401,7 @@ fn c03_scenario_5_horizontal_bars_font_measurer_pads_no_headroom_negatives_and_z
             bottom_pad: Pt::ZERO,
             right_pad: Pt::ZERO,
             left_pad: expected_neg_left,
+            chrome: crate::charts::CartesianChrome::default(),
         },
         vp,
         &theme,
@@ -716,6 +722,9 @@ fn c03_scenario_7_horizontal_bars_xlim_clipping_too_small_glyph_parity_and_error
             value: 5.0,
             text: "Bad".to_owned(),
             color: None,
+            style: crate::spec::CalloutStyle::Card,
+            leader_style: crate::spec::CalloutLeaderStyle::Straight,
+            pointer: crate::spec::CalloutPointer::None,
         })],
         legend_ncol: NonZeroUsize::new(1),
         ..base_horizontal_bars(&["A"], vec![10.0])
@@ -1048,6 +1057,764 @@ fn fb007_horizontal_bars_color_mode_by_sign_fills_highlights_legends_and_errors(
                 Err(ChartError::InvalidInput { field, .. }) if field == expected_field
             ),
             "expected InvalidInput on `{expected_field}`"
+        );
+    }
+}
+
+#[test]
+fn lollipop_scenario_3_horizontal_bars_colors_headroom_coupled_pads_clipping_legends_and_marks() {
+    use crate::charts::bars::{
+        DOT_RADIUS_REGULAR_PT, DOT_STROKE_WIDTH_PT, STEM_WIDTH_REGULAR,
+        max_stem_dot_outer_radius_pt,
+    };
+    use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
+    use crate::spec::{
+        CalloutLeaderStyle, CalloutPointer, CalloutStyle, GrowthArrowStyle, StrokeStyle,
+    };
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(480.0), pt(240.0)).unwrap();
+    let dot_outer = max_stem_dot_outer_radius_pt(false);
+
+    // 1. Pass 3 defensive rejection of `BarStyle::Lollipop` with `InsideCenter` / `InsideEnd`.
+    for bad_mode in [ValueLabelMode::InsideCenter, ValueLabelMode::InsideEnd] {
+        let mut bad = base_horizontal_bars(&["North", "South"], vec![50.0, 30.0]);
+        bad.style = BarStyle::Lollipop;
+        bad.value_label_mode = bad_mode;
+        assert!(matches!(
+            render_horizontal_bars(&bad, vp, &theme, &shaper),
+            Err(ChartError::InvalidInput {
+                field: "value_label_mode",
+                ..
+            })
+        ));
+    }
+
+    // 2. `bySign` coloring with `val == 0.0` (unhighlighted -> `muted_bar_color`, highlighted -> `highlight_color`),
+    //    degenerate `1e-12` omitting stem, strict `v > 0` / `v < 0` legend filters, and Circle legend swatches.
+    let mut by_sign = base_horizontal_bars(
+        &["Pos", "ZeroMuted", "TinyDegen", "Neg"],
+        vec![100.0, 0.0, 1e-12, -40.0],
+    );
+    by_sign.style = BarStyle::Lollipop;
+    by_sign.color_mode = BarColorMode::BySign;
+    by_sign.positive_label = Some("Gain".to_owned());
+    by_sign.negative_label = Some("Loss".to_owned());
+    let out_bs = render_horizontal_bars(&by_sign, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_bs.diagnostics.is_empty(),
+        "unexpected diagnostics on bySign lollipop: {:?}",
+        out_bs.diagnostics
+    );
+
+    // Check 12% auto-domain headroom: max value 100.0 sits strictly inside plot_box (domain.max > 100).
+    let mut bs_stems = Vec::new();
+    let mut bs_dots = std::collections::BTreeMap::new();
+    for prim in &out_bs.scene.primitives {
+        match prim {
+            ChartPrimitive::ClipRect { children, .. } => {
+                for c in children {
+                    if let ChartPrimitive::Tagged {
+                        tag:
+                            ChartTag::Target {
+                                target: ChartTarget::Bar { category_index },
+                                part: ChartPart::Shape,
+                                anchor: Some(ChartGeometryAnchor::BaselineX(_)),
+                            },
+                        children: lines,
+                    } = c
+                    {
+                        let ChartPrimitive::Line { start, end, stroke } = &lines[0] else {
+                            panic!("expected Line stem");
+                        };
+                        assert_eq!(stroke.width, STEM_WIDTH_REGULAR);
+                        assert_ne!(start.x, end.x);
+                        bs_stems.push((*category_index, stroke.color));
+                    }
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index },
+                        part: ChartPart::Marker,
+                        anchor: Some(ChartGeometryAnchor::Center(anchor_pt)),
+                    },
+                children,
+            } => {
+                let ChartPrimitive::Circle {
+                    center,
+                    radius,
+                    fill,
+                    stroke,
+                } = &children[0]
+                else {
+                    panic!("expected Circle dot");
+                };
+                assert_eq!(*center, *anchor_pt);
+                assert!((f64::from(radius.get()) - DOT_RADIUS_REGULAR_PT).abs() < 1e-3);
+                let dot_stroke = stroke.expect("expected halo stroke on lollipop dot");
+                assert_eq!(dot_stroke.color, theme.marker_halo_color);
+                assert!((f64::from(dot_stroke.width.get()) - DOT_STROKE_WIDTH_PT).abs() < 1e-3);
+                bs_dots.insert(*category_index, (*center, fill.unwrap()));
+            }
+            _ => {}
+        }
+    }
+    // Only indices 0 (100.0) and 3 (-40.0) emit stems; 1 (0.0) and 2 (1e-12) omit stems.
+    assert_eq!(
+        bs_stems,
+        vec![(0, theme.positive_color), (3, theme.negative_color)]
+    );
+    // All 4 emit dots; unhighlighted `val == 0.0` -> `theme.muted_bar_color`!
+    assert_eq!(bs_dots.len(), 4);
+    assert_eq!(bs_dots[&0].1, theme.positive_color);
+    assert_eq!(bs_dots[&1].1, theme.muted_bar_color);
+    assert_eq!(bs_dots[&2].1, theme.positive_color);
+    assert_eq!(bs_dots[&3].1, theme.negative_color);
+    assert!(
+        f64::from(bs_dots[&0].0.x.get()) + dot_outer
+            < f64::from(out_bs.scene.plot_box.right().unwrap().get()),
+        "12% headroom must keep max dot (100.0) strictly inside plot_box"
+    );
+
+    // Highlighted `val == 0.0` under `bySign` receives `highlight_color` instead of `muted_bar_color`.
+    let custom_hl = rgb(217, 119, 6);
+    let mut by_sign_hl_zero = by_sign.clone();
+    by_sign_hl_zero.highlight_index = Some(1);
+    by_sign_hl_zero.highlight_color = Some(custom_hl);
+    by_sign_hl_zero.highlight_label = Some("ZeroFocus".to_owned());
+    let out_bs_hl = render_horizontal_bars(&by_sign_hl_zero, vp, &theme, &shaper).unwrap();
+    let zero_dot_fill = out_bs_hl
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index: 1 },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => match children.first() {
+                Some(ChartPrimitive::Circle { fill, .. }) => *fill,
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("expected highlighted zero dot");
+    assert_eq!(zero_dot_fill, custom_hl);
+
+    // Legend swatches use Circle with marker_halo_color stroke.
+    let legend_circles: Vec<_> = iter_unclipped_leaves(&out_bs_hl.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Circle {
+                center,
+                fill: Some(c),
+                stroke: Some(s),
+                ..
+            } if center.y < out_bs_hl.scene.plot_box.y() && s.color == theme.marker_halo_color => {
+                Some(*c)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        legend_circles,
+        vec![custom_hl, theme.positive_color, theme.negative_color]
+    );
+
+    // Strict `v > 0` / `v < 0` legend presence under `bySign` lollipop with `val == 0.0`.
+    let mut pos_and_zero = base_horizontal_bars(&["Pos", "Zero"], vec![30.0, 0.0]);
+    pos_and_zero.style = BarStyle::Lollipop;
+    pos_and_zero.color_mode = BarColorMode::BySign;
+    pos_and_zero.positive_label = Some("Gain".to_owned());
+    pos_and_zero.negative_label = Some("Loss".to_owned());
+    let out_pz = render_horizontal_bars(&pos_and_zero, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_pz
+            .scene
+            .iter_leaves()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Gain"))
+    );
+    assert!(
+        !out_pz
+            .scene
+            .iter_leaves()
+            .any(|p| matches!(p, ChartPrimitive::Text(t) if t.content == "Loss"))
+    );
+
+    let mut all_zero = pos_and_zero;
+    all_zero.values = vec![0.0, 0.0];
+    let out_az = render_horizontal_bars(&all_zero, vp, &theme, &shaper).unwrap();
+    assert!(!out_az.scene.iter_leaves().any(
+        |p| matches!(p, ChartPrimitive::Text(t) if t.content == "Gain" || t.content == "Loss")
+    ));
+
+    // 3. `uniform` coloring + `xAxisPosition: Top` + omitted `xLim` with `showValues: false` still gets 12% headroom.
+    let mut uniform_top = base_horizontal_bars(&["North", "South", "Zero"], vec![100.0, 60.0, 0.0]);
+    uniform_top.style = BarStyle::Lollipop;
+    uniform_top.highlight_index = Some(0);
+    uniform_top.bar_label = Some("Peers".to_owned());
+    uniform_top.highlight_label = Some("Leader".to_owned());
+    uniform_top.value_label_mode = ValueLabelMode::None;
+    uniform_top.chrome.x_axis_position = XAxisPosition::Top;
+    let out_ut = render_horizontal_bars(&uniform_top, vp, &theme, &shaper).unwrap();
+    assert!(out_ut.diagnostics.is_empty(), "{:?}", out_ut.diagnostics);
+    let mut ut_dots = std::collections::BTreeMap::new();
+    for prim in &out_ut.scene.primitives {
+        if let ChartPrimitive::Tagged {
+            tag:
+                ChartTag::Target {
+                    target: ChartTarget::Bar { category_index },
+                    part: ChartPart::Marker,
+                    ..
+                },
+            children,
+        } = prim
+            && let Some(ChartPrimitive::Circle {
+                center,
+                fill: Some(fill),
+                ..
+            }) = children.first()
+        {
+            ut_dots.insert(*category_index, (*center, *fill));
+        }
+    }
+    assert_eq!(ut_dots.len(), 3);
+    assert_eq!(ut_dots[&0].1, theme.actual_color);
+    assert_eq!(ut_dots[&1].1, theme.muted_bar_color);
+    assert_eq!(ut_dots[&2].1, theme.muted_bar_color);
+    assert!(
+        f64::from(ut_dots[&0].0.x.get()) + dot_outer
+            < f64::from(out_ut.scene.plot_box.right().unwrap().get()),
+        "12% headroom must apply to horizontal lollipop even when showValues=false"
+    );
+    let ut_legend_circles: Vec<_> = iter_unclipped_leaves(&out_ut.scene.primitives)
+        .filter_map(|p| match p {
+            ChartPrimitive::Circle {
+                center,
+                fill: Some(c),
+                stroke: Some(s),
+                ..
+            } if center.y < out_ut.scene.plot_box.y() && s.color == theme.marker_halo_color => {
+                Some(*c)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ut_legend_circles,
+        vec![theme.actual_color, theme.muted_bar_color]
+    );
+
+    // Unhighlighted `uniform` `val == 0.0` dot uses `bar_color` (default `theme.actual_color`).
+    let mut uniform_zero = base_horizontal_bars(&["A", "Zero"], vec![50.0, 0.0]);
+    uniform_zero.style = BarStyle::Lollipop;
+    let out_uz = render_horizontal_bars(&uniform_zero, vp, &theme, &shaper).unwrap();
+    let uz_zero_fill = out_uz
+        .scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index: 1 },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => match children.first() {
+                Some(ChartPrimitive::Circle { fill, .. }) => *fill,
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("expected uniform zero dot");
+    assert_eq!(uz_zero_fill, theme.actual_color);
+
+    // 4. Coupled horizontal deficit padding (`HorizontalBarDemands`):
+    //    (a) Wide viewport with short labels: zero double-margin waste (`plot_box.right()` matches no-label baseline).
+    let wide_vp = ChartViewport::new(pt(560.0), pt(220.0)).unwrap();
+    let mut wide_with_labels = base_horizontal_bars(&["A", "B"], vec![100.0, 60.0]);
+    wide_with_labels.style = BarStyle::Lollipop;
+    let mut wide_no_labels = wide_with_labels.clone();
+    wide_no_labels.value_label_mode = ValueLabelMode::None;
+    let out_wide_lbl = render_horizontal_bars(&wide_with_labels, wide_vp, &theme, &shaper).unwrap();
+    let out_wide_nolbl = render_horizontal_bars(&wide_no_labels, wide_vp, &theme, &shaper).unwrap();
+    assert!(out_wide_lbl.diagnostics.is_empty());
+    assert!(
+        (out_wide_lbl.scene.plot_box.right().unwrap().get()
+            - out_wide_nolbl.scene.plot_box.right().unwrap().get())
+        .abs()
+            < 0.5,
+        "wide horizontal lollipop must have zero double-margin waste: with_labels right={} vs no_labels right={}",
+        out_wide_lbl.scene.plot_box.right().unwrap().get(),
+        out_wide_nolbl.scene.plot_box.right().unwrap().get()
+    );
+
+    //    (b) Narrow viewport / long formatted labels / explicit xLim / all-negative with val == 0.0 /
+    //        combined with GrowthArrow: exact deficit padding reserves clearance with zero collisions.
+    let narrow_vp = ChartViewport::new(pt(245.0), pt(180.0)).unwrap();
+    let mut long_lbl = base_horizontal_bars(&["A", "B"], vec![100.0, 50.0]);
+    long_lbl.style = BarStyle::Lollipop;
+    long_lbl.value_fmt = Some(ValueFormatSpec::parse("${:,.2f}M").unwrap());
+    let out_long = render_horizontal_bars(&long_lbl, narrow_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_long.diagnostics.is_empty(),
+        "narrow viewport long-label lollipop failed: {:?}",
+        out_long.diagnostics
+    );
+
+    let mut explicit_max = base_horizontal_bars(&["A", "B"], vec![100.0, 40.0]);
+    explicit_max.style = BarStyle::Lollipop;
+    explicit_max.x_lim = Some((0.0, 100.0));
+    explicit_max.marks = vec![ChartMark::GrowthArrow(GrowthArrowMark {
+        start_index: 1,
+        end_index: 0,
+        start_series_index: None,
+        end_series_index: None,
+        start_value: 40.0,
+        end_value: 100.0,
+        label: "+150%".to_owned(),
+        color: None,
+        style: GrowthArrowStyle::Pill,
+    })];
+    let out_exp_ga = render_horizontal_bars(&explicit_max, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_exp_ga.diagnostics.is_empty(),
+        "explicit xLim + growthArrow lollipop failed: {:?}",
+        out_exp_ga.diagnostics
+    );
+
+    let mut all_neg_zero = base_horizontal_bars(&["Loss", "Flat"], vec![-80.0, 0.0]);
+    all_neg_zero.style = BarStyle::Lollipop;
+    all_neg_zero.color_mode = BarColorMode::BySign;
+    let out_neg_zero = render_horizontal_bars(&all_neg_zero, narrow_vp, &theme, &shaper).unwrap();
+    assert!(
+        out_neg_zero.diagnostics.is_empty(),
+        "all-negative with val == 0.0 lollipop failed: {:?}",
+        out_neg_zero.diagnostics
+    );
+
+    // Explicit negative boundary `x_lim = (-100, 0)` exercises `HorizontalLabelPlacement::Left`
+    // and `Right` with `dot_pad > 0`, expanding both `left_pad` (`plot_box.x()`) and `right_pad`
+    // (`plot_box.right()`) by `dot_outer` relative to `BarStyle::Bar`.
+    let mut neg_bound_bar = base_horizontal_bars(&["Loss", "Zero"], vec![-100.0, 0.0]);
+    neg_bound_bar.x_lim = Some((-100.0, 0.0));
+    let mut neg_bound_lolli = neg_bound_bar.clone();
+    neg_bound_lolli.style = BarStyle::Lollipop;
+    let out_nb_bar = render_horizontal_bars(&neg_bound_bar, vp, &theme, &shaper).unwrap();
+    let out_nb_lolli = render_horizontal_bars(&neg_bound_lolli, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_nb_lolli.diagnostics.is_empty(),
+        "negative boundary lollipop failed: {:?}",
+        out_nb_lolli.diagnostics
+    );
+    let left_delta = f64::from(out_nb_lolli.scene.plot_box.x().get())
+        - f64::from(out_nb_bar.scene.plot_box.x().get());
+    let right_delta = f64::from(out_nb_bar.scene.plot_box.right().unwrap().get())
+        - f64::from(out_nb_lolli.scene.plot_box.right().unwrap().get());
+    assert!(
+        (left_delta - dot_outer).abs() < 0.05,
+        "negative boundary lollipop must expand left_pad by dot_outer ({dot_outer}pt); got {left_delta:.3}pt"
+    );
+    assert!(
+        (right_delta - dot_outer).abs() < 0.05,
+        "negative boundary lollipop must expand right_pad by dot_outer ({dot_outer}pt); got {right_delta:.3}pt"
+    );
+
+    // 5. Explicit `xLim` clipping: clamped stem, omitted dot, un-offset clamped label, boundary zero dot.
+    let mut clipped = base_horizontal_bars(
+        &["In", "ClipHi", "Zero", "ClipLo"],
+        vec![50.0, 140.0, 0.0, -20.0],
+    );
+    clipped.style = BarStyle::Lollipop;
+    clipped.x_lim = Some((0.0, 100.0));
+    let out_clip = render_horizontal_bars(&clipped, vp, &theme, &shaper).unwrap();
+    assert!(out_clip.diagnostics.is_empty());
+    assert_eq!(out_clip.scene.clip_state, ChartClipState::Clipped);
+
+    let mut clip_stems = Vec::new();
+    let mut clip_dots = Vec::new();
+    let mut clip_labels = std::collections::BTreeMap::new();
+    for prim in &out_clip.scene.primitives {
+        match prim {
+            ChartPrimitive::ClipRect { children, .. } => {
+                for c in children {
+                    if let ChartPrimitive::Tagged {
+                        tag:
+                            ChartTag::Target {
+                                target: ChartTarget::Bar { category_index },
+                                part: ChartPart::Shape,
+                                ..
+                            },
+                        children: lines,
+                    } = c
+                        && let Some(ChartPrimitive::Line { end, .. }) = lines.first()
+                    {
+                        clip_stems.push((*category_index, end.x.get()));
+                    }
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => {
+                if let Some(ChartPrimitive::Circle { center, .. }) = children.first() {
+                    clip_dots.push((*category_index, center.x.get()));
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index },
+                        part: ChartPart::Label,
+                        ..
+                    },
+                children,
+            } => {
+                if let Some(ChartPrimitive::Text(t)) = children.first() {
+                    clip_labels.insert(*category_index, t.position.x.get());
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        clip_stems.iter().map(|s| s.0).collect::<Vec<_>>(),
+        vec![0, 1]
+    );
+    assert!(
+        (clip_stems[1].1 - out_clip.scene.plot_box.right().unwrap().get()).abs() < 1e-2,
+        "clipped stem must clamp to plot_box.right()"
+    );
+    assert_eq!(
+        clip_dots.iter().map(|d| d.0).collect::<Vec<_>>(),
+        vec![0, 2]
+    );
+    assert!(
+        (clip_dots[1].1 - out_clip.scene.plot_box.x().get()).abs() < 1e-2,
+        "boundary val == 0.0 dot must sit unclipped at plot_box.x()"
+    );
+    let gap_right_of_plot =
+        f64::from(clip_labels[&1] - out_clip.scene.plot_box.right().unwrap().get());
+    assert!(
+        gap_right_of_plot < dot_outer,
+        "clipped horizontal bar label must NOT include dot_outer_r offset; got gap={gap_right_of_plot}"
+    );
+
+    // 6. Marks (`Band` below dots, `ReferenceLine` above dots & gap-breaking across outside value
+    //    label without inside-bar relocation, `Callout` routing cleanly).
+    let mut marked = base_horizontal_bars(&["North", "South", "West"], vec![80.0, 50.0, 30.0]);
+    marked.style = BarStyle::Lollipop;
+    marked.marks = vec![
+        ChartMark::Band(BandMark {
+            span: BandSpan::Value {
+                start: 20.0,
+                end: 45.0,
+            },
+            label: None,
+            label_placement: None,
+            color: None,
+            opacity: None,
+            edge_style: Some(StrokeStyle::Dashed),
+        }),
+        ChartMark::ReferenceLine(ReferenceLineMark {
+            value: 53.5,
+            label: Some("Ref".to_owned()),
+            label_placement: None,
+            color: None,
+            line_style: Some(StrokeStyle::Dashed),
+        }),
+        ChartMark::Callout(CalloutMark {
+            category_index: 0,
+            value: 80.0,
+            text: "Top".to_owned(),
+            color: None,
+            style: CalloutStyle::Card,
+            leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::None,
+        }),
+    ];
+    let out_marked = render_horizontal_bars(&marked, vp, &theme, &shaper).unwrap();
+    assert!(
+        out_marked.diagnostics.is_empty(),
+        "marked horizontal lollipop failed: {:?}",
+        out_marked.diagnostics
+    );
+
+    // Verify z-order: ClipRect[0] has Band (mark 0) + stems, dots sit between ClipRect[0] & ClipRect[1],
+    // ClipRect[1] has ReferenceLine (mark 1) with gap-broken segments around bar 1's label.
+    let clip_idxs: Vec<usize> = out_marked
+        .scene
+        .primitives
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| matches!(p, ChartPrimitive::ClipRect { .. }).then_some(i))
+        .collect();
+    assert_eq!(clip_idxs.len(), 2);
+    let ChartPrimitive::ClipRect {
+        children: ref overlay_children,
+        ..
+    } = out_marked.scene.primitives[clip_idxs[1]]
+    else {
+        unreachable!();
+    };
+    let ref_line_seg_count: usize = overlay_children
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index: 1 },
+                        part: ChartPart::Stroke,
+                        ..
+                    },
+                children,
+            } => Some(
+                children
+                    .iter()
+                    .filter(|c| matches!(c, ChartPrimitive::Line { .. }))
+                    .count(),
+            ),
+            _ => None,
+        })
+        .sum();
+    assert!(
+        ref_line_seg_count >= 2,
+        "referenceLine crossing lollipop outside label must gap-break cleanly (>= 2 segments), got {ref_line_seg_count}"
+    );
+    // Bar 1 ("50") label must NOT have been relocated inside the bar (`x > dot1.x + dot_outer`).
+    let dot1_x = out_marked.scene.primitives[(clip_idxs[0] + 1)..clip_idxs[1]]
+        .iter()
+        .find_map(|p| match p {
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index: 1 },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => match children.first() {
+                Some(ChartPrimitive::Circle { center, .. }) => Some(center.x.get()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("expected dot 1");
+    let lbl1_x = out_marked
+        .scene
+        .iter_leaves()
+        .find_map(|p| match p {
+            ChartPrimitive::Text(t) if t.content == "50" && t.weight == 500 => {
+                Some(t.position.x.get())
+            }
+            _ => None,
+        })
+        .expect("expected bar 1 label");
+    assert!(
+        f64::from(lbl1_x) >= f64::from(dot1_x) + dot_outer,
+        "bar 1 label must stay outside dot (no inside-bar relocation): lbl_x={lbl1_x}, dot_x={dot1_x}"
+    );
+
+    // Default `style: BarStyle::Bar` emits a single `ClipRect`.
+    let plain_bar = render_horizontal_bars(
+        &base_horizontal_bars(&["A", "B"], vec![10.0, 20.0]),
+        vp,
+        &theme,
+        &shaper,
+    )
+    .unwrap();
+    assert_eq!(
+        plain_bar
+            .scene
+            .primitives
+            .iter()
+            .filter(|p| matches!(p, ChartPrimitive::ClipRect { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn lollipop_scenario_4_horizontal_compact_narrow_band_capping_and_diagonal_callout() {
+    use crate::charts::bars::{
+        DOT_MAX_BAND_RATIO, DOT_RADIUS_COMPACT_PT, DOT_RADIUS_REGULAR_PT, DOT_STROKE_WIDTH_PT,
+        STEM_WIDTH_COMPACT,
+    };
+    use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+    use crate::spec::{CalloutLeaderStyle, CalloutPointer, CalloutStyle};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+
+    // 1. Compact viewport (`1.25pt` stem, `3.25pt` dot radius) + compact diagonal callout clearance (`5.2pt`).
+    let compact_vp = ChartViewport::new(pt(220.0), pt(130.0)).unwrap();
+    let mut compact = base_horizontal_bars(&["North", "South", "West"], vec![90.0, 55.0, 35.0]);
+    compact.style = BarStyle::Lollipop;
+    compact.value_label_mode = ValueLabelMode::None;
+    compact.marks = vec![ChartMark::Callout(CalloutMark {
+        category_index: 0,
+        value: 90.0,
+        text: "Leader".to_owned(),
+        color: None,
+        style: CalloutStyle::Plain,
+        leader_style: CalloutLeaderStyle::Straight,
+        pointer: CalloutPointer::None,
+    })];
+    let compact_out = render_horizontal_bars(&compact, compact_vp, &theme, &shaper).unwrap();
+    assert!(
+        compact_out.diagnostics.is_empty(),
+        "compact horizontal lollipop + callout failed: {:?}",
+        compact_out.diagnostics
+    );
+
+    let mut stem_w = None;
+    let mut dot0_center = None;
+    let mut leader_end = None;
+    for prim in &compact_out.scene.primitives {
+        match prim {
+            ChartPrimitive::ClipRect { children, .. } => {
+                for c in children {
+                    if let ChartPrimitive::Tagged {
+                        tag:
+                            ChartTag::Target {
+                                target: ChartTarget::Bar { category_index: 0 },
+                                part: ChartPart::Shape,
+                                ..
+                            },
+                        children: lines,
+                    } = c
+                        && let Some(ChartPrimitive::Line { stroke, .. }) = lines.first()
+                    {
+                        stem_w = Some(stroke.width);
+                    }
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index: 0 },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => {
+                if let Some(ChartPrimitive::Circle { center, radius, .. }) = children.first() {
+                    assert!((f64::from(radius.get()) - DOT_RADIUS_COMPACT_PT).abs() < 1e-3);
+                    dot0_center = Some(*center);
+                }
+            }
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index: 0 },
+                        part: ChartPart::Leader,
+                        ..
+                    },
+                children,
+            } => {
+                if let Some(ChartPrimitive::Line { end, .. }) = children.first() {
+                    leader_end = Some(*end);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(stem_w.expect("expected compact stem"), STEM_WIDTH_COMPACT);
+    let dc = dot0_center.expect("expected dot 0");
+    let le = leader_end.expect("expected callout leader");
+    let dist = f64::from(le.x.get() - dc.x.get()).hypot(f64::from(le.y.get() - dc.y.get()));
+    let compact_diag =
+        (DOT_RADIUS_COMPACT_PT + 0.5 * DOT_STROKE_WIDTH_PT) * std::f64::consts::SQRT_2;
+    assert!(
+        dist >= compact_diag,
+        "compact horizontal callout leader endpoint ({dist:.3}pt) must clear compact dot diagonal ({compact_diag:.4}pt)"
+    );
+
+    // 2. Dense rows narrow-band dot radius capping (`0.45 * band_height - 0.375pt`) so adjacent dots never touch.
+    let dense_vp = ChartViewport::new(pt(340.0), pt(260.0)).unwrap();
+    let n_dense = 22_usize;
+    let cats: Vec<String> = (0..n_dense).map(|i| format!("R{i}")).collect();
+    let vals: Vec<f64> = (0..n_dense).map(|i| 20.0 + (i as f64) * 3.0).collect();
+    let mut dense = HorizontalBarsInput {
+        categories: cats,
+        values: vals,
+        style: BarStyle::Lollipop,
+        value_label_mode: ValueLabelMode::None,
+        ..base_horizontal_bars(&["A"], vec![1.0])
+    };
+    dense.chrome.value_axis = crate::charts::ChartVisibility::Visible;
+    let dense_out = render_horizontal_bars(&dense, dense_vp, &theme, &shaper).unwrap();
+    assert!(
+        dense_out.diagnostics.is_empty(),
+        "dense horizontal lollipop diagnostics: {:?}",
+        dense_out.diagnostics
+    );
+    let dense_band = BandScale::new(
+        &dense.categories,
+        (
+            dense_out.scene.plot_box.y(),
+            dense_out.scene.plot_box.bottom().unwrap(),
+        ),
+        HORIZONTAL_BARS_BAND_PADDING,
+    )
+    .unwrap();
+    let bh = f64::from(dense_band.band_width().get());
+    assert!(
+        DOT_MAX_BAND_RATIO * bh < DOT_RADIUS_REGULAR_PT + 0.5 * DOT_STROKE_WIDTH_PT,
+        "test setup must trigger narrow-band dot capping (band_height={bh})"
+    );
+    let expected_r = (DOT_MAX_BAND_RATIO * bh - 0.5 * DOT_STROKE_WIDTH_PT).max(0.0);
+    let dots: Vec<(f32, f32)> = dense_out
+        .scene
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { .. },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } => match children.first() {
+                Some(ChartPrimitive::Circle { center, radius, .. }) => {
+                    Some((center.y.get(), radius.get()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dots.len(), n_dense);
+    let half_stroke = 0.5 * DOT_STROKE_WIDTH_PT;
+    for &(_, r) in &dots {
+        assert!(
+            (f64::from(r) - expected_r).abs() < 1e-2,
+            "dense horizontal dot radius {r} must equal capped {expected_r}"
+        );
+    }
+    for pair in dots.windows(2) {
+        let bottom_0 = f64::from(pair[0].0 + pair[0].1) + half_stroke;
+        let top_1 = f64::from(pair[1].0 - pair[1].1) - half_stroke;
+        assert!(
+            bottom_0 < top_1,
+            "adjacent dense horizontal lollipop dots must never touch: {bottom_0} vs {top_1}"
         );
     }
 }

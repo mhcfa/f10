@@ -7,6 +7,7 @@ registerAutoInit(initNode);
 
 export {
   areaSeries,
+  barHighlight,
   barSeries,
   bridgeDelta,
   bridgeTotal,
@@ -50,6 +51,8 @@ export {
   xBand,
   xReferenceLine,
   xyCallout,
+  xyLineSeries,
+  xyLines,
   xyPointMarker,
   yBand,
   yReferenceLine,

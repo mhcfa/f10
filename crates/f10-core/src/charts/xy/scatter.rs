@@ -3,13 +3,13 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::cartesian::{
-    ChartLegendLoc, LegendEntry, LegendSwatch, ValueDomainMode, XyCartesianFrameSpec,
+    ChartLegendLoc, LegendEntry, LegendSwatch, ValueDomainMode, XyCartesianFrameSpec, XyChrome,
     render_xy_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
     Aabb, AxisLimitKind, POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT,
-    POINT_MARKER_RADIUS_REGULAR_PT, PresetLegendDefault, SeriesObstacles, XyAxisLimitKinds,
-    XyChartMark, collect_xy_hard_obstacles, collect_xy_mark_domain_values,
+    POINT_MARKER_RADIUS_REGULAR_PT, PresetLegendDefault, Segment2D, SeriesObstacles,
+    XyAxisLimitKinds, XyChartMark, collect_xy_hard_obstacles, collect_xy_mark_domain_values,
     finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt, resolve_xy_chart_legend,
     validate_xy_marks,
 };
@@ -22,13 +22,14 @@ use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt};
-use crate::spec::{Rgba, StrokeStyle, resolve_marker_cycle};
+use crate::spec::{NumericScaleKind, Rgba, StrokeStyle, resolve_marker_cycle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use super::{
-    POINT_LABEL_WEIGHT, PointLabelEnv, PreparedPointLabel, SCATTER_AUTO_PAD_FRACTION,
-    XY_COLLISION_PREFIX, build_xy_extra_domain_values, check_point_in_bounds, clamp_marker_aabb,
-    place_perimeter_point_label, premeasure_point_label, resolve_series_color, validate_xy_coord,
+    POINT_LABEL_WEIGHT, PointLabelEnv, PointLabelPlacement, PreparedPointLabel,
+    SCATTER_AUTO_PAD_FRACTION, XY_COLLISION_PREFIX, build_xy_extra_domain_values,
+    check_point_in_bounds, clamp_marker_aabb, place_perimeter_point_label, premeasure_point_label,
+    resolve_series_color, validate_xy_coord,
 };
 
 /// Bound `(x, y)` datum inside `ScatterSeriesInput`.
@@ -60,8 +61,11 @@ pub struct ScatterInput {
     pub y_lim: Option<(f64, f64)>,
     pub x_domain_mode: Option<ValueDomainMode>,
     pub y_domain_mode: Option<ValueDomainMode>,
+    pub x_scale: NumericScaleKind,
+    pub y_scale: NumericScaleKind,
     pub legend_loc: Option<ChartLegendLoc>,
     pub legend_ncol: Option<NonZeroUsize>,
+    pub chrome: XyChrome,
     pub marks: Vec<XyChartMark>,
 }
 
@@ -91,7 +95,7 @@ pub fn render_scatter(
             message: "series must contain at least one series".to_owned(),
         });
     }
-    validate_xy_marks(&spec.marks)?;
+    validate_xy_marks(&spec.marks, spec.x_scale, spec.y_scale)?;
     let resolved_vp = theme.resolve_viewport(viewport)?;
 
     let family_refs: Vec<&str> = theme.font_families.iter().map(String::as_str).collect();
@@ -122,8 +126,8 @@ pub fn render_scatter(
         let shape = series.shape.unwrap_or_else(|| resolve_marker_cycle(s_idx));
         let mut points = Vec::with_capacity(series.points.len());
         for (p_idx, pt) in series.points.iter().enumerate() {
-            let x = validate_xy_coord(s_idx, p_idx, "x", pt.x)?;
-            let y = validate_xy_coord(s_idx, p_idx, "y", pt.y)?;
+            let x = validate_xy_coord(s_idx, p_idx, "x", pt.x, spec.x_scale)?;
+            let y = validate_xy_coord(s_idx, p_idx, "y", pt.y, spec.y_scale)?;
             let label = premeasure_point_label(
                 pt.label.as_deref(),
                 s_idx,
@@ -157,6 +161,7 @@ pub fn render_scatter(
     let x_extra_domain_values = build_xy_extra_domain_values(
         &x_values,
         spec.x_lim,
+        spec.x_scale,
         x_domain_mode,
         SCATTER_AUTO_PAD_FRACTION,
         mark_x,
@@ -165,6 +170,7 @@ pub fn render_scatter(
     let y_extra_domain_values = build_xy_extra_domain_values(
         &y_values,
         spec.y_lim,
+        spec.y_scale,
         y_domain_mode,
         SCATTER_AUTO_PAD_FRACTION,
         mark_y,
@@ -193,12 +199,14 @@ pub fn render_scatter(
     let frame_spec = XyCartesianFrameSpec {
         x_domain_values: x_values,
         x_extra_domain_values,
+        x_scale: spec.x_scale,
         x_domain_mode,
         x_explicit_lim: spec.x_lim,
         x_axis_label: spec.x_axis_label.clone(),
         x_value_fmt: spec.x_value_fmt.clone(),
         y_domain_values: y_values,
         y_extra_domain_values,
+        y_scale: spec.y_scale,
         y_domain_mode,
         y_explicit_lim: spec.y_lim,
         y_axis_label: spec.y_axis_label.clone(),
@@ -207,6 +215,7 @@ pub fn render_scatter(
         legend_loc,
         legend_ncol: spec.legend_ncol,
         size_legend: None,
+        chrome: spec.chrome,
         top_pad: Pt::ZERO,
         bottom_pad: Pt::ZERO,
         right_pad: Pt::ZERO,
@@ -278,29 +287,37 @@ pub fn render_scatter(
                         series_obstacles.rects.push(aabb);
                     }
                     if let Some(label) = pt.label.as_ref() {
-                        pending_labels.push((cx, cy, obstacle_r + label_gap, label));
+                        pending_labels.push((cx, cy, obstacle_r, label));
                     }
                 }
             }
 
             let mut hard_obstacles = collect_xy_hard_obstacles(ctx, &[], pending_labels.len());
             let mut primary_label_boxes = Vec::with_capacity(pending_labels.len());
-            let label_env = PointLabelEnv {
-                plot_aabb,
-                viewport_aabb,
-                series_obstacles: &series_obstacles,
-            };
-            for (cx, cy, offset, label) in pending_labels {
-                place_perimeter_point_label(
-                    ctx,
-                    label,
-                    (cx, cy),
-                    offset,
-                    label_env,
-                    &mut hard_obstacles,
-                    &mut primary_label_boxes,
-                )?;
+            let mut placed_leaders: Vec<Segment2D> = Vec::new();
+            {
+                let label_env = PointLabelEnv {
+                    plot_aabb,
+                    viewport_aabb,
+                    series_obstacles: &series_obstacles,
+                };
+                for (cx, cy, anchor_r, label) in pending_labels {
+                    place_perimeter_point_label(
+                        ctx,
+                        label,
+                        PointLabelPlacement {
+                            anchor: (cx, cy),
+                            anchor_r,
+                            label_gap,
+                            env: label_env,
+                        },
+                        &mut hard_obstacles,
+                        &mut placed_leaders,
+                        &mut primary_label_boxes,
+                    )?;
+                }
             }
+            series_obstacles.segments.extend(placed_leaders);
 
             finalize_xy_overlay_marks_and_collisions(
                 ctx,

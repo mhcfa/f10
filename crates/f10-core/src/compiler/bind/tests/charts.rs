@@ -100,6 +100,10 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
         "typography": {
             "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
             "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        },
+        "lineWidths": {
+            "regular": { "primary": 2.6, "secondary": 1.8, "muted": 1.05 },
+            "compact": { "primary": 2.0, "secondary": 1.35, "muted": 0.85 }
         }
     });
 
@@ -127,6 +131,10 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
     );
     assert_eq!(light_chart.theme.actual_color, rgba(0x25, 0x63, 0xeb, 0xff));
     assert_eq!(light_chart.theme.label_color, rgba(0x11, 0x18, 0x27, 0xff));
+    assert_eq!(
+        light_chart.theme.line_widths,
+        crate::charts::ChartLineWidths::default()
+    );
     let ChartRenderSpec::TimelineBars(ref light_tb) = light_chart.spec else {
         panic!("expected ChartRenderSpec::TimelineBars");
     };
@@ -144,6 +152,12 @@ fn s20_scenario_3_pass2_scoped_chart_theme_and_color_override_binding() {
     assert_eq!(dark_chart.theme.label_color, rgba(0xf8, 0xfa, 0xfc, 0xff));
     assert_eq!(dark_chart.theme.callout_fill, rgba(0x0f, 0x17, 0x2a, 0xff));
     assert_eq!(dark_chart.theme.min_plot_size.width, pt(70.0));
+    assert_eq!(dark_chart.theme.line_widths.regular.primary, pt(2.6));
+    assert_eq!(dark_chart.theme.line_widths.regular.secondary, pt(1.8));
+    assert_eq!(dark_chart.theme.line_widths.regular.muted, pt(1.05));
+    assert_eq!(dark_chart.theme.line_widths.compact.primary, pt(2.0));
+    assert_eq!(dark_chart.theme.line_widths.compact.secondary, pt(1.35));
+    assert_eq!(dark_chart.theme.line_widths.compact.muted, pt(0.85));
     let ChartRenderSpec::TimelineBars(ref dark_tb) = dark_chart.spec else {
         panic!("expected ChartRenderSpec::TimelineBars");
     };
@@ -576,7 +590,10 @@ fn grouped_bars_pass2_hydrates_scoped_theme_colors_and_marks() {
     let ChartRenderSpec::GroupedBars(ref l_gb) = light_chart.spec else {
         panic!("expected GroupedBars");
     };
-    assert!(l_gb.show_values);
+    assert_eq!(
+        l_gb.value_label_mode,
+        crate::charts::ValueLabelMode::Outside
+    );
     assert_eq!(l_gb.series[0].color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
     assert_eq!(l_gb.series[1].color, None);
     let ChartMark::ReferenceLine(ref l_rl) = l_gb.marks[0] else {
@@ -594,7 +611,7 @@ fn grouped_bars_pass2_hydrates_scoped_theme_colors_and_marks() {
     let ChartRenderSpec::GroupedBars(ref d_gb) = dark_chart.spec else {
         panic!("expected GroupedBars");
     };
-    assert!(!d_gb.show_values);
+    assert_eq!(d_gb.value_label_mode, crate::charts::ValueLabelMode::None);
     assert_eq!(d_gb.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
     assert_eq!(d_gb.series[1].color, Some(rgba(0xf5, 0x9e, 0x0b, 0xcc)));
     assert_eq!(d_gb.series[2].color, Some(rgba(0x10, 0xb9, 0x81, 0xff)));
@@ -739,7 +756,10 @@ fn c02_scenario_8_variance_bridge_lexical_theme_scoping_and_new_theme_slots() {
     let ChartRenderSpec::VarianceBridge(ref l_vb) = light_chart.spec else {
         panic!("expected VarianceBridge");
     };
-    assert!(l_vb.show_values);
+    assert_eq!(
+        l_vb.value_label_mode,
+        crate::charts::ValueLabelMode::Outside
+    );
     assert_eq!(l_vb.total_color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
     assert_eq!(l_vb.positive_color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
     assert_eq!(l_vb.negative_color, None);
@@ -766,7 +786,7 @@ fn c02_scenario_8_variance_bridge_lexical_theme_scoping_and_new_theme_slots() {
     let ChartRenderSpec::VarianceBridge(ref d_vb) = dark_chart.spec else {
         panic!("expected VarianceBridge");
     };
-    assert!(!d_vb.show_values);
+    assert_eq!(d_vb.value_label_mode, crate::charts::ValueLabelMode::None);
     assert_eq!(d_vb.negative_color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
     let ChartMark::Callout(ref d_co) = d_vb.marks[0] else {
         panic!("expected Callout");
@@ -906,7 +926,7 @@ fn c03_scenario_8_horizontal_bars_and_grouped_horizontal_bars_lexical_theme_bind
     let ChartRenderSpec::GroupedHorizontalBars(ref ghb) = dark_chart.spec else {
         panic!("expected GroupedHorizontalBars");
     };
-    assert!(!ghb.show_values);
+    assert_eq!(ghb.value_label_mode, crate::charts::ValueLabelMode::None);
     assert_eq!(ghb.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
     assert_eq!(ghb.series[1].color, None);
     assert!(matches!(
@@ -1048,10 +1068,18 @@ fn c04_scenario_3_football_field_scoped_theme_binding_and_missing_chart_theme() 
     let ChartRenderSpec::FootballField(ref lff) = light_chart.spec else {
         panic!("expected FootballField");
     };
-    assert_eq!(lff.bar_color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
+    let crate::charts::FootballFieldMode::Uniform {
+        ranges: ref l_ranges,
+        bar_color: l_bar_color,
+        ..
+    } = lff.mode
+    else {
+        panic!("expected Uniform");
+    };
+    assert_eq!(l_bar_color, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
     assert_eq!(lff.midpoint_color, Some(rgba(0xd9, 0x77, 0x06, 0xff)));
-    assert_eq!(lff.ranges[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
-    assert_eq!(lff.ranges[1].color, Some(rgba(0x11, 0x22, 0x33, 0xff)));
+    assert_eq!(l_ranges[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(l_ranges[1].color, Some(rgba(0x11, 0x22, 0x33, 0xff)));
     assert!(matches!(
         lff.marks[0],
         ChartMark::ReferenceLine(ref rl) if rl.color == Some(rgba(0xe5, 0xe7, 0xeb, 0xff))
@@ -1068,10 +1096,18 @@ fn c04_scenario_3_football_field_scoped_theme_binding_and_missing_chart_theme() 
     let ChartRenderSpec::FootballField(ref dff) = dark_chart.spec else {
         panic!("expected FootballField");
     };
-    assert_eq!(dff.bar_color, Some(rgba(0x40, 0x40, 0x40, 0xff)));
+    let crate::charts::FootballFieldMode::Uniform {
+        ranges: ref d_ranges,
+        bar_color: d_bar_color,
+        ..
+    } = dff.mode
+    else {
+        panic!("expected Uniform");
+    };
+    assert_eq!(d_bar_color, Some(rgba(0x40, 0x40, 0x40, 0xff)));
     assert_eq!(dff.midpoint_color, Some(bound.themes["dark"].colors["ink"]));
-    assert_eq!(dff.ranges[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
-    assert_eq!(dff.ranges[1].color, None);
+    assert_eq!(d_ranges[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(d_ranges[1].color, None);
     assert!(matches!(
         dff.marks[0],
         ChartMark::Callout(ref co) if co.color == Some(rgba(0x22, 0xc5, 0x5e, 0xff))
@@ -1100,6 +1136,164 @@ fn c04_scenario_3_football_field_scoped_theme_binding_and_missing_chart_theme() 
     assert_eq!(
         p2_err.ast_path(),
         Some("pages[0].root.children[1].node.child")
+    );
+}
+
+#[test]
+fn football_field_diverging_scoped_theme_binding() {
+    use crate::charts::{ChartRenderSpec, FootballFieldMode};
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "light-ff-div",
+                            "spec": {
+                                "type": "footballField",
+                                "colorMode": "diverging",
+                                "ranges": [
+                                    {
+                                        "label": "Growth",
+                                        "low": 90.0,
+                                        "high": 150.0,
+                                        "midpoint": 120.0,
+                                        "lowColor": "lightOnly",
+                                        "highColor": "#15803d"
+                                    },
+                                    {
+                                        "label": "Margin",
+                                        "low": 100.0,
+                                        "high": 135.0,
+                                        "midpoint": 120.0
+                                    }
+                                ],
+                                "lowColor": "accent",
+                                "highColor": "#16a34a",
+                                "midpointColor": "ink",
+                                "lowLabel": "Downside",
+                                "highLabel": "Upside",
+                                "midpointLabel": "Base"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "label": "dark-ff-div",
+                                "spec": {
+                                    "type": "footballField",
+                                    "colorMode": "diverging",
+                                    "ranges": [
+                                        {
+                                            "label": "WACC",
+                                            "low": 80.0,
+                                            "high": 140.0,
+                                            "midpoint": 110.0,
+                                            "lowColor": "darkOnly",
+                                            "highColor": "ink"
+                                        }
+                                    ],
+                                    "lowColor": "#dc2626",
+                                    "highColor": "darkOnly"
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_light = json!({
+        "fontRole": "sans",
+        "series": ["accent", "lightOnly"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#64748b",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#64748b",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    let mut chart_dark = chart_light.clone();
+    chart_dark["series"] = json!(["darkOnly", "ink"]);
+    chart_dark["actualColor"] = json!("ink");
+    doc["themes"]["light"]["chart"] = chart_light;
+    doc["themes"]["dark"]["chart"] = chart_dark;
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light chart at node 1");
+    };
+    let ChartRenderSpec::FootballField(ref lff) = light_chart.spec else {
+        panic!("expected FootballField");
+    };
+    let FootballFieldMode::Diverging {
+        ranges: ref l_ranges,
+        low_color: l_low,
+        high_color: l_high,
+        low_label: ref l_low_lbl,
+        high_label: ref l_high_lbl,
+    } = lff.mode
+    else {
+        panic!("expected Diverging");
+    };
+    assert_eq!(l_low, Some(rgba(0x25, 0x63, 0xeb, 0xff)));
+    assert_eq!(l_high, Some(rgba(0x16, 0xa3, 0x4a, 0xff)));
+    assert_eq!(l_low_lbl.as_deref(), Some("Downside"));
+    assert_eq!(l_high_lbl.as_deref(), Some("Upside"));
+    assert_eq!(
+        lff.midpoint_color,
+        Some(bound.themes["light"].colors["ink"])
+    );
+    assert_eq!(l_ranges[0].low_color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(l_ranges[0].high_color, Some(rgba(0x15, 0x80, 0x3d, 0xff)));
+    assert_eq!(l_ranges[1].low_color, None);
+    assert_eq!(l_ranges[1].high_color, None);
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark chart at node 3");
+    };
+    let ChartRenderSpec::FootballField(ref dff) = dark_chart.spec else {
+        panic!("expected FootballField");
+    };
+    let FootballFieldMode::Diverging {
+        ranges: ref d_ranges,
+        low_color: d_low,
+        high_color: d_high,
+        ..
+    } = dff.mode
+    else {
+        panic!("expected Diverging");
+    };
+    assert_eq!(d_low, Some(rgba(0xdc, 0x26, 0x26, 0xff)));
+    assert_eq!(d_high, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(d_ranges[0].low_color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(
+        d_ranges[0].high_color,
+        Some(bound.themes["dark"].colors["ink"])
     );
 }
 
@@ -1665,6 +1859,116 @@ fn c08_scenario_10_scatter_and_bubble_lexical_theme_binding() {
         &bb.marks[0],
         XyChartMark::Band(b) if b.span == XyBandSpan::X { start: 1.0, end: 5.0 } && b.color == Some(rgba(0x38, 0xbd, 0xf8, 0xff))
     ));
+}
+
+#[test]
+fn xy_lines_pass2_lexical_theme_binding() {
+    use crate::charts::{
+        ChartLegendLoc, ChartRenderSpec, EndLabelMode, SeriesMarker, XyAxis, XyChartMark,
+    };
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "xyLines",
+                                "series": [{
+                                    "name": "LightCurve",
+                                    "points": [{ "x": 0.0, "y": 1.0 }, { "x": 10.0, "y": 5.0 }],
+                                    "color": "lightOnly",
+                                    "lineStyle": "dashed",
+                                    "marker": "diamond"
+                                }],
+                                "endLabels": "name",
+                                "legendLoc": "top",
+                                "marks": [
+                                    { "type": "referenceLine", "axis": "x", "value": 5.0, "color": "accent" }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "spec": {
+                                    "type": "xyLines",
+                                    "series": [{
+                                        "name": "DarkCurve",
+                                        "points": [{ "x": 0.0, "y": 2.0 }, { "x": 12.0, "y": 8.0 }],
+                                        "color": "darkOnly"
+                                    }]
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = |grid_token: &str| {
+        json!({
+            "fontRole": "sans",
+            "series": ["accent", "#10b981"],
+            "actualColor": "accent",
+            "forecastColor": "#93c5fd",
+            "positiveColor": "#166534",
+            "negativeColor": "#991b1b",
+            "mutedBarColor": "#a1a1a1",
+            "axisColor": "ink",
+            "gridColor": grid_token,
+            "labelColor": "ink",
+            "mutedLabelColor": "#475569",
+            "forecastZoneFill": "#f1f5f9b4",
+            "legendCardFill": "#ffffffeb",
+            "legendCardBorder": "#cbd5e1",
+            "calloutFill": "bg",
+            "referenceLineColor": "ink",
+            "markerHaloColor": "bg",
+            "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+            "minPlotSize": { "width": 80.0, "height": 50.0 },
+            "typography": {
+                "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+            }
+        })
+    };
+    doc["themes"]["light"]["chart"] = chart_theme("lightOnly");
+    doc["themes"]["dark"]["chart"] = chart_theme("darkOnly");
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(light_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected light xyLines chart");
+    };
+    let ChartRenderSpec::XyLines(ref l_xl) = light_chart.spec else {
+        panic!("expected ChartRenderSpec::XyLines");
+    };
+    assert_eq!(l_xl.series[0].color, Some(rgba(0xe5, 0xe7, 0xeb, 0xff)));
+    assert_eq!(l_xl.series[0].marker, SeriesMarker::Diamond);
+    assert_eq!(l_xl.end_labels, EndLabelMode::Name);
+    assert_eq!(l_xl.legend_loc, Some(ChartLegendLoc::Top));
+    assert!(matches!(
+        &l_xl.marks[0],
+        XyChartMark::ReferenceLine(rl) if rl.axis == XyAxis::X && rl.color == Some(rgba(0x25, 0x63, 0xeb, 0xff))
+    ));
+
+    let BoundNode::Chart(dark_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected dark xyLines chart");
+    };
+    let ChartRenderSpec::XyLines(ref d_xl) = dark_chart.spec else {
+        panic!("expected ChartRenderSpec::XyLines");
+    };
+    assert_eq!(d_xl.series[0].color, Some(rgba(0x22, 0xc5, 0x5e, 0xff)));
+    assert_eq!(d_xl.end_labels, EndLabelMode::NameAndValue);
 }
 
 #[test]
@@ -2560,4 +2864,527 @@ fn treemap_scenario_8_pass2_lexical_theme_binding_and_box_theme_switching() {
     assert_eq!(gtm.group_labels, TreemapLabelMode::NameAndPercent);
     assert_eq!(gtm.legend_loc, Some(TreemapLegendLoc::Right));
     assert_eq!(gtm.legend_ncol, NonZeroUsize::new(1));
+}
+
+#[test]
+fn multi_scenario_lines_pass2_binds_gap_mode() {
+    use crate::charts::ChartRenderSpec;
+    use crate::spec::LineGapMode;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "default-break",
+                            "spec": {
+                                "type": "multiScenarioLines",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "series": [{ "name": "Base", "values": [10.0, null, 30.0] }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "label": "explicit-connect",
+                            "spec": {
+                                "type": "multiScenarioLines",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "series": [{ "name": "Base", "values": [10.0, null, 30.0] }],
+                                "gapMode": "connect"
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    doc["themes"]["light"]["chart"] = json!({
+        "fontRole": "sans",
+        "series": ["accent", "#10b981"],
+        "actualColor": "accent",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "lightOnly",
+        "labelColor": "ink",
+        "mutedLabelColor": "muted",
+        "forecastZoneFill": "#f1f5f9b4",
+        "legendCardFill": "#ffffffeb",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "muted",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+        "minPlotSize": { "width": 80.0, "height": 50.0 },
+        "typography": {
+            "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+    let BoundNode::Chart(default_chart) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected default-break chart");
+    };
+    let ChartRenderSpec::MultiScenarioLines(ref default_msl) = default_chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(default_msl.gap_mode, LineGapMode::Break);
+
+    let BoundNode::Chart(connect_chart) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected explicit-connect chart");
+    };
+    let ChartRenderSpec::MultiScenarioLines(ref connect_msl) = connect_chart.spec else {
+        panic!("expected MultiScenarioLines");
+    };
+    assert_eq!(connect_msl.gap_mode, LineGapMode::Connect);
+}
+
+#[test]
+fn editorial_tier_1a_pass2_binds_chrome_highlights_step_colors_and_emphasis() {
+    use crate::charts::{ChartMark, ChartRenderSpec};
+    use crate::spec::{
+        ChartVisibility, MarkerPlacement, SeriesEmphasis, TickUnitMode, XAxisPosition,
+        XyGridlinesMode, XyTickMarksMode, XyZeroBaselineMode,
+    };
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "editorial-bind",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "theme": "dark",
+                            "child": {
+                                "type": "chart",
+                                "spec": {
+                                    "type": "timelineBars",
+                                    "categories": ["Q1", "Q2", "Q3"],
+                                    "values": [10.0, 20.0, 30.0],
+                                    "highlights": [
+                                        { "indices": [1], "color": "darkOnly", "label": "Spike" }
+                                    ],
+                                    "valueAxis": "hidden",
+                                    "gridlines": "hidden",
+                                    "axisSpine": "hidden",
+                                    "zeroBaseline": "visible",
+                                    "tickMarks": "visible",
+                                    "tickUnits": "topOnly",
+                                    "marks": [{
+                                        "type": "lineOverlay",
+                                        "values": [5.0, 15.0, 25.0],
+                                        "axis": { "type": "primary" },
+                                        "emphasis": "primary",
+                                        "markerPlacement": "endpoints"
+                                    }]
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "varianceBridge",
+                                "steps": [
+                                    { "label": "Start", "kind": "total", "value": 100.0, "color": "accent" },
+                                    { "label": "FX", "kind": "delta", "value": -10.0, "color": "#dc2626" }
+                                ],
+                                "axisSpine": "hidden",
+                                "zeroBaseline": "hidden"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "horizontalBars",
+                                "categories": ["A", "B"],
+                                "values": [10.0, 20.0],
+                                "xAxisPosition": "top",
+                                "tickMarks": "visible",
+                                "tickUnits": "topOnly"
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "xyLines",
+                                "series": [{
+                                    "name": "Focus",
+                                    "points": [{ "x": 0.0, "y": 1.0 }, { "x": 2.0, "y": 3.0 }],
+                                    "emphasis": "muted",
+                                    "markerPlacement": "last"
+                                }],
+                                "xAxis": "hidden",
+                                "yAxis": "visible",
+                                "gridlines": "horizontal",
+                                "xSpine": "hidden",
+                                "ySpine": "visible",
+                                "zeroBaseline": "vertical",
+                                "tickMarks": "y",
+                                "xAxisPosition": "top",
+                                "tickUnits": "topOnly"
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    // Node 2: dark timelineBars inside dark box (Node 0=stack, Node 1=box, Node 2=chart).
+    let BoundNode::Chart(tb_chart) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected dark timelineBars chart at node 2");
+    };
+    let ChartRenderSpec::TimelineBars(ref tb) = tb_chart.spec else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb.highlights.len(), 1);
+    assert_eq!(tb.highlights[0].indices, vec![1]);
+    assert_eq!(tb.highlights[0].color, rgba(0x22, 0xc5, 0x5e, 0xff)); // darkOnly
+    assert_eq!(tb.highlights[0].label.as_deref(), Some("Spike"));
+    assert_eq!(tb.chrome.value_axis, ChartVisibility::Hidden);
+    assert_eq!(tb.chrome.tick_marks, ChartVisibility::Visible);
+    assert_eq!(tb.chrome.tick_units, TickUnitMode::TopOnly);
+    let ChartMark::LineOverlay(ref lo) = tb.marks[0] else {
+        panic!("expected LineOverlay");
+    };
+    assert_eq!(lo.emphasis, SeriesEmphasis::Primary);
+    assert_eq!(lo.marker_placement, Some(MarkerPlacement::Endpoints));
+
+    // Node 3: varianceBridge.
+    let BoundNode::Chart(vb_chart) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected varianceBridge at node 3");
+    };
+    let ChartRenderSpec::VarianceBridge(ref vb) = vb_chart.spec else {
+        panic!("expected VarianceBridge");
+    };
+    assert_eq!(vb.steps[0].color, Some(rgba(0x25, 0x63, 0xeb, 0xff))); // light accent
+    assert_eq!(vb.steps[1].color, Some(rgba(0xdc, 0x26, 0x26, 0xff)));
+    assert_eq!(vb.chrome.axis_spine, ChartVisibility::Hidden);
+    assert_eq!(vb.chrome.zero_baseline, ChartVisibility::Hidden);
+
+    // Node 4: horizontalBars.
+    let BoundNode::Chart(hb_chart) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected horizontalBars at node 4");
+    };
+    let ChartRenderSpec::HorizontalBars(ref hb) = hb_chart.spec else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb.chrome.x_axis_position, XAxisPosition::Top);
+    assert_eq!(hb.chrome.tick_marks, ChartVisibility::Visible);
+    assert_eq!(hb.chrome.tick_units, TickUnitMode::TopOnly);
+
+    // Node 5: xyLines.
+    let BoundNode::Chart(xy_chart) = &bound.node(NodeId::new(5)).unwrap().kind else {
+        panic!("expected xyLines at node 5");
+    };
+    let ChartRenderSpec::XyLines(ref xl) = xy_chart.spec else {
+        panic!("expected XyLines");
+    };
+    assert_eq!(xl.series[0].emphasis, SeriesEmphasis::Muted);
+    assert_eq!(xl.series[0].marker_placement, Some(MarkerPlacement::Last));
+    assert_eq!(xl.chrome.x_axis, ChartVisibility::Hidden);
+    assert_eq!(xl.chrome.gridlines, XyGridlinesMode::Horizontal);
+    assert_eq!(xl.chrome.x_spine, ChartVisibility::Hidden);
+    assert_eq!(xl.chrome.zero_baseline, XyZeroBaselineMode::Vertical);
+    assert_eq!(xl.chrome.tick_marks, XyTickMarksMode::Y);
+    assert_eq!(xl.chrome.x_axis_position, XAxisPosition::Top);
+    assert_eq!(xl.chrome.tick_units, TickUnitMode::TopOnly);
+}
+
+#[test]
+fn editorial_2b_pass2_binds_log10_xy_scales() {
+    use crate::charts::ChartRenderSpec;
+    use crate::spec::NumericScaleKind;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "log-scales-bind",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "scatter",
+                                "series": [{ "name": "S", "points": [{ "x": 1.0, "y": 10.0 }] }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "scatter",
+                                "xScale": "log10",
+                                "yScale": "linear",
+                                "series": [{ "name": "S", "points": [{ "x": 1.0, "y": -5.0 }] }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "bubble",
+                                "xScale": "linear",
+                                "yScale": "log10",
+                                "series": [{ "name": "B", "points": [{ "x": -2.0, "y": 5.0, "size": 10.0 }] }]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "xyLines",
+                                "xScale": "log10",
+                                "yScale": "log10",
+                                "series": [{ "name": "L", "points": [{ "x": 1.0, "y": 2.0 }, { "x": 10.0, "y": 20.0 }] }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let BoundNode::Chart(c1) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected default scatter at node 1");
+    };
+    let ChartRenderSpec::Scatter(ref s_def) = c1.spec else {
+        panic!("expected Scatter");
+    };
+    assert_eq!(s_def.x_scale, NumericScaleKind::Linear);
+    assert_eq!(s_def.y_scale, NumericScaleKind::Linear);
+
+    let BoundNode::Chart(c2) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected semilog scatter at node 2");
+    };
+    let ChartRenderSpec::Scatter(ref s_semi) = c2.spec else {
+        panic!("expected Scatter");
+    };
+    assert_eq!(s_semi.x_scale, NumericScaleKind::Log10);
+    assert_eq!(s_semi.y_scale, NumericScaleKind::Linear);
+
+    let BoundNode::Chart(c3) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected semilog bubble at node 3");
+    };
+    let ChartRenderSpec::Bubble(ref b_semi) = c3.spec else {
+        panic!("expected Bubble");
+    };
+    assert_eq!(b_semi.x_scale, NumericScaleKind::Linear);
+    assert_eq!(b_semi.y_scale, NumericScaleKind::Log10);
+
+    let BoundNode::Chart(c4) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected loglog xyLines at node 4");
+    };
+    let ChartRenderSpec::XyLines(ref xl_log) = c4.spec else {
+        panic!("expected XyLines");
+    };
+    assert_eq!(xl_log.x_scale, NumericScaleKind::Log10);
+    assert_eq!(xl_log.y_scale, NumericScaleKind::Log10);
+}
+
+#[test]
+fn lollipop_scenario_1_pass2_binds_bar_style_for_timeline_and_horizontal_bars() {
+    use crate::charts::ChartRenderSpec;
+    use crate::spec::BarStyle;
+
+    let fonts = default_latin_fonts();
+    let mut doc = two_theme_base_doc(json!([
+        {
+            "type": "page",
+            "id": "lollipop-bind",
+            "root": {
+                "type": "stack",
+                "children": [
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2"],
+                                "values": [10.0, 20.0]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "timelineBars",
+                                "style": "lollipop",
+                                "categories": ["Q1", "Q2"],
+                                "values": [10.0, 20.0]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "horizontalBars",
+                                "categories": ["North", "South"],
+                                "values": [40.0, -10.0]
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "horizontalBars",
+                                "style": "lollipop",
+                                "categories": ["North", "South"],
+                                "values": [40.0, -10.0]
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    ]));
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["ink", "#10b981"],
+        "actualColor": "ink",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#166534",
+        "negativeColor": "#991b1b",
+        "mutedBarColor": "#a1a1a1",
+        "axisColor": "border",
+        "gridColor": "border",
+        "labelColor": "ink",
+        "mutedLabelColor": "#94a3b8",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "border",
+        "calloutFill": "bg",
+        "referenceLineColor": "#94a3b8",
+        "markerHaloColor": "bg",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 180.0 },
+        "minPlotSize": { "width": 70.0, "height": 45.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 6.5, "axisLabelSize": 7.0, "valueSize": 6.5, "legendSize": 6.5 }
+        }
+    });
+    doc["themes"]["light"]["chart"] = chart_theme.clone();
+    doc["themes"]["dark"]["chart"] = chart_theme;
+
+    let bound = bind_value(&doc, &fonts).unwrap();
+
+    let BoundNode::Chart(c1) = &bound.node(NodeId::new(1)).unwrap().kind else {
+        panic!("expected default timelineBars at node 1");
+    };
+    let ChartRenderSpec::TimelineBars(ref tb_bar) = c1.spec else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb_bar.style, BarStyle::Bar);
+
+    let BoundNode::Chart(c2) = &bound.node(NodeId::new(2)).unwrap().kind else {
+        panic!("expected lollipop timelineBars at node 2");
+    };
+    let ChartRenderSpec::TimelineBars(ref tb_lolli) = c2.spec else {
+        panic!("expected TimelineBars");
+    };
+    assert_eq!(tb_lolli.style, BarStyle::Lollipop);
+
+    let BoundNode::Chart(c3) = &bound.node(NodeId::new(3)).unwrap().kind else {
+        panic!("expected default horizontalBars at node 3");
+    };
+    let ChartRenderSpec::HorizontalBars(ref hb_bar) = c3.spec else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb_bar.style, BarStyle::Bar);
+
+    let BoundNode::Chart(c4) = &bound.node(NodeId::new(4)).unwrap().kind else {
+        panic!("expected lollipop horizontalBars at node 4");
+    };
+    let ChartRenderSpec::HorizontalBars(ref hb_lolli) = c4.spec else {
+        panic!("expected HorizontalBars");
+    };
+    assert_eq!(hb_lolli.style, BarStyle::Lollipop);
 }
