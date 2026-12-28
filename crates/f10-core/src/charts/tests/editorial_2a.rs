@@ -13,6 +13,7 @@
 //! - Monotone cubic smooth curves (`interpolation: "smooth"`) on `multiScenarioLines`, `xyLines`,
 //!   and `lineOverlay` across PDF, PPTX (`<a:cubicBezTo>`), and Raster (`StrokeReveal`/`AlongStroke`)
 
+#[cfg(feature = "raster")]
 use std::num::NonZeroU32;
 
 use serde_json::json;
@@ -44,7 +45,9 @@ use crate::charts::{
     TreemapSort, TreemapTiling, XAxisPosition, render_bubble, render_football_field,
     render_multi_scenario_lines, render_scatter, render_stacked_timeline_bars,
 };
-use crate::compiler::{CompiledDocument, MarkdownOptions, MarkdownView, PageSelector, compile};
+#[cfg(feature = "raster")]
+use crate::compiler::PageSelector;
+use crate::compiler::{CompiledDocument, MarkdownOptions, MarkdownView, compile};
 use crate::diagnostic::DiagnosticCode;
 use crate::error::{ErrorCode, F10Error};
 use crate::fonts::FontSet;

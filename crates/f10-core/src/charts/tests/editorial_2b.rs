@@ -15,6 +15,7 @@
 //! - End-to-end Rust `compile()` + `emit_pdf()` + `emit_pptx()` (`<a:cubicBezTo>` & tick text) +
 //!   `emit_png()` smoke tests and bit-for-bit linear backwards compatibility
 
+#[cfg(feature = "raster")]
 use std::num::NonZeroU32;
 
 use serde_json::json;
@@ -34,7 +35,9 @@ use crate::charts::{
     ValueDomainMode, XyCartesianFrameSpec, XyTickMarksMode, render_bubble, render_scatter,
     render_xy_cartesian_frame,
 };
-use crate::compiler::{CompiledDocument, MarkdownOptions, MarkdownView, PageSelector, compile};
+#[cfg(feature = "raster")]
+use crate::compiler::PageSelector;
+use crate::compiler::{CompiledDocument, MarkdownOptions, MarkdownView, compile};
 use crate::fonts::FontSet;
 use crate::format::ValueFormatSpec;
 use crate::geometry::Pt;

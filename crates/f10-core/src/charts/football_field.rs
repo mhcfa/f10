@@ -113,6 +113,7 @@ pub struct FootballFieldInput {
 
 impl FootballFieldInput {
     /// Returns the number of authored valuation/sensitivity ranges.
+    #[cfg(any(feature = "raster", test))]
     pub(crate) fn range_count(&self) -> usize {
         match &self.mode {
             FootballFieldMode::Uniform { ranges, .. } => ranges.len(),

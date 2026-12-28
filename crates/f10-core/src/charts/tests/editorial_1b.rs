@@ -4,7 +4,9 @@
 //! vertical headroom guarding, multi-leaf relocation, borderless/curved/pointer `callout`,
 //! borderless `growthArrow`, and layout markdown telemetry.
 
-use std::num::{NonZeroU32, NonZeroUsize};
+#[cfg(feature = "raster")]
+use std::num::NonZeroU32;
+use std::num::NonZeroUsize;
 
 use serde_json::json;
 
@@ -43,7 +45,9 @@ use crate::charts::{
     render_stacked_horizontal_bars, render_stacked_timeline_bars, render_timeline_bars,
     render_variance_bridge,
 };
-use crate::compiler::{CompiledDocument, MarkdownOptions, MarkdownView, PageSelector, compile};
+#[cfg(feature = "raster")]
+use crate::compiler::PageSelector;
+use crate::compiler::{CompiledDocument, MarkdownOptions, MarkdownView, compile};
 use crate::diagnostic::DiagnosticCode;
 use crate::error::{ErrorCode, F10Error};
 use crate::fonts::FontSet;

@@ -10331,6 +10331,7 @@ fn football_field_diverging_pdf_pptx_targets_and_raster_animation_seam() {
     );
 }
 
+#[cfg(feature = "raster")]
 #[test]
 fn xy_lines_frame_target_validation_and_progressive_stroke_reveal_with_along_stroke_markers() {
     let fonts = default_latin_fonts();
