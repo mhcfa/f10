@@ -2406,7 +2406,7 @@ fn morph_elided_wrapper_classification_recursion_and_non_promotion() {
     );
     assert_eq!(
         resolved.actors_by_to_node[&card_to].mode,
-        MorphActorMode::ViewTransition
+        MorphActorMode::VectorBox
     );
     assert!(!resolved.active_excluded_from.contains(&empty_wrap_from));
     assert!(!resolved.active_excluded_to.contains(&empty_wrap_to));
@@ -2704,5 +2704,1013 @@ fn morph_diagram_foreground_classification_and_matched_label_rules() {
             .plan_from
             .foreground_roots
             .contains(&other_lbl_id)
+    );
+}
+
+#[test]
+fn morph_vector_color_and_rounded_rect_containment_unit_invariants() {
+    use super::morph::{is_bbox_contained_in_rounded_rect, lerp_premul_rgba_weighted};
+
+    let transparent = rgba(0, 0, 0, 0);
+    let red = rgba(255, 0, 0, 255);
+    let blue = rgba(0, 0, 255, 255);
+
+    // Zero-dark-fringe fade from transparent to solid red: RGB stays pure (255, 0, 0), alpha = 128.
+    assert_eq!(
+        lerp_premul_rgba_weighted(transparent, 1.0, red, 1.0, 0.5),
+        rgba(255, 0, 0, 128)
+    );
+    assert_eq!(
+        lerp_premul_rgba_weighted(red, 1.0, transparent, 1.0, 0.5),
+        rgba(255, 0, 0, 128)
+    );
+    // Equal-opacity opaque red <-> blue at p = 0.5 matches exact / 256 fixed-point rounding.
+    assert_eq!(
+        lerp_premul_rgba_weighted(red, 1.0, blue, 1.0, 0.5),
+        rgba(128, 0, 128, 255)
+    );
+    // Both transparent yields transparent zero.
+    assert_eq!(
+        lerp_premul_rgba_weighted(transparent, 1.0, transparent, 1.0, 0.5),
+        transparent
+    );
+    // Inside opacity layer: eff_op_a = 0.5, eff_op_b = 1.0, p = 0.5 -> op_p = 0.75,
+    // wa_scale = 2/3, wb_scale = 4/3 -> out_a = 1.0 (255), r = 1/3 (85), b = 2/3 (170).
+    let op_p = 0.75_f64;
+    assert_eq!(
+        lerp_premul_rgba_weighted(red, 0.5 / op_p, blue, 1.0 / op_p, 0.5),
+        rgba(85, 0, 170, 255)
+    );
+
+    // Exact rounded-rect containment tests.
+    let clip_rect = [0.0_f32, 0.0, 100.0, 100.0];
+    // Sharp rect (r = 0): exact boundary + 1e-4 tolerance passes, beyond fails.
+    assert!(is_bbox_contained_in_rounded_rect(
+        [0.0, 0.0, 100.0, 100.0],
+        clip_rect,
+        0.0
+    ));
+    assert!(!is_bbox_contained_in_rounded_rect(
+        [-0.01, 0.0, 100.0, 100.0],
+        clip_rect,
+        0.0
+    ));
+    assert!(!is_bbox_contained_in_rounded_rect(
+        [0.0, 0.0, 100.01, 100.0],
+        clip_rect,
+        0.0
+    ));
+    // Rounded corners (r = 20): full box fails corner distance (28.284 > 20),
+    // [5..95] fails (21.213 > 20), [6..94] passes (19.799 <= 20),
+    // straight-edge touch [20..80, 0..100] passes!
+    assert!(!is_bbox_contained_in_rounded_rect(
+        [0.0, 0.0, 100.0, 100.0],
+        clip_rect,
+        20.0
+    ));
+    assert!(!is_bbox_contained_in_rounded_rect(
+        [5.0, 5.0, 95.0, 95.0],
+        clip_rect,
+        20.0
+    ));
+    assert!(is_bbox_contained_in_rounded_rect(
+        [6.0, 6.0, 94.0, 94.0],
+        clip_rect,
+        20.0
+    ));
+    assert!(is_bbox_contained_in_rounded_rect(
+        [20.0, 0.0, 80.0, 100.0],
+        clip_rect,
+        20.0
+    ));
+    // Non-positive or non-finite clip fails safely.
+    assert!(!is_bbox_contained_in_rounded_rect(
+        [10.0, 10.0, 20.0, 20.0],
+        [0.0, 0.0, 0.0, 100.0],
+        0.0
+    ));
+    assert!(!is_bbox_contained_in_rounded_rect(
+        [f32::NAN, 10.0, 20.0, 20.0],
+        clip_rect,
+        10.0
+    ));
+}
+
+#[test]
+fn morph_vector_actor_mode_classification_and_strict_page_pt_gate() {
+    use super::morph::{MorphActorMode, MorphTopology, resolve_morph_frame_for_test};
+    use crate::compiler::emit::frame::{
+        FrameState, FrameTarget, TargetOverride, validate_frame_state,
+    };
+
+    let fonts = latin_fonts();
+    let img_a_bytes = make_asymmetric_jpeg(JpegColorMode::Rgb, TiffByteOrder::Big, 1);
+    let img_b_bytes = make_asymmetric_jpeg(JpegColorMode::Rgb, TiffByteOrder::Big, 3);
+    let mut images = ImageAssets::new();
+    images.insert("img_a", img_a_bytes);
+    images.insert("img_b", img_b_bytes);
+    #[cfg(feature = "svg")]
+    images.insert(
+        "vec_svg",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+          <rect id="bg" x="0" y="0" width="40" height="40" fill="#2563eb"/>
+        </svg>"##
+            .as_slice(),
+    );
+
+    let mut themes = minimal_theme();
+    themes["light"]["textStyles"]["bodyLink"] = json!({
+        "fontRole": "sans",
+        "size": 14.0,
+        "weight": 400,
+        "leading": 18.0,
+        "color": "ink",
+        "linkColor": "blue",
+        "linkUnderline": true
+    });
+    themes["light"]["tableStyles"]["simple"] = json!({
+        "cellPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+        "headerPadding": { "top": 2.0, "right": 4.0, "bottom": 2.0, "left": 4.0 },
+        "valign": "center",
+        "textStyle": "body",
+        "headerTextStyle": "bold",
+        "sectionTextStyle": "bold",
+        "subtotalTextStyle": "body",
+        "totalTextStyle": "bold",
+        "baseFill": { "type": "solid", "color": "bg" },
+        "headerFill": { "type": "solid", "color": "bg" },
+        "stripeFill": { "type": "solid", "color": "bg" },
+        "sectionFill": { "type": "solid", "color": "bg" },
+        "subtotalFill": { "type": "solid", "color": "bg" },
+        "totalFill": { "type": "solid", "color": "bg" },
+        "topRule": { "type": "solid", "weight": 0.5, "color": "ink" },
+        "headerBottom": { "type": "solid", "weight": 0.5, "color": "ink" },
+        "rowRule": { "type": "solid", "weight": 0.5, "color": "ink" },
+        "totalTop": { "type": "solid", "weight": 0.5, "color": "ink" },
+        "bottomRule": { "type": "solid", "weight": 0.5, "color": "ink" },
+        "colRule": { "type": "solid", "weight": 0.5, "color": "ink" }
+    });
+
+    let page_a_children = vec![
+        json!({
+            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "id": "vbox",
+                "width": 60.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": "#ff0000" }
+            }
+        }),
+        json!({
+            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+            "node": {
+                "type": "box",
+                "id": "vbox-interior",
+                "width": 80.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": "#dbeafe" },
+                "child": {
+                    "type": "text",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Inner" }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "img-ok", "key": "img_a", "fit": "cover" }
+            }
+        }),
+        json!({
+            "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 60.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "img-diff-asset", "key": "img_a", "fit": "contain" }
+            }
+        }),
+        json!({
+            "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 110.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "img-bad-fit", "key": "img_a", "fit": "fill" }
+            }
+        }),
+        json!({
+            "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 24.0,
+                "child": {
+                    "type": "text",
+                    "id": "txt-direct",
+                    "textStyle": "body",
+                    "align": "start",
+                    "runs": [{ "type": "text", "text": "Hello" }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 36.0,
+                "child": {
+                    "type": "text",
+                    "id": "txt-xfade",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Small" }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 10.0,
+                "height": 24.0,
+                "align": "stretch",
+                "child": {
+                    "type": "text",
+                    "id": "txt-empty-ul",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "      " }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 210.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 24.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": {
+                    "type": "text",
+                    "id": "txt-empty-plain",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "" }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 276.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "text",
+                "id": "txt-empty-loose",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "" }]
+            }
+        }),
+        json!({
+            "inset": { "top": 240.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 100.0,
+                "height": 10.0,
+                "child": {
+                    "type": "rule",
+                    "id": "vrule",
+                    "direction": "horizontal",
+                    "weight": 2.0,
+                    "color": "#ff0000"
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 260.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "id": "kind-flip",
+                "width": 40.0,
+                "height": 10.0,
+                "fill": { "type": "solid", "color": "#ff0000" }
+            }
+        }),
+        json!({
+            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 60.0,
+                "child": {
+                    "type": "table",
+                    "id": "tbl",
+                    "tableStyle": "simple",
+                    "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                    "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "A" }] }] }]
+                }
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "inset": { "top": 100.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "svg-img", "key": "vec_svg", "fit": "contain" }
+            }
+        }),
+    ];
+
+    let page_b_children = vec![
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "id": "vbox",
+                "width": 80.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": "#0000ff" }
+            }
+        }),
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 110.0 },
+            "node": {
+                "type": "box",
+                "id": "vbox-interior",
+                "width": 80.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": "#dbeafe" }
+            }
+        }),
+        json!({
+            "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "width": 60.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "img-ok", "key": "img_a", "fit": "contain" }
+            }
+        }),
+        json!({
+            "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 90.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "img-diff-asset", "key": "img_b", "fit": "contain" }
+            }
+        }),
+        json!({
+            "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "img-bad-fit", "key": "img_a", "fit": "cover" }
+            }
+        }),
+        json!({
+            "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 24.0,
+                "child": {
+                    "type": "text",
+                    "id": "txt-direct",
+                    "textStyle": "body",
+                    "align": "end",
+                    "runs": [{
+                        "type": "span",
+                        "style": { "color": "#0000ff" },
+                        "runs": [{ "type": "text", "text": "Hello" }]
+                    }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 150.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+            "node": {
+                "type": "box",
+                "width": 160.0,
+                "height": 40.0,
+                "child": {
+                    "type": "text",
+                    "id": "txt-xfade",
+                    "textStyle": "serifDisplay",
+                    "runs": [{ "type": "text", "text": "Large" }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 190.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 24.0,
+                "child": {
+                    "type": "text",
+                    "id": "txt-empty-ul",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Visible" }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 220.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 24.0,
+                "child": {
+                    "type": "text",
+                    "id": "txt-empty-plain",
+                    "textStyle": "body",
+                    "runs": [{ "type": "text", "text": "Visible" }]
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 276.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "text",
+                "id": "txt-empty-loose",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": "Hi" }]
+            }
+        }),
+        json!({
+            "inset": { "top": 240.0, "right": 0.0, "bottom": 0.0, "left": 40.0 },
+            "node": {
+                "type": "box",
+                "width": 10.0,
+                "height": 40.0,
+                "child": {
+                    "type": "rule",
+                    "id": "vrule",
+                    "direction": "vertical",
+                    "weight": 4.0,
+                    "color": "#0000ff",
+                    "style": "dashed"
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 260.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 10.0,
+                "child": {
+                    "type": "rule",
+                    "id": "kind-flip",
+                    "direction": "horizontal",
+                    "weight": 2.0,
+                    "color": "#0000ff"
+                }
+            }
+        }),
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 60.0,
+                "child": {
+                    "type": "table",
+                    "id": "tbl",
+                    "tableStyle": "simple",
+                    "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                    "rows": [{ "cells": [{ "runs": [{ "type": "text", "text": "B" }] }] }]
+                }
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 240.0 },
+            "node": {
+                "type": "box",
+                "width": 60.0,
+                "height": 60.0,
+                "child": { "type": "image", "id": "svg-img", "key": "vec_svg", "fit": "contain" }
+            }
+        }),
+    ];
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 300.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "p1", "root": { "type": "layer", "children": page_a_children } },
+            { "type": "page", "id": "p2", "root": { "type": "layer", "children": page_b_children } },
+            {
+                "type": "page",
+                "id": "p3-diff-size",
+                "size": { "width": 400.0, "height": 300.0 },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": { "type": "box", "id": "vbox", "width": 60.0, "height": 40.0, "fill": { "type": "solid", "color": "#00ff00" } }
+                        },
+                        {
+                            "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": { "type": "box", "width": 40.0, "height": 40.0, "child": { "type": "image", "id": "img-ok", "key": "img_a", "fit": "cover" } }
+                        },
+                        {
+                            "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": { "type": "box", "width": 120.0, "height": 24.0, "child": { "type": "text", "id": "txt-direct", "textStyle": "body", "runs": [{ "type": "text", "text": "Hello" }] } }
+                        },
+                        {
+                            "inset": { "top": 240.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": { "type": "box", "width": 100.0, "height": 10.0, "child": { "type": "rule", "id": "vrule", "direction": "horizontal", "weight": 2.0, "color": "#ff0000" } }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+
+    let mut doc_with_ul = doc.clone();
+    let mut layout_with_ul = layout.clone();
+    let empty_ul_from = *doc_with_ul.pages[0]
+        .node_by_element_id
+        .get("txt-empty-ul")
+        .unwrap();
+    if let crate::compiler::bind::BoundNode::Text(bt) =
+        &mut doc_with_ul.nodes_mut()[empty_ul_from.as_usize()].kind
+    {
+        bt.runs[0].style.underline = true;
+    }
+    if let crate::compiler::layout::LaidOutNodeKind::Text(para) =
+        &mut layout_with_ul.nodes_mut()[empty_ul_from.as_usize()].kind
+    {
+        for line in &mut para.lines {
+            line.visible_advance = Pt::ZERO;
+        }
+    }
+
+    let topo_same = MorphTopology::build(&doc_with_ul, 0, 1);
+    let resolved =
+        resolve_morph_frame_for_test(&doc_with_ul, &layout_with_ul, &topo_same, 0, 1, None, None)
+            .unwrap();
+    let mode_of = |res: &super::morph::ResolvedMorphFrame, id: &str, page_idx: usize| {
+        let to_node = *doc_with_ul.pages[page_idx]
+            .node_by_element_id
+            .get(id)
+            .unwrap();
+        res.actors_by_to_node[&to_node].mode
+    };
+
+    assert_eq!(mode_of(&resolved, "vbox", 1), MorphActorMode::VectorBox);
+    let vbox_id = *doc.pages[1].node_by_element_id.get("vbox").unwrap();
+    assert!(!resolved.actors_by_to_node[&vbox_id].has_unmatched_interior_from);
+    assert!(!resolved.actors_by_to_node[&vbox_id].has_unmatched_interior_to);
+
+    let vbox_int_id = *doc.pages[1]
+        .node_by_element_id
+        .get("vbox-interior")
+        .unwrap();
+    assert_eq!(
+        resolved.actors_by_to_node[&vbox_int_id].mode,
+        MorphActorMode::VectorBox
+    );
+    assert!(resolved.actors_by_to_node[&vbox_int_id].has_unmatched_interior_from);
+    assert!(!resolved.actors_by_to_node[&vbox_int_id].has_unmatched_interior_to);
+
+    assert_eq!(mode_of(&resolved, "img-ok", 1), MorphActorMode::VectorImage);
+    assert_eq!(
+        mode_of(&resolved, "img-diff-asset", 1),
+        MorphActorMode::ViewTransition
+    );
+    assert_eq!(
+        mode_of(&resolved, "img-bad-fit", 1),
+        MorphActorMode::ViewTransition
+    );
+    assert_eq!(
+        mode_of(&resolved, "txt-direct", 1),
+        MorphActorMode::VectorTextDirect
+    );
+    assert_eq!(
+        mode_of(&resolved, "txt-xfade", 1),
+        MorphActorMode::VectorTextCrossFade
+    );
+    assert_eq!(
+        mode_of(&resolved, "txt-empty-ul", 1),
+        MorphActorMode::ViewTransition
+    );
+    assert_eq!(
+        mode_of(&resolved, "txt-empty-plain", 1),
+        MorphActorMode::VectorTextCrossFade
+    );
+    let empty_loose_from = *doc_with_ul.pages[0]
+        .node_by_element_id
+        .get("txt-empty-loose")
+        .unwrap();
+    let empty_loose_to = *doc_with_ul.pages[1]
+        .node_by_element_id
+        .get("txt-empty-loose")
+        .unwrap();
+    assert!(
+        !resolved.actors_by_to_node.contains_key(&empty_loose_to),
+        "loose empty text culled by hidden_by_geometry must be excluded from matched actors"
+    );
+    assert!(!resolved.active_excluded_from.contains(&empty_loose_from));
+    assert!(!resolved.active_excluded_to.contains(&empty_loose_to));
+    assert_eq!(mode_of(&resolved, "vrule", 1), MorphActorMode::VectorRule);
+    assert_eq!(
+        mode_of(&resolved, "kind-flip", 1),
+        MorphActorMode::ViewTransition
+    );
+    assert_eq!(mode_of(&resolved, "tbl", 1), MorphActorMode::ViewTransition);
+
+    #[cfg(feature = "svg")]
+    assert_eq!(
+        mode_of(&resolved, "svg-img", 1),
+        MorphActorMode::VectorImage
+    );
+
+    // Differing-size pages gate ALL vector modes to ViewTransition.
+    let topo_diff = MorphTopology::build(doc, 0, 2);
+    let res_diff = resolve_morph_frame_for_test(doc, layout, &topo_diff, 0, 2, None, None).unwrap();
+    for id in ["vbox", "img-ok", "txt-direct", "vrule"] {
+        assert_eq!(
+            mode_of(&res_diff, id, 2),
+            MorphActorMode::ViewTransition,
+            "differing-size page must gate `{id}` to ViewTransition"
+        );
+    }
+
+    // Non-unit endpoint scale, partial stroke_reveal, and active svg_overrides gate to ViewTransition,
+    // while pure translation and resting stroke_reveal == 1.0 stay in vector modes.
+    let overrides = vec![
+        TargetOverride {
+            target: FrameTarget::Node {
+                id: "vbox".to_owned(),
+            },
+            opacity: None,
+            transform: Some(Transform2D {
+                scale_x: 1.25,
+                ..Default::default()
+            }),
+            wipe: None,
+            stroke_reveal: None,
+        },
+        TargetOverride {
+            target: FrameTarget::Node {
+                id: "txt-direct".to_owned(),
+            },
+            opacity: None,
+            transform: Some(Transform2D {
+                translate_x: 12.0,
+                translate_y: -4.0,
+                ..Default::default()
+            }),
+            wipe: None,
+            stroke_reveal: None,
+        },
+        TargetOverride {
+            target: FrameTarget::Node {
+                id: "vrule".to_owned(),
+            },
+            opacity: None,
+            transform: None,
+            wipe: None,
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.5,
+                fill_mode: None,
+                order: None,
+            }),
+        },
+        #[cfg(feature = "svg")]
+        TargetOverride {
+            target: FrameTarget::SvgElement {
+                id: "svg-img".to_owned(),
+                element_id: "bg".to_owned(),
+            },
+            opacity: Some(0.5),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        },
+    ];
+
+    let gated_state = FrameState {
+        overrides,
+        ..Default::default()
+    };
+    let v_from = validate_frame_state(doc, 0, (360.0, 300.0), &gated_state).unwrap();
+    let res_gated =
+        resolve_morph_frame_for_test(doc, layout, &topo_same, 0, 1, Some(&v_from), None).unwrap();
+    assert_eq!(
+        mode_of(&res_gated, "vbox", 1),
+        MorphActorMode::ViewTransition
+    );
+    assert_eq!(
+        mode_of(&res_gated, "txt-direct", 1),
+        MorphActorMode::VectorTextDirect
+    );
+    assert_eq!(
+        mode_of(&res_gated, "vrule", 1),
+        MorphActorMode::ViewTransition
+    );
+    #[cfg(feature = "svg")]
+    assert_eq!(
+        mode_of(&res_gated, "svg-img", 1),
+        MorphActorMode::ViewTransition
+    );
+
+    // Resting stroke_reveal == 1.0 remains VectorRule.
+    let resting_sr = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Node {
+                id: "vrule".to_owned(),
+            },
+            opacity: None,
+            transform: None,
+            wipe: None,
+            stroke_reveal: Some(StrokeReveal {
+                progress: 1.0,
+                fill_mode: None,
+                order: None,
+            }),
+        }],
+        ..Default::default()
+    };
+    let v_rest = validate_frame_state(doc, 0, (360.0, 300.0), &resting_sr).unwrap();
+    let res_rest =
+        resolve_morph_frame_for_test(doc, layout, &topo_same, 0, 1, Some(&v_rest), None).unwrap();
+    assert_eq!(mode_of(&res_rest, "vrule", 1), MorphActorMode::VectorRule);
+}
+
+#[test]
+fn morph_vector_clip_resolution_matched_contained_and_one_sided_unit() {
+    use super::morph::{
+        ActorClipResolution, MorphTopology, resolve_actor_clips_for_test,
+        resolve_morph_frame_for_test,
+    };
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        // Nested matched clip containers around `nested-child`.
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "outer-clip",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "radius": 20.0,
+                                "clip": true,
+                                "child": {
+                                    "type": "box",
+                                    "id": "inner-clip",
+                                    "width": 80.0,
+                                    "height": 80.0,
+                                    "radius": 10.0,
+                                    "clip": true,
+                                    "child": {
+                                        "type": "box",
+                                        "id": "nested-child",
+                                        "width": 80.0,
+                                        "height": 80.0,
+                                        "fill": { "type": "solid", "color": "#2563eb" }
+                                    }
+                                }
+                            }
+                        },
+                        // Contained unmatched clip around `contained-child` (padded 16pt inside r=10).
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "height": 80.0,
+                                "radius": 10.0,
+                                "clip": true,
+                                "padding": { "top": 16.0, "right": 16.0, "bottom": 16.0, "left": 16.0 },
+                                "child": {
+                                    "type": "box",
+                                    "id": "contained-child",
+                                    "width": 40.0,
+                                    "height": 40.0,
+                                    "fill": { "type": "solid", "color": "#16a34a" }
+                                }
+                            }
+                        },
+                        // Corner-only cropped unmatched clip around `corner-cropped`.
+                        {
+                            "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "height": 80.0,
+                                "radius": 24.0,
+                                "clip": true,
+                                "child": {
+                                    "type": "box",
+                                    "id": "corner-cropped",
+                                    "width": 80.0,
+                                    "height": 80.0,
+                                    "fill": { "type": "solid", "color": "#dc2626" }
+                                }
+                            }
+                        },
+                        // Opposing unpaired cropping clips on both pages around `opposing-child`.
+                        {
+                            "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 60.0,
+                                "height": 60.0,
+                                "radius": 16.0,
+                                "clip": true,
+                                "child": {
+                                    "type": "box",
+                                    "id": "opposing-child",
+                                    "width": 60.0,
+                                    "height": 60.0,
+                                    "fill": { "type": "solid", "color": "#f59e0b" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "outer-clip",
+                                "width": 120.0,
+                                "height": 120.0,
+                                "radius": 4.0,
+                                "clip": true,
+                                "child": {
+                                    "type": "box",
+                                    "id": "inner-clip",
+                                    "width": 100.0,
+                                    "height": 100.0,
+                                    "radius": 2.0,
+                                    "clip": true,
+                                    "child": {
+                                        "type": "box",
+                                        "id": "nested-child",
+                                        "width": 100.0,
+                                        "height": 100.0,
+                                        "fill": { "type": "solid", "color": "#2563eb" }
+                                    }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 240.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "contained-child",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#16a34a" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "corner-cropped",
+                                "width": 80.0,
+                                "height": 80.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 80.0,
+                                "height": 80.0,
+                                "radius": 8.0,
+                                "clip": true,
+                                "child": {
+                                    "type": "box",
+                                    "id": "opposing-child",
+                                    "width": 80.0,
+                                    "height": 80.0,
+                                    "fill": { "type": "solid", "color": "#f59e0b" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+    let topo = MorphTopology::build(doc, 0, 1);
+    let resolved = resolve_morph_frame_for_test(doc, layout, &topo, 0, 1, None, None).unwrap();
+
+    let to_id = |name: &str| *doc.pages[1].node_by_element_id.get(name).unwrap();
+
+    // `outer-clip` never clips itself.
+    assert_eq!(
+        resolve_actor_clips_for_test(doc, layout, &resolved, to_id("outer-clip"), None, None, 0.5),
+        Some(ActorClipResolution::Unclipped)
+    );
+
+    // `nested-child` gets 2 matched interpolated clips (outer: [20,20,110,110] r=12; inner: [20,20,90,90] r=6).
+    assert_eq!(
+        resolve_actor_clips_for_test(
+            doc,
+            layout,
+            &resolved,
+            to_id("nested-child"),
+            None,
+            None,
+            0.5
+        ),
+        Some(ActorClipResolution::Clips(vec![
+            ([20.0, 20.0, 110.0, 110.0], 12.0),
+            ([20.0, 20.0, 90.0, 90.0], 6.0),
+        ]))
+    );
+
+    // Contained one-sided clip promotes cleanly to page space with zero clip masks.
+    assert_eq!(
+        resolve_actor_clips_for_test(
+            doc,
+            layout,
+            &resolved,
+            to_id("contained-child"),
+            None,
+            None,
+            0.5
+        ),
+        Some(ActorClipResolution::Unclipped)
+    );
+
+    // Corner-only cropped one-sided clip smoothly un-rounds 24 -> 0 (r=12 at p=0.5).
+    assert_eq!(
+        resolve_actor_clips_for_test(
+            doc,
+            layout,
+            &resolved,
+            to_id("corner-cropped"),
+            None,
+            None,
+            0.5
+        ),
+        Some(ActorClipResolution::Clips(vec![(
+            [10.0, 110.0, 80.0, 80.0],
+            12.0
+        )]))
+    );
+
+    // Opposing unpaired cropping clips pair 1:1 into ONE interpolated clip (120->200 => x=160, 60->80 => 70, r=16->8 => 12).
+    assert_eq!(
+        resolve_actor_clips_for_test(
+            doc,
+            layout,
+            &resolved,
+            to_id("opposing-child"),
+            None,
+            None,
+            0.5
+        ),
+        Some(ActorClipResolution::Clips(vec![(
+            [160.0, 110.0, 70.0, 70.0],
+            12.0
+        )]))
     );
 }

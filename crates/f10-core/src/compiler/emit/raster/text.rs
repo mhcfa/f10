@@ -469,18 +469,21 @@ fn draw_page_underline(
     target.stroke_path_in_page(&path, &paint, &stroke);
 }
 
-/// Borrowed underline placement arguments for `draw_underline_segment`.
-struct UnderlineDrawArgs<'a> {
-    fast_base_y_px: Option<f32>,
-    node_x: f32,
-    seg_start: f32,
-    seg_end: f32,
-    origin_y: f32,
-    glyph_run: &'a ShapedGlyphRun,
-    color: Rgba,
+/// Borrowed underline placement arguments for `draw_text_underline_segment`.
+pub(super) struct UnderlineDrawArgs<'a> {
+    pub(super) fast_base_y_px: Option<f32>,
+    pub(super) node_x: f32,
+    pub(super) seg_start: f32,
+    pub(super) seg_end: f32,
+    pub(super) origin_y: f32,
+    pub(super) glyph_run: &'a ShapedGlyphRun,
+    pub(super) color: Rgba,
 }
 
-fn draw_underline_segment(target: &mut RenderTarget<'_>, args: UnderlineDrawArgs<'_>) {
+pub(super) fn draw_text_underline_segment(
+    target: &mut RenderTarget<'_>,
+    args: UnderlineDrawArgs<'_>,
+) {
     let UnderlineDrawArgs {
         fast_base_y_px,
         node_x,
@@ -566,7 +569,7 @@ where
                         let span_end = span_start + span.rect.width().get();
                         let seg_start = run_start.max(span_start);
                         let seg_end = run_end.min(span_end);
-                        draw_underline_segment(
+                        draw_text_underline_segment(
                             target,
                             UnderlineDrawArgs {
                                 fast_base_y_px,
@@ -580,7 +583,7 @@ where
                         );
                     }
                 } else {
-                    draw_underline_segment(
+                    draw_text_underline_segment(
                         target,
                         UnderlineDrawArgs {
                             fast_base_y_px,

@@ -2110,7 +2110,48 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "INVALID_JSON",
     );
 
-    // 5. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
+    // 5. Vector-primitives morph parity (VectorBox PerSide+clip, VectorImage raster+SVG Cover<->Contain,
+    //    VectorTextDirect with link_spans, VectorTextCrossFade Newsreader opsz, VectorRule arrowheads).
+    const morphVecSpec = readOracleUtf8("fixtures", "morph_vector", "spec.json");
+    const morphVecJson = readOracleUtf8(
+      "fixtures",
+      "morph_vector",
+      "morph_vector.json",
+    );
+    const expectedVecRgba = readOracleBytes(
+      "fixtures",
+      "morph_vector",
+      "morph_vector.rgba",
+    );
+    const expectedVecPng = readOracleBytes(
+      "fixtures",
+      "morph_vector",
+      "morph_vector.png",
+    );
+    using vecImages = populateCleanImages(defaultMod, true);
+    using vecDoc = defaultMod.compile(morphVecSpec, fonts, vecImages);
+    using vecSess = vecDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const actualVecRgba = vecSess.renderTransition(
+      '"vec-a"',
+      '"vec-b"',
+      morphVecJson,
+    );
+    assert.strictEqual(vecSess.lastFrameWidth(), 640);
+    assert.strictEqual(vecSess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualVecRgba,
+      expectedVecRgba,
+      "morph vector primitives RGBA8 parity",
+    );
+    assertBytesEqual(
+      vecSess.renderTransitionPng('"vec-a"', '"vec-b"', morphVecJson),
+      expectedVecPng,
+      "morph vector primitives PNG parity",
+    );
+
+    // 6. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
     assert.strictEqual(minimalMod.hasRasterSupport(), false);
     using minFonts = new minimalMod.FontSet();
     using minImages = new minimalMod.ImageAssets();

@@ -108,6 +108,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     write_raster_fixture(&fixtures_dir.join("raster"), &fonts, &raster_images)?;
     write_animation_fixture(&fixtures_dir.join("animation"), &fonts)?;
     write_morph_fixture(&fixtures_dir.join("morph"), &fonts)?;
+    #[cfg(all(feature = "raster", feature = "svg"))]
+    write_morph_vector_fixture(&fixtures_dir.join("morph_vector"), &fonts, &full_images)?;
     write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
     write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
 
@@ -1061,6 +1063,368 @@ fn write_morph_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>
         fs::write(dir.join("morph_zero_match.png"), &zero_match_png)?;
     }
 
+    Ok(())
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+fn write_morph_vector_fixture(
+    dir: &Path,
+    fonts: &FontSet,
+    images: &ImageAssets,
+) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let mut themes = standard_themes();
+    if let Some(light) = themes.get_mut("light").and_then(Value::as_object_mut) {
+        if let Some(f) = light.get_mut("fonts").and_then(Value::as_object_mut) {
+            f.insert("serif".to_owned(), json!(["Newsreader"]));
+        }
+        if let Some(ts) = light.get_mut("textStyles").and_then(Value::as_object_mut) {
+            ts.insert(
+                "serifSmall".to_owned(),
+                json!({
+                    "fontRole": "serif",
+                    "size": 14.0,
+                    "weight": 400,
+                    "leading": 18.0,
+                    "color": "ink"
+                }),
+            );
+            ts.insert(
+                "serifLarge".to_owned(),
+                json!({
+                    "fontRole": "serif",
+                    "size": 30.0,
+                    "weight": 700,
+                    "leading": 36.0,
+                    "color": "accent"
+                }),
+            );
+            ts.insert(
+                "linkA".to_owned(),
+                json!({
+                    "fontRole": "sans",
+                    "size": 14.0,
+                    "weight": 400,
+                    "leading": 18.0,
+                    "color": "#dc2626",
+                    "linkColor": "#dc2626",
+                    "linkUnderline": true
+                }),
+            );
+            ts.insert(
+                "linkB".to_owned(),
+                json!({
+                    "fontRole": "sans",
+                    "size": 14.0,
+                    "weight": 400,
+                    "leading": 22.0,
+                    "color": "#2563eb",
+                    "linkColor": "#2563eb",
+                    "linkUnderline": true
+                }),
+            );
+        }
+    }
+
+    let page_a = json!({
+        "type": "page",
+        "id": "vec-a",
+        "fill": { "type": "solid", "color": "#f8fafc" },
+        "root": {
+            "type": "layer",
+            "children": [
+                // VectorBox (rounded clip: true card with uniform stroke) enclosing raster VectorImage (Cover -> Contain).
+                {
+                    "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "clip-card",
+                        "width": 140.0,
+                        "height": 120.0,
+                        "radius": 20.0,
+                        "clip": true,
+                        "fill": {
+                            "type": "linearGradient",
+                            "start": { "x": 0.0, "y": 0.0 },
+                            "end": { "x": 1.0, "y": 1.0 },
+                            "stops": [
+                                { "offset": 0.0, "color": "#dbeafe" },
+                                { "offset": 1.0, "color": "#bfdbfe" }
+                            ]
+                        },
+                        "stroke": {
+                            "top": { "weight": 4.0, "color": "#dc2626" },
+                            "right": { "weight": 4.0, "color": "#dc2626" },
+                            "bottom": { "weight": 4.0, "color": "#dc2626" },
+                            "left": { "weight": 4.0, "color": "#dc2626" }
+                        },
+                        "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": {
+                            "type": "image",
+                            "id": "raster-photo",
+                            "key": "photo_png",
+                            "fit": "cover"
+                        }
+                    }
+                },
+                // VectorBox with PerSide strokes (radius == 0).
+                {
+                    "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 350.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "perside-box",
+                        "width": 96.0,
+                        "height": 64.0,
+                        "fill": { "type": "solid", "color": "#fef3c7" },
+                        "stroke": {
+                            "top": { "weight": 4.0, "color": "#dc2626" },
+                            "left": { "weight": 4.0, "color": "#dc2626" }
+                        }
+                    }
+                },
+                // Whole-SVG VectorImage (Contain -> Cover).
+                {
+                    "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 120.0,
+                        "height": 90.0,
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": {
+                            "type": "image",
+                            "id": "svg-graphic",
+                            "key": "diagram_svg",
+                            "fit": "contain"
+                        }
+                    }
+                },
+                // VectorTextDirect with wrapped multi-word link_spans.
+                {
+                    "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 24.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 72.0,
+                        "height": 64.0,
+                        "align": "stretch",
+                        "child": {
+                            "type": "text",
+                            "id": "direct-link",
+                            "textStyle": "linkA",
+                            "align": "start",
+                            "runs": [{
+                                "type": "link",
+                                "href": "https://example.com",
+                                "runs": [{ "type": "text", "text": "Go      Next" }]
+                            }]
+                        }
+                    }
+                },
+                // VectorTextCrossFade with Newsreader opsz size + weight change.
+                {
+                    "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 260.0,
+                        "height": 48.0,
+                        "align": "stretch",
+                        "child": {
+                            "type": "text",
+                            "id": "opsz-title",
+                            "textStyle": "serifSmall",
+                            "align": "start",
+                            "runs": [{ "type": "text", "text": "FY25 Baseline" }]
+                        }
+                    }
+                },
+                // VectorRule with arrowheads rotating Horizontal -> Vertical.
+                {
+                    "inset": { "top": 270.0, "right": 0.0, "bottom": 0.0, "left": 40.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 160.0,
+                        "height": 28.0,
+                        "align": "stretch",
+                        "valign": "center",
+                        "child": {
+                            "type": "rule",
+                            "id": "arrow-rule",
+                            "direction": "horizontal",
+                            "weight": 2.0,
+                            "color": "#dc2626",
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let page_b = json!({
+        "type": "page",
+        "id": "vec-b",
+        "fill": { "type": "solid", "color": "#f1f5f9" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 400.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "clip-card",
+                        "width": 200.0,
+                        "height": 140.0,
+                        "radius": 6.0,
+                        "clip": true,
+                        "fill": { "type": "solid", "color": "#e0e7ff" },
+                        "stroke": {
+                            "top": { "weight": 6.0, "color": "#2563eb" },
+                            "right": { "weight": 6.0, "color": "#2563eb" },
+                            "bottom": { "weight": 6.0, "color": "#2563eb" },
+                            "left": { "weight": 6.0, "color": "#2563eb" }
+                        },
+                        "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": {
+                            "type": "image",
+                            "id": "raster-photo",
+                            "key": "photo_png",
+                            "fit": "contain"
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 24.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "perside-box",
+                        "width": 120.0,
+                        "height": 72.0,
+                        "fill": { "type": "solid", "color": "#dcfce7" },
+                        "stroke": {
+                            "top": { "weight": 6.0, "color": "#2563eb" },
+                            "right": { "weight": 4.0, "color": "#2563eb" },
+                            "bottom": { "weight": 4.0, "color": "#2563eb" }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 200.0, "right": 0.0, "bottom": 0.0, "left": 440.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 160.0,
+                        "height": 120.0,
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "child": {
+                            "type": "image",
+                            "id": "svg-graphic",
+                            "key": "diagram_svg",
+                            "fit": "cover"
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 200.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 72.0,
+                        "height": 64.0,
+                        "align": "stretch",
+                        "child": {
+                            "type": "text",
+                            "id": "direct-link",
+                            "textStyle": "linkB",
+                            "align": "end",
+                            "runs": [{
+                                "type": "link",
+                                "href": "https://example.com",
+                                "runs": [{ "type": "text", "text": "Go      Next" }]
+                            }]
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 40.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 280.0,
+                        "height": 54.0,
+                        "align": "stretch",
+                        "child": {
+                            "type": "text",
+                            "id": "opsz-title",
+                            "textStyle": "serifLarge",
+                            "align": "start",
+                            "runs": [{ "type": "text", "text": "FY26 Target" }]
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 280.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 28.0,
+                        "height": 180.0,
+                        "align": "center",
+                        "valign": "stretch",
+                        "child": {
+                            "type": "rule",
+                            "id": "arrow-rule",
+                            "direction": "vertical",
+                            "weight": 6.0,
+                            "color": "#2563eb",
+                            "startArrow": "triangle",
+                            "endArrow": "triangle"
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [page_a, page_b]
+    });
+    let spec_json = serde_json::to_string(&spec)?;
+    let compiled = compile(&spec_json, fonts, images)?;
+    if !compiled.diagnostics().is_empty() {
+        return Err(format!(
+            "morph_vector fixture produced diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+    fs::write(dir.join("spec.json"), &spec_json)?;
+
+    let p_a = PageSelector::Id("vec-a".to_owned());
+    let p_b = PageSelector::Id("vec-b".to_owned());
+    let mut session = compiled.raster_session(&RasterOptions {
+        size: RasterSize::Canvas {
+            width: 640,
+            height: 360,
+        },
+    })?;
+
+    let vec_spec = TransitionSpec {
+        kind: TransitionKind::Morph {},
+        progress: 0.5,
+        from_state: None,
+        to_state: None,
+    };
+    let vec_json = serde_json::to_string(&vec_spec)?;
+    let vec_frame = session.render_transition(&p_a, &p_b, &vec_spec)?;
+    let vec_png = session.render_transition_png(&p_a, &p_b, &vec_spec)?;
+    fs::write(dir.join("morph_vector.json"), &vec_json)?;
+    fs::write(dir.join("morph_vector.rgba"), vec_frame.pixels())?;
+    fs::write(dir.join("morph_vector.png"), &vec_png)?;
     Ok(())
 }
 

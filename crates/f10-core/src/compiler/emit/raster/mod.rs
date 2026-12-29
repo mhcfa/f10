@@ -4169,6 +4169,18 @@ impl SubtreeBounds {
     }
 }
 
+/// Computes conservative page-space paint bounds `[min_x, min_y, max_x, max_y]` for a shaped
+/// paragraph placed at `(origin_x, origin_y)`.
+pub(super) fn paragraph_paint_bounds(
+    origin_x: f32,
+    origin_y: f32,
+    paragraph: &ShapedParagraph,
+) -> Option<[f32; 4]> {
+    let mut bounds = SubtreeBounds::new();
+    bounds.include_paragraph(origin_x, origin_y, paragraph);
+    bounds.finish()
+}
+
 struct SubtreeBoundsCtx<'a> {
     doc: &'a BoundDocument,
     layout: &'a LaidOutDocument,
