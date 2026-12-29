@@ -28,6 +28,7 @@ use crate::charts::scales::{
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList, LabeledRect,
 };
+use crate::charts::tag::ChartMarkKind;
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
 use crate::spec::{
@@ -218,6 +219,30 @@ pub enum ChartMark {
 }
 
 impl ChartMark {
+    pub(crate) const fn kind(&self) -> ChartMarkKind {
+        match self {
+            Self::ReferenceLine(_) => ChartMarkKind::ReferenceLine,
+            Self::CategoryLine(_) => ChartMarkKind::CategoryLine,
+            Self::Band(_) => ChartMarkKind::Band,
+            Self::PointMarker(_) => ChartMarkKind::PointMarker,
+            Self::Callout(_) => ChartMarkKind::Callout,
+            Self::GrowthArrow(_) => ChartMarkKind::GrowthArrow,
+            Self::LineOverlay(_) => ChartMarkKind::LineOverlay,
+        }
+    }
+
+    pub(crate) fn label(&self) -> Option<&str> {
+        match self {
+            Self::ReferenceLine(m) => m.label.as_deref(),
+            Self::CategoryLine(m) => m.label.as_deref(),
+            Self::Band(m) => m.label.as_deref(),
+            Self::PointMarker(m) => m.label.as_deref(),
+            Self::Callout(m) => Some(m.text.as_str()),
+            Self::GrowthArrow(m) => Some(m.label.as_str()),
+            Self::LineOverlay(m) => m.label.as_deref(),
+        }
+    }
+
     pub(crate) const fn is_growth_arrow(&self) -> bool {
         match self {
             Self::GrowthArrow(_) => true,

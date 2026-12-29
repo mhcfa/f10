@@ -235,6 +235,79 @@ impl CurveSeg {
         }
     }
 
+    pub(super) fn point_at_dist(&self, dist: f64) -> Point2 {
+        match *self {
+            Self::Line { p0, p1, len } => {
+                let t = if len > 0.0 {
+                    (dist / len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                lerp2(p0, p1, t)
+            }
+            Self::Quad { p0, p1, p2, len } => {
+                let target = dist.clamp(0.0, len);
+                if target <= 0.0 || len <= 0.0 {
+                    return p0;
+                }
+                if target >= len {
+                    return p2;
+                }
+                let mut lo = 0.0_f64;
+                let mut hi = 1.0_f64;
+                for _ in 0..BISECTION_MAX_STEPS {
+                    let mid = 0.5 * (lo + hi);
+                    let (q0, q1, q2) = split_quad_left(p0, p1, p2, mid);
+                    let l = quad_arc_length(q0, q1, q2);
+                    if (l - target).abs() <= STUB_EPS_PT {
+                        lo = mid;
+                        hi = mid;
+                        break;
+                    }
+                    if l < target {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                eval_quad(p0, p1, p2, 0.5 * (lo + hi))
+            }
+            Self::Cubic {
+                p0,
+                p1,
+                p2,
+                p3,
+                len,
+            } => {
+                let target = dist.clamp(0.0, len);
+                if target <= 0.0 || len <= 0.0 {
+                    return p0;
+                }
+                if target >= len {
+                    return p3;
+                }
+                let mut lo = 0.0_f64;
+                let mut hi = 1.0_f64;
+                for _ in 0..BISECTION_MAX_STEPS {
+                    let mid = 0.5 * (lo + hi);
+                    let (c0, c1, c2, c3) = split_cubic_left(p0, p1, p2, p3, mid);
+                    let l = cubic_arc_length(c0, c1, c2, c3);
+                    if (l - target).abs() <= STUB_EPS_PT {
+                        lo = mid;
+                        hi = mid;
+                        break;
+                    }
+                    if l < target {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                eval_cubic(p0, p1, p2, p3, 0.5 * (lo + hi))
+            }
+        }
+    }
+
     pub(super) fn split_at_dist(&self, dist: f64) -> Self {
         match *self {
             Self::Line { p0, p1, len } => {
@@ -466,6 +539,67 @@ pub(super) fn parse_path(path: &Path) -> ParsedPath {
         subpaths,
         total_len,
     }
+}
+
+/// Resamples `sp` at `sample_count` uniform arc-length intervals in a single monotonic
+/// `O(M + N)` forward pass over `sp.segments`.
+///
+/// Returns `sample_count + 1` points for open subpaths (pinned at exact `sp.start` and final
+/// `end_point()`), `sample_count` points for closed subpaths (pinned at exact `sp.start`), and
+/// `Vec::new()` for `sample_count == 0` or degenerate zero-length subpaths.
+pub(super) fn resample_subpath_uniform(sp: &ParsedSubpath, sample_count: usize) -> Vec<(f64, f64)> {
+    if sample_count == 0
+        || sp.segments.is_empty()
+        || !sp.total_len.is_finite()
+        || sp.total_len <= 0.0
+    {
+        return Vec::new();
+    }
+
+    let out_len = if sp.closed {
+        sample_count
+    } else {
+        sample_count.saturating_add(1)
+    };
+    let mut out = Vec::with_capacity(out_len);
+    let step = sp.total_len / (sample_count as f64);
+    let last_pt = sp.segments.last().map_or(sp.start, CurveSeg::end_point);
+
+    let mut seg_idx = 0_usize;
+    let mut seg_start_s = 0.0_f64;
+
+    for i in 0..out_len {
+        if i == 0 {
+            out.push(sp.start);
+            continue;
+        }
+        if !sp.closed && i == sample_count {
+            out.push(last_pt);
+            continue;
+        }
+
+        let target_s = (i as f64 * step).clamp(0.0, sp.total_len);
+        while seg_idx + 1 < sp.segments.len() {
+            let Some(cur_seg) = sp.segments.get(seg_idx) else {
+                break;
+            };
+            let seg_end_s = seg_start_s + cur_seg.len();
+            if target_s <= seg_end_s {
+                break;
+            }
+            seg_start_s = seg_end_s;
+            seg_idx += 1;
+        }
+
+        if let Some(cur_seg) = sp.segments.get(seg_idx) {
+            let local_d = (target_s - seg_start_s).clamp(0.0, cur_seg.len());
+            out.push(cur_seg.point_at_dist(local_d));
+        } else {
+            out.push(last_pt);
+        }
+    }
+
+    out
 }
 
 /// Appends the geometric truncation of `sp` up to arc-length `budget` onto `pb`.
@@ -2170,5 +2304,121 @@ fn cubic_arc_length_rec(
     } else {
         cubic_arc_length_rec(l0, l1, l2, l3, left, tol * 0.5, depth + 1)
             + cubic_arc_length_rec(r0, r1, r2, r3, right, tol * 0.5, depth + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tiny_skia::PathBuilder;
+
+    use super::{CurveSeg, ParsedSubpath, parse_path, resample_subpath_uniform};
+
+    #[test]
+    fn resample_subpath_uniform_handles_zero_count_and_degenerate_subpaths() {
+        let empty = ParsedSubpath {
+            start: (10.0, 20.0),
+            segments: Vec::new(),
+            closed: false,
+            total_len: 0.0,
+        };
+        assert!(resample_subpath_uniform(&empty, 16).is_empty());
+
+        let zero_len = ParsedSubpath {
+            start: (10.0, 20.0),
+            segments: vec![CurveSeg::Line {
+                p0: (10.0, 20.0),
+                p1: (10.0, 20.0),
+                len: 0.0,
+            }],
+            closed: false,
+            total_len: 0.0,
+        };
+        assert!(resample_subpath_uniform(&zero_len, 8).is_empty());
+
+        let mut pb = PathBuilder::new();
+        pb.move_to(0.0, 0.0);
+        pb.line_to(50.0, 0.0);
+        let parsed = parse_path(&pb.finish().unwrap());
+        assert!(resample_subpath_uniform(&parsed.subpaths[0], 0).is_empty());
+    }
+
+    #[test]
+    fn resample_subpath_uniform_pins_open_polyline_and_bezier_arc_lengths() {
+        // Multi-segment L-shaped polyline of exact length 100pt sampled at 10 intervals -> 11 pts.
+        let mut pb = PathBuilder::new();
+        pb.move_to(0.0, 0.0);
+        pb.line_to(60.0, 0.0);
+        pb.line_to(60.0, 40.0);
+        let parsed = parse_path(&pb.finish().unwrap());
+        let sp = &parsed.subpaths[0];
+        let pts = resample_subpath_uniform(sp, 10);
+        assert_eq!(pts.len(), 11);
+        assert_eq!(pts[0], (0.0, 0.0));
+        assert_eq!(pts[10], (60.0, 40.0));
+        assert!((pts[6].0 - 60.0).abs() < 1e-6 && pts[6].1.abs() < 1e-6);
+        assert!((pts[8].0 - 60.0).abs() < 1e-6 && (pts[8].1 - 20.0).abs() < 1e-6);
+
+        // Asymmetric quadratic Bézier where uniform parameter t has wildly uneven chord spacing,
+        // falsifying parametric sampling vs. true arc-length inversion.
+        let mut qpb = PathBuilder::new();
+        qpb.move_to(0.0, 0.0);
+        qpb.quad_to(2.0, 0.0, 100.0, 0.0);
+        let q_parsed = parse_path(&qpb.finish().unwrap());
+        let q_pts = resample_subpath_uniform(&q_parsed.subpaths[0], 10);
+        assert_eq!(q_pts.len(), 11);
+        assert_eq!(q_pts[0], (0.0, 0.0));
+        assert_eq!(q_pts[10], (100.0, 0.0));
+        for (i, &(x, y)) in q_pts.iter().enumerate() {
+            let expected_x = (i as f64) * 10.0;
+            assert!(
+                (x - expected_x).abs() < 1e-2 && y.abs() < 1e-6,
+                "quad sample {i} expected ({expected_x}, 0), got ({x}, {y})"
+            );
+        }
+
+        // Strongly asymmetric curved cubic Bézier: verify exact endpoint pinning and uniform chords.
+        let mut cpb = PathBuilder::new();
+        cpb.move_to(0.0, 10.0);
+        cpb.cubic_to(5.0, 10.0, 15.0, 90.0, 120.0, 90.0);
+        let c_parsed = parse_path(&cpb.finish().unwrap());
+        let c_sp = &c_parsed.subpaths[0];
+        let c_pts = resample_subpath_uniform(c_sp, 32);
+        assert_eq!(c_pts.len(), 33);
+        assert_eq!(c_pts[0], (0.0, 10.0));
+        assert_eq!(c_pts[32], (120.0, 90.0));
+        let chords: Vec<f64> = c_pts
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .collect();
+        let min_c = chords.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_c = chords.iter().copied().fold(0.0_f64, f64::max);
+        assert!(
+            max_c / min_c < 1.08,
+            "cubic arc-length samples must be nearly uniform (min={min_c}, max={max_c})"
+        );
+    }
+
+    #[test]
+    fn resample_subpath_uniform_spaces_closed_contour_without_duplicate_endpoint() {
+        // 100x50 closed rect has perimeter 300pt; 12 uniform samples -> 25pt each around loop.
+        let mut pb = PathBuilder::new();
+        pb.move_to(10.0, 20.0);
+        pb.line_to(110.0, 20.0);
+        pb.line_to(110.0, 70.0);
+        pb.line_to(10.0, 70.0);
+        pb.close();
+        let parsed = parse_path(&pb.finish().unwrap());
+        let sp = &parsed.subpaths[0];
+        assert!(sp.closed);
+        let pts = resample_subpath_uniform(sp, 12);
+        assert_eq!(pts.len(), 12);
+        assert_eq!(pts[0], (10.0, 20.0));
+        // Point 4 is at 100pt (top-right corner), point 6 is at 150pt (bottom-right),
+        // point 10 is at 250pt (bottom-left), wraparound step pts[11] -> pts[0] is 25pt.
+        assert!((pts[4].0 - 110.0).abs() < 1e-6 && (pts[4].1 - 20.0).abs() < 1e-6);
+        assert!((pts[6].0 - 110.0).abs() < 1e-6 && (pts[6].1 - 70.0).abs() < 1e-6);
+        assert!((pts[10].0 - 10.0).abs() < 1e-6 && (pts[10].1 - 70.0).abs() < 1e-6);
+        let wrap_dist = (pts[0].0 - pts[11].0).hypot(pts[0].1 - pts[11].1);
+        assert!((wrap_dist - 25.0).abs() < 1e-6);
     }
 }

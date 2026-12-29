@@ -109,7 +109,7 @@ impl MorphTopology {
     }
 }
 
-const TRANSPARENT_RGBA: Rgba = Rgba {
+pub(super) const TRANSPARENT_RGBA: Rgba = Rgba {
     r: 0,
     g: 0,
     b: 0,
@@ -186,6 +186,7 @@ pub(super) enum MorphActorMode {
     VectorTextDirect,
     VectorTextCrossFade,
     VectorRule,
+    Chart,
     ViewTransition,
 }
 
@@ -254,6 +255,7 @@ struct MorphActorDrawEnv<'a> {
     vp_to: ResolvedPageViewport,
     endpoint_ts_a: Transform,
     endpoint_ts_b: Transform,
+    resting_snap_baseline_y: bool,
     active_excluded_from: &'a IndexSet<NodeId>,
     active_excluded_to: &'a IndexSet<NodeId>,
     actors_by_to_node: &'a IndexMap<NodeId, ResolvedMorphActor>,
@@ -268,7 +270,7 @@ fn normalize_f64_zero(v: f64) -> f64 {
 }
 
 #[inline]
-fn lerp_f64(a: f64, b: f64, p: f64) -> f64 {
+pub(super) fn lerp_f64(a: f64, b: f64, p: f64) -> f64 {
     a + (b - a) * p
 }
 
@@ -283,7 +285,7 @@ fn is_pure_translation(ts: Transform) -> bool {
 }
 
 #[inline]
-fn xywh_to_bbox(rect: [f32; 4]) -> [f32; 4] {
+pub(super) fn xywh_to_bbox(rect: [f32; 4]) -> [f32; 4] {
     [rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]]
 }
 
@@ -298,7 +300,7 @@ fn bbox_to_xywh(bbox: [f32; 4]) -> [f32; 4] {
 }
 
 #[inline]
-fn union_bbox(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(super) fn union_bbox(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [
         a[0].min(b[0]),
         a[1].min(b[1]),
@@ -308,9 +310,9 @@ fn union_bbox(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 /// Linearly interpolates `[x, y, w, h]` rectangle edges `(x0, y0, x1, y1)` in `f64`, returning
-/// `[x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]`. Shared by `VectorBox`, `VectorImage`, and
-/// `resolve_actor_clips` so card edges and `clip: true` masks stay bit-identical.
-fn lerp_rect_edges_f64(ra: [f32; 4], rb: [f32; 4], p: f64) -> [f32; 4] {
+/// `[x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]`. Shared by `VectorBox`, `VectorImage`,
+/// `morph_chart`, and `resolve_actor_clips` so card edges and `clip: true` masks stay bit-identical.
+pub(super) fn lerp_rect_edges_f64(ra: [f32; 4], rb: [f32; 4], p: f64) -> [f32; 4] {
     let ax0 = f64::from(ra[0]);
     let ay0 = f64::from(ra[1]);
     let ax1 = ax0 + f64::from(ra[2]);
@@ -364,7 +366,7 @@ pub(super) fn lerp_premul_rgba_weighted(
 
 /// Validates finiteness of pixel-space bounds, applies `+-2px` AA padding, clamps to
 /// `target.pixmap` dimensions, and enforces `MAX_RASTER_EDGE_PX` and `MAX_RASTER_CANVAS_BYTES`.
-fn allocate_tight_actor_rect(
+pub(super) fn allocate_tight_actor_rect(
     target: &RenderTarget<'_>,
     px_bounds: [f32; 4],
 ) -> Result<Option<(i32, i32, u32, u32)>, F10Error> {
@@ -405,7 +407,7 @@ fn allocate_tight_actor_rect(
 }
 
 #[inline]
-fn is_stroke_weight_drawable(style: StrokeStyle, weight: f32) -> bool {
+pub(super) fn is_stroke_weight_drawable(style: StrokeStyle, weight: f32) -> bool {
     if !weight.is_finite() {
         return false;
     }
@@ -508,7 +510,7 @@ pub(super) fn blend_pixmaps_premultiplied_in_place(
 }
 
 /// Scales premultiplied RGBA8 bytes in place by an exact `/ 256` integer weight `w` (`0..=256`).
-fn scale_pixmap_by_weight_u32(pixmap: &mut Pixmap, w: u32) {
+pub(super) fn scale_pixmap_by_weight_u32(pixmap: &mut Pixmap, w: u32) {
     if w >= 256 {
         return;
     }
@@ -1407,9 +1409,7 @@ struct ClassifyActorCtx<'a> {
     doc: &'a BoundDocument,
     layout: &'a LaidOutDocument,
     same_page_size: bool,
-    #[cfg(feature = "svg")]
     active_from: Option<&'a ValidatedFrameState>,
-    #[cfg(feature = "svg")]
     active_to: Option<&'a ValidatedFrameState>,
 }
 
@@ -1552,14 +1552,52 @@ fn classify_vector_actor_mode(
             | BoundNode::Image(_)
             | BoundNode::Chart(_) => MorphActorMode::ViewTransition,
         },
+        BoundNode::Chart(_) => match &to_node.kind {
+            BoundNode::Chart(_) => {
+                let (LaidOutNodeKind::Chart(scene_a), LaidOutNodeKind::Chart(scene_b)) =
+                    (&from_lo.kind, &to_lo.kind)
+                else {
+                    return MorphActorMode::ViewTransition;
+                };
+                let partial_a = ctx
+                    .active_from
+                    .and_then(|fs| fs.chart_overrides.get(&pair.from_node))
+                    .filter(|ov| ov.has_active)
+                    .is_some_and(|ov| {
+                        super::morph_chart::chart_has_partial_visible_override(scene_a, ov)
+                    });
+                let partial_b = ctx
+                    .active_to
+                    .and_then(|fs| fs.chart_overrides.get(&pair.to_node))
+                    .filter(|ov| ov.has_active)
+                    .is_some_and(|ov| {
+                        super::morph_chart::chart_has_partial_visible_override(scene_b, ov)
+                    });
+                if partial_a || partial_b {
+                    MorphActorMode::ViewTransition
+                } else {
+                    MorphActorMode::Chart
+                }
+            }
+            BoundNode::Box(_)
+            | BoundNode::Stack(_)
+            | BoundNode::Row(_)
+            | BoundNode::Grid(_)
+            | BoundNode::Layer(_)
+            | BoundNode::Diagram(_)
+            | BoundNode::Text(_)
+            | BoundNode::List(_)
+            | BoundNode::Table(_)
+            | BoundNode::Image(_)
+            | BoundNode::Rule(_) => MorphActorMode::ViewTransition,
+        },
         BoundNode::Stack(_)
         | BoundNode::Row(_)
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
         | BoundNode::Diagram(_)
         | BoundNode::List(_)
-        | BoundNode::Table(_)
-        | BoundNode::Chart(_) => MorphActorMode::ViewTransition,
+        | BoundNode::Table(_) => MorphActorMode::ViewTransition,
     }
 }
 
@@ -1646,9 +1684,7 @@ fn resolve_morph_frame(
         doc,
         layout,
         same_page_size,
-        #[cfg(feature = "svg")]
         active_from,
-        #[cfg(feature = "svg")]
         active_to,
     };
 
@@ -4690,6 +4726,72 @@ fn render_vector_rule_actor(
     }
 }
 
+fn render_chart_actor_dispatch(
+    dst_target: &mut RenderTarget<'_>,
+    env: &mut MorphActorDrawEnv<'_>,
+    actor: ResolvedMorphActor,
+) -> Result<(), F10Error> {
+    let (Some(bn_a), Some(bn_b), Some(lo_a), Some(lo_b)) = (
+        env.inner.doc.node(actor.from_node),
+        env.inner.doc.node(actor.to_node),
+        env.inner.layout.node(actor.from_node),
+        env.inner.layout.node(actor.to_node),
+    ) else {
+        return Ok(());
+    };
+    let (BoundNode::Chart(chart_a), BoundNode::Chart(chart_b)) = (&bn_a.kind, &bn_b.kind) else {
+        return Ok(());
+    };
+    let (LaidOutNodeKind::Chart(scene_a), LaidOutNodeKind::Chart(scene_b)) =
+        (&lo_a.kind, &lo_b.kind)
+    else {
+        return Ok(());
+    };
+
+    let origin_a = (
+        f64::from(lo_a.rect.x().get()) + f64::from(actor.from_state.effective_ts.tx),
+        f64::from(lo_a.rect.y().get()) + f64::from(actor.from_state.effective_ts.ty),
+    );
+    let origin_b = (
+        f64::from(lo_b.rect.x().get()) + f64::from(actor.to_state.effective_ts.tx),
+        f64::from(lo_b.rect.y().get()) + f64::from(actor.to_state.effective_ts.ty),
+    );
+    let ov_a = env
+        .active_from
+        .and_then(|fs| fs.chart_overrides.get(&actor.from_node))
+        .filter(|ov| ov.has_active);
+    let ov_b = env
+        .active_to
+        .and_then(|fs| fs.chart_overrides.get(&actor.to_node))
+        .filter(|ov| ov.has_active);
+
+    super::morph_chart::render_chart_actor(
+        dst_target,
+        super::morph_chart::ChartMorphArgs {
+            fonts: &env.inner.fonts,
+            glyph_cache: env.glyph_cache,
+            chart_texts: env.chart_texts,
+            base_scale: env.vp_from.scale,
+            from_node: actor.from_node,
+            to_node: actor.to_node,
+            chart_a,
+            chart_b,
+            scene_a,
+            scene_b,
+            origin_a,
+            origin_b,
+            eff_op_a: actor.from_state.effective_opacity,
+            eff_op_b: actor.to_state.effective_opacity,
+            resting_snap_baseline_y: env.resting_snap_baseline_y
+                && actor.from_state.effective_ts.ty == 0.0
+                && actor.to_state.effective_ts.ty == 0.0,
+            ov_a,
+            ov_b,
+            progress: env.progress,
+        },
+    )
+}
+
 fn schedule_actors_in_subtree(
     dst_target: &mut RenderTarget<'_>,
     env: &mut MorphActorDrawEnv<'_>,
@@ -4750,6 +4852,12 @@ fn schedule_actors_in_subtree(
                 let clips = resolve_actor_clips(env, actor);
                 with_actor_clips(dst_target, &clips, |t| {
                     render_vector_rule_actor(t, env, actor)
+                })?;
+            }
+            MorphActorMode::Chart => {
+                let clips = resolve_actor_clips(env, actor);
+                with_actor_clips(dst_target, &clips, |t| {
+                    render_chart_actor_dispatch(t, env, actor)
                 })?;
             }
             MorphActorMode::ViewTransition => {
@@ -5077,6 +5185,7 @@ pub(super) fn paint_morph_transition(ctx: MorphTransitionCtx<'_>) -> Result<(), 
                 vp_to,
                 endpoint_ts_a: proj_a.pass1_ts,
                 endpoint_ts_b: proj_b.pass1_ts,
+                resting_snap_baseline_y: !proj_b.has_camera_zoom,
                 active_excluded_from: &resolved.active_excluded_from,
                 active_excluded_to: &resolved.active_excluded_to,
                 actors_by_to_node: &resolved.actors_by_to_node,

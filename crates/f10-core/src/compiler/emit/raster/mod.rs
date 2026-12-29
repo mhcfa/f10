@@ -4,6 +4,7 @@
 
 mod chart;
 mod morph;
+mod morph_chart;
 mod paint;
 mod stroke;
 #[cfg(feature = "svg")]
@@ -538,6 +539,11 @@ impl RasterSession {
             self.caches.dashed_paths.len(),
             self.caches.dashed_paths.hit_count(),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mask_pool_len(&self) -> usize {
+        self.caches.mask_pool.pooled_sizes().len()
     }
 
     #[cfg(test)]

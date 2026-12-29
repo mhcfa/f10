@@ -110,6 +110,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     write_morph_fixture(&fixtures_dir.join("morph"), &fonts)?;
     #[cfg(all(feature = "raster", feature = "svg"))]
     write_morph_vector_fixture(&fixtures_dir.join("morph_vector"), &fonts, &full_images)?;
+    #[cfg(feature = "raster")]
+    write_morph_chart_fixture(&fixtures_dir.join("morph_chart"), &fonts)?;
     write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
     write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
 
@@ -1425,6 +1427,570 @@ fn write_morph_vector_fixture(
     fs::write(dir.join("morph_vector.json"), &vec_json)?;
     fs::write(dir.join("morph_vector.rgba"), vec_frame.pixels())?;
     fs::write(dir.join("morph_vector.png"), &vec_png)?;
+    Ok(())
+}
+
+#[cfg(feature = "raster")]
+fn write_morph_chart_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let mut themes = standard_themes();
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#16a34a", "#f59e0b", "#dc2626"],
+        "actualColor": "#2563eb",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#16a34a",
+        "negativeColor": "#dc2626",
+        "mutedBarColor": "#94a3b8",
+        "axisColor": "#111827",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#111827",
+        "mutedLabelColor": "#64748b",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f1f5f9",
+        "referenceLineColor": "#dc2626",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 120.0, "shortHeight": 80.0 },
+        "minPlotSize": { "width": 50.0, "height": 30.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    if let Some(light) = themes.get_mut("light").and_then(Value::as_object_mut) {
+        light.insert("chart".to_owned(), chart_theme);
+    }
+
+    let chart_a = json!({
+        "type": "page",
+        "id": "chart-a",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "rank-bars",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Alpha", "Beta", "Gamma"],
+                                "values": [90.0, 45.0, 25.0],
+                                "actualColor": "#94a3b8",
+                                "actualLabel": "Rev",
+                                "highlights": [{ "indices": [0], "color": "#dc2626" }],
+                                "yLim": [0.0, 140.0],
+                                "legendLoc": "upperRight",
+                                "marks": [{
+                                    "type": "referenceLine",
+                                    "value": 30.0,
+                                    "color": "#dc2626",
+                                    "lineStyle": "solid"
+                                }]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "trend-lines",
+                            "spec": {
+                                "type": "multiScenarioLines",
+                                "interpolation": "smooth",
+                                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                                "series": [
+                                    {
+                                        "name": "Base",
+                                        "values": [35.0, 50.0, 62.0, 78.0],
+                                        "color": "#2563eb",
+                                        "emphasis": "primary",
+                                        "lineStyle": "solid",
+                                        "marker": "circle"
+                                    },
+                                    {
+                                        "name": "Downside",
+                                        "values": [25.0, 40.0, 48.0, 55.0],
+                                        "color": "#dc2626",
+                                        "emphasis": "muted",
+                                        "lineStyle": "solid",
+                                        "marker": "circle"
+                                    }
+                                ],
+                                "yLim": [0.0, 100.0],
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "grp-stk",
+                            "spec": {
+                                "type": "groupedBars",
+                                "categories": ["FY25", "FY26"],
+                                "series": [
+                                    { "name": "Core", "values": [40.0, 35.0], "color": "#2563eb" },
+                                    { "name": "Cloud", "values": [30.0, 45.0], "color": "#16a34a" }
+                                ],
+                                "yLim": [0.0, 100.0],
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "pie-donut",
+                            "spec": {
+                                "type": "pie",
+                                "slices": [
+                                    { "label": "NA", "value": 50.0, "color": "#2563eb" },
+                                    { "label": "EU", "value": 30.0, "color": "#16a34a" },
+                                    { "label": "APAC", "value": 20.0, "color": "#f59e0b" }
+                                ],
+                                "sliceLabels": "none",
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let chart_b = json!({
+        "type": "page",
+        "id": "chart-b",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "rank-bars",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Gamma", "Beta", "Alpha"],
+                                "values": [25.0, 45.0, 90.0],
+                                "actualColor": "#94a3b8",
+                                "actualLabel": "Rev",
+                                "highlights": [{ "indices": [2], "color": "#2563eb" }],
+                                "yLim": [0.0, 140.0],
+                                "legendLoc": "upperRight",
+                                "marks": [{
+                                    "type": "referenceLine",
+                                    "value": 85.0,
+                                    "color": "#dc2626",
+                                    "lineStyle": "dashed"
+                                }]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "trend-lines",
+                            "spec": {
+                                "type": "multiScenarioLines",
+                                "interpolation": "smooth",
+                                "categories": ["Q1", "Q2", "Q3", "Q4", "Q5"],
+                                "series": [
+                                    {
+                                        "name": "Base",
+                                        "values": [30.0, 45.0, 60.0, 75.0, 90.0],
+                                        "color": "#2563eb",
+                                        "emphasis": "primary",
+                                        "lineStyle": "dashed",
+                                        "marker": "circle"
+                                    },
+                                    {
+                                        "name": "Downside",
+                                        "values": [20.0, 32.0, 44.0, 50.0, 58.0],
+                                        "color": "#dc2626",
+                                        "emphasis": "muted",
+                                        "lineStyle": "solid",
+                                        "marker": "circle"
+                                    }
+                                ],
+                                "yLim": [0.0, 100.0],
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "grp-stk",
+                            "spec": {
+                                "type": "stackedTimelineBars",
+                                "categories": ["FY25", "FY26"],
+                                "series": [
+                                    { "name": "Core", "values": [40.0, 35.0], "color": "#2563eb" },
+                                    { "name": "Cloud", "values": [30.0, 45.0], "color": "#16a34a" }
+                                ],
+                                "yLim": [0.0, 100.0],
+                                "showTotals": true,
+                                "endLabels": "nameAndValue",
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "pie-donut",
+                            "spec": {
+                                "type": "donut",
+                                "innerRadiusRatio": 0.56,
+                                "centerValue": "$100M",
+                                "centerLabel": "ARR",
+                                "slices": [
+                                    { "label": "NA", "value": 45.0, "color": "#2563eb" },
+                                    { "label": "EU", "value": 35.0, "color": "#16a34a" },
+                                    { "label": "APAC", "value": 20.0, "color": "#f59e0b" }
+                                ],
+                                "sliceLabels": "none",
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let chart_c = json!({
+        "type": "page",
+        "id": "chart-c",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "bar-lol",
+                            "spec": {
+                                "type": "timelineBars",
+                                "style": "bar",
+                                "categories": ["A", "B", "C"],
+                                "values": [70.0, 45.0, 85.0],
+                                "actualColor": "#dc2626",
+                                "yLim": [0.0, 100.0]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "area-wipe",
+                            "spec": {
+                                "type": "stackedArea",
+                                "categories": ["2023", "2024", "2025"],
+                                "series": [
+                                    { "name": "Core", "values": [35.0, 45.0, 55.0], "color": "#2563eb" },
+                                    { "name": "AI", "values": [15.0, 25.0, 35.0], "color": "#16a34a" }
+                                ],
+                                "yLim": [0.0, 100.0],
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 336.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "flow-sankey",
+                            "spec": {
+                                "type": "sankey",
+                                "stages": [
+                                    { "nodes": [{ "id": "rev", "label": "Revenue", "color": "#2563eb" }] },
+                                    {
+                                        "nodes": [
+                                            { "id": "cogs", "label": "COGS", "color": "#dc2626" },
+                                            { "id": "gp", "label": "Gross Profit", "color": "#16a34a" }
+                                        ]
+                                    }
+                                ],
+                                "links": [
+                                    { "source": "rev", "target": "cogs", "value": 40.0 },
+                                    { "source": "rev", "target": "gp", "value": 60.0 }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let chart_d = json!({
+        "type": "page",
+        "id": "chart-d",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "bar-lol",
+                            "spec": {
+                                "type": "timelineBars",
+                                "style": "lollipop",
+                                "categories": ["A", "B", "C"],
+                                "values": [70.0, 45.0, 85.0],
+                                "actualColor": "#2563eb",
+                                "yLim": [0.0, 100.0]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "area-wipe",
+                            "spec": {
+                                "type": "stackedArea",
+                                "categories": ["2023", "2024", "2025", "2026"],
+                                "series": [
+                                    { "name": "Core", "values": [30.0, 42.0, 52.0, 62.0], "color": "#2563eb" },
+                                    { "name": "AI", "values": [12.0, 22.0, 30.0, 35.0], "color": "#16a34a" }
+                                ],
+                                "yLim": [0.0, 100.0],
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 336.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "flow-sankey",
+                            "spec": {
+                                "type": "sankey",
+                                "stages": [
+                                    { "nodes": [{ "id": "rev", "label": "Revenue", "color": "#2563eb" }] },
+                                    {
+                                        "nodes": [
+                                            { "id": "cogs", "label": "COGS", "color": "#dc2626" },
+                                            { "id": "gp", "label": "Gross Profit", "color": "#16a34a" }
+                                        ]
+                                    }
+                                ],
+                                "links": [
+                                    { "source": "rev", "target": "cogs", "value": 25.0 },
+                                    { "source": "rev", "target": "gp", "value": 75.0 }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [chart_a, chart_b, chart_c, chart_d]
+    });
+    let spec_json = serde_json::to_string(&spec)?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+    if !compiled.diagnostics().is_empty() {
+        return Err(format!(
+            "morph_chart fixture produced diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+    fs::write(dir.join("spec.json"), &spec_json)?;
+
+    let mut session = compiled.raster_session(&RasterOptions {
+        size: RasterSize::Canvas {
+            width: 640,
+            height: 360,
+        },
+    })?;
+
+    // Case 1: semantic bar rank reorder + dimmed highlight + corner legend + smooth Solid->Dashed
+    // lines + grouped->stacked bars + pie->donut.
+    let sem_spec = TransitionSpec {
+        kind: TransitionKind::Morph {},
+        progress: 0.5,
+        from_state: Some(FrameState {
+            overrides: vec![
+                TargetOverride {
+                    target: FrameTarget::ChartRole {
+                        id: "rank-bars".to_owned(),
+                        role: ChartRole::Data,
+                    },
+                    opacity: Some(0.25),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::Chart {
+                        id: "rank-bars".to_owned(),
+                        target: ChartTarget::Bar { category_index: 0 },
+                        part: None,
+                    },
+                    opacity: Some(1.0),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+            ],
+            emphasis_boxes: Vec::new(),
+            spotlight: None,
+            camera: None,
+        }),
+        to_state: None,
+    };
+    let sem_json = serde_json::to_string(&sem_spec)?;
+    let pa = PageSelector::Id("chart-a".to_owned());
+    let pb = PageSelector::Id("chart-b".to_owned());
+    let sem_frame = session.render_transition(&pa, &pb, &sem_spec)?;
+    let sem_png = session.render_transition_png(&pa, &pb, &sem_spec)?;
+    fs::write(dir.join("morph_chart_semantic.json"), &sem_json)?;
+    fs::write(dir.join("morph_chart_semantic.rgba"), sem_frame.pixels())?;
+    fs::write(dir.join("morph_chart_semantic.png"), &sem_png)?;
+
+    // Case 2: bar->lollipop cross-kind centroid crossfade + stackedArea beat-0 wipe:0 +
+    // sankey cubic Bezier flow morph with virtual SankeyStage opacity override.
+    let cross_spec = TransitionSpec {
+        kind: TransitionKind::Morph {},
+        progress: 0.5,
+        from_state: Some(FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "flow-sankey".to_owned(),
+                    target: ChartTarget::SankeyStage { stage_index: 1 },
+                    part: None,
+                },
+                opacity: Some(0.3),
+                transform: None,
+                wipe: None,
+                stroke_reveal: None,
+            }],
+            emphasis_boxes: Vec::new(),
+            spotlight: None,
+            camera: None,
+        }),
+        to_state: Some(FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::ChartRole {
+                    id: "area-wipe".to_owned(),
+                    role: ChartRole::Data,
+                },
+                opacity: None,
+                transform: None,
+                wipe: Some(WipeReveal {
+                    progress: 0.0,
+                    bounds: WipeBounds::PlotBox,
+                }),
+                stroke_reveal: None,
+            }],
+            emphasis_boxes: Vec::new(),
+            spotlight: None,
+            camera: None,
+        }),
+    };
+    let cross_json = serde_json::to_string(&cross_spec)?;
+    let pc = PageSelector::Id("chart-c".to_owned());
+    let pd = PageSelector::Id("chart-d".to_owned());
+    let cross_frame = session.render_transition(&pc, &pd, &cross_spec)?;
+    let cross_png = session.render_transition_png(&pc, &pd, &cross_spec)?;
+    fs::write(dir.join("morph_chart_cross_sankey.json"), &cross_json)?;
+    fs::write(
+        dir.join("morph_chart_cross_sankey.rgba"),
+        cross_frame.pixels(),
+    )?;
+    fs::write(dir.join("morph_chart_cross_sankey.png"), &cross_png)?;
+
     Ok(())
 }
 

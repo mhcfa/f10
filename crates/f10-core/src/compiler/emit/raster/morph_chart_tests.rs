@@ -1,0 +1,5681 @@
+//! Falsifiable unit and pixel-level raster tests for Increment 4 (`morph-charts-core`),
+//! covering Scenarios 1–8 from `docs/specs/drafts/2026-12-29-morph-charts-core.md`.
+
+use f10_fonts::DEFAULT_LATIN_FONTS;
+use indexmap::IndexMap;
+use serde_json::{Value, json};
+use tiny_skia::{Color, Pixmap};
+
+use super::{
+    ChartMorphArgs, align_closed_winding, best_cyclic_shift, chart_has_partial_visible_override,
+    render_chart_actor, resample_closed_polygon, signed_area,
+};
+use crate::charts::{
+    ChartClipState, ChartCompactMode, ChartPart, ChartPrimitive, ChartRole, ChartScene,
+    ChartStroke, ChartTag, ChartTarget, ChartViewport,
+};
+use crate::compile;
+use crate::compiler::emit::frame::{
+    FrameState, FrameTarget, StrokeReveal, TargetOverride, Transform2D, TransitionKind,
+    TransitionSpec, ValidatedChartOverrides, ValidatedTargetOverride, WipeBounds, WipeReveal,
+    validate_frame_state,
+};
+use crate::compiler::emit::raster::morph::{
+    MorphActorMode, MorphTopology, resolve_morph_frame_for_test,
+};
+use crate::compiler::emit::raster::paint::{MaskPool, RenderTarget};
+use crate::compiler::emit::raster::text::GlyphOutlineCache;
+use crate::compiler::emit::{RasterFrame, RasterOptions, RasterSize};
+use crate::compiler::inspect::PageSelector;
+use crate::compiler::layout::LaidOutNodeKind;
+use crate::fonts::FontSet;
+use crate::geometry::{Point, Pt, Rect};
+use crate::images::ImageAssets;
+use crate::spec::{Rgba, StrokeStyle};
+use crate::targets::{TargetNodeDetail, TargetNodeKind};
+
+fn latin_fonts() -> FontSet {
+    let mut fonts = FontSet::new();
+    for bundled in DEFAULT_LATIN_FONTS {
+        fonts.register(bundled.bytes).unwrap();
+    }
+    fonts
+}
+
+fn chart_themes() -> Value {
+    json!({
+        "light": {
+            "colors": {
+                "bg": "#ffffff",
+                "surface": "#f3f4f6",
+                "ink": "#111827",
+                "muted": "#6b7280",
+                "accent": "#2563eb",
+                "border": "#e5e7eb"
+            },
+            "fonts": {
+                "sans": ["Instrument Sans"],
+                "mono": ["JetBrains Mono"]
+            },
+            "textStyles": {
+                "body": {
+                    "fontRole": "sans",
+                    "size": 10.0,
+                    "weight": 400,
+                    "leading": 14.0,
+                    "color": "ink"
+                }
+            },
+            "tableStyles": {},
+            "chart": {
+                "fontRole": "sans",
+                "series": ["#2563eb", "#dc2626", "#16a34a", "#f59e0b"],
+                "actualColor": "#2563eb",
+                "forecastColor": "#93c5fd",
+                "positiveColor": "#16a34a",
+                "negativeColor": "#dc2626",
+                "mutedBarColor": "#94a3b8",
+                "axisColor": "#111827",
+                "gridColor": "#d1d5db",
+                "labelColor": "#111827",
+                "mutedLabelColor": "#6b7280",
+                "forecastZoneFill": "#f3f4f6",
+                "legendCardFill": "#ffffff",
+                "legendCardBorder": "#111827",
+                "calloutFill": "#fffbeb",
+                "referenceLineColor": "#dc2626",
+                "markerHaloColor": "#ffffff",
+                "compactThresholds": { "narrowWidth": 150.0, "shortHeight": 90.0 },
+                "minPlotSize": { "width": 50.0, "height": 30.0 },
+                "typography": {
+                    "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+                    "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+                }
+            }
+        }
+    })
+}
+
+fn two_page_doc(w: f32, h: f32, root_a: Value, root_b: Value) -> Value {
+    json!({
+        "defaultPageSize": { "width": w, "height": h },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": root_a
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": root_b
+            }
+        ]
+    })
+}
+
+fn page_id(id: &str) -> PageSelector {
+    PageSelector::Id(id.to_owned())
+}
+
+fn pixel_at(frame: &RasterFrame, x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * frame.width() + x) * 4) as usize;
+    let p = frame.pixels();
+    [p[idx], p[idx + 1], p[idx + 2], p[idx + 3]]
+}
+
+fn assert_all_opaque(frame: &RasterFrame) {
+    assert!(
+        frame
+            .pixels()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[3] == 255),
+        "all pixels in RasterFrame must have alpha == 255"
+    );
+}
+
+fn count_pixels_in_rect(
+    frame: &RasterFrame,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    pred: impl Fn([u8; 4]) -> bool,
+) -> usize {
+    let mut count = 0_usize;
+    let max_x = x1.min(frame.width());
+    let max_y = y1.min(frame.height());
+    for y in y0.min(max_y)..max_y {
+        for x in x0.min(max_x)..max_x {
+            if pred(pixel_at(frame, x, y)) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn mean_abs_diff(a: &RasterFrame, b: &RasterFrame) -> f64 {
+    assert_eq!(a.width(), b.width());
+    assert_eq!(a.height(), b.height());
+    let mut sum = 0_u64;
+    for (&ca, &cb) in a.pixels().iter().zip(b.pixels().iter()) {
+        sum += u64::from(ca.abs_diff(cb));
+    }
+    (sum as f64) / (a.pixels().len() as f64)
+}
+
+fn max_channel_diff_in_rect(
+    a: &RasterFrame,
+    b: &RasterFrame,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+) -> (u8, u32, u32, [u8; 4], [u8; 4]) {
+    assert_eq!(a.width(), b.width());
+    assert_eq!(a.height(), b.height());
+    let mut best = (0_u8, 0_u32, 0_u32, [0_u8; 4], [0_u8; 4]);
+    for y in y0.min(a.height())..y1.min(a.height()) {
+        for x in x0.min(a.width())..x1.min(a.width()) {
+            let pa = pixel_at(a, x, y);
+            let pb = pixel_at(b, x, y);
+            let d = pa[0]
+                .abs_diff(pb[0])
+                .max(pa[1].abs_diff(pb[1]))
+                .max(pa[2].abs_diff(pb[2]))
+                .max(pa[3].abs_diff(pb[3]));
+            if d > best.0 {
+                best = (d, x, y, pa, pb);
+            }
+        }
+    }
+    best
+}
+
+fn find_chart_target_rect(
+    compiled: &crate::CompiledDocument,
+    page_idx: usize,
+    node_id: &str,
+    want: &ChartTarget,
+) -> Rect {
+    let targets = compiled.targets();
+    let node = targets.pages[page_idx]
+        .nodes
+        .iter()
+        .find(|n| n.id == node_id && n.kind == TargetNodeKind::Chart)
+        .unwrap();
+    let Some(TargetNodeDetail::Chart(ct)) = &node.detail else {
+        panic!("expected Chart detail");
+    };
+    ct.targets
+        .iter()
+        .find(|e| &e.target == want)
+        .and_then(|e| e.rect)
+        .unwrap_or_else(|| panic!("missing rect for target {want:?} on page {page_idx}"))
+}
+
+fn morph_actor_mode_for(
+    compiled: &crate::CompiledDocument,
+    from_idx: usize,
+    to_idx: usize,
+    from_state: Option<&FrameState>,
+    to_state: Option<&FrameState>,
+    element_id: &str,
+) -> MorphActorMode {
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+    let topology = MorphTopology::build(doc, from_idx, to_idx);
+    let from_sz = doc.pages[from_idx].size;
+    let to_sz = doc.pages[to_idx].size;
+    let vf = from_state.map(|st| {
+        validate_frame_state(
+            doc,
+            from_idx,
+            (
+                f64::from(from_sz.width().get()),
+                f64::from(from_sz.height().get()),
+            ),
+            st,
+        )
+        .unwrap()
+    });
+    let vt = to_state.map(|st| {
+        validate_frame_state(
+            doc,
+            to_idx,
+            (
+                f64::from(to_sz.width().get()),
+                f64::from(to_sz.height().get()),
+            ),
+            st,
+        )
+        .unwrap()
+    });
+    let resolved = resolve_morph_frame_for_test(
+        doc,
+        layout,
+        &topology,
+        from_idx,
+        to_idx,
+        vf.as_ref().filter(|fs| !fs.is_resting_fast_path()),
+        vt.as_ref().filter(|fs| !fs.is_resting_fast_path()),
+    )
+    .expect("expected active resolved morph frame");
+    let to_node = *doc.pages[to_idx]
+        .node_by_element_id
+        .get(element_id)
+        .unwrap();
+    resolved.actors_by_to_node.get(&to_node).unwrap().mode
+}
+
+// ============================================================================
+// Scenario 1: Eligibility gating, fallback safety, outer clip/opacity, MaskPool
+// ============================================================================
+
+#[test]
+fn scenario1_eligibility_gating_chart_vs_view_transition() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // Chart with bars + line series with markers + growthArrow mark so we can test all override gates.
+    let line_chart = |id: &str| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": id,
+                "spec": {
+                    "type": "multiScenarioLines",
+                    "categories": ["Q1", "Q2", "Q3"],
+                    "series": [{
+                        "name": "Base",
+                        "values": [20.0, 50.0, 80.0],
+                        "marker": "circle",
+                        "emphasis": "primary"
+                    }],
+                    "yLim": [0.0, 100.0],
+                    "marks": [{
+                        "type": "growthArrow",
+                        "startIndex": 0,
+                        "endIndex": 2,
+                        "startValue": 20.0,
+                        "endValue": 80.0,
+                        "label": "+300%"
+                    }]
+                }
+            }
+        })
+    };
+
+    let doc = two_page_doc(360.0, 240.0, line_chart("ch"), line_chart("ch"));
+    let compiled = compile(&doc.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+
+    // 1. Resting -> MorphActorMode::Chart
+    assert_eq!(
+        morph_actor_mode_for(&compiled, 0, 1, None, None, "ch"),
+        MorphActorMode::Chart
+    );
+
+    // 2. Dimmed Data + dimmed Chrome + pure-translation sub-target -> MorphActorMode::Chart
+    let dimmed_and_shifted = FrameState {
+        overrides: vec![
+            TargetOverride {
+                target: FrameTarget::ChartRole {
+                    id: "ch".to_owned(),
+                    role: ChartRole::Data,
+                },
+                opacity: Some(0.25),
+                transform: Some(Transform2D {
+                    translate_x: 6.0,
+                    translate_y: -4.0,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            },
+            TargetOverride {
+                target: FrameTarget::ChartRole {
+                    id: "ch".to_owned(),
+                    role: ChartRole::Chrome,
+                },
+                opacity: Some(0.6),
+                transform: None,
+                wipe: None,
+                stroke_reveal: None,
+            },
+        ],
+        ..Default::default()
+    };
+    assert_eq!(
+        morph_actor_mode_for(&compiled, 0, 1, Some(&dimmed_and_shifted), None, "ch"),
+        MorphActorMode::Chart
+    );
+
+    // 3. Visibility-first hidden beat-0 tags (even carrying non-unit scale + partial wipe) -> Chart!
+    for hidden_ov in [
+        TargetOverride {
+            target: FrameTarget::ChartRole {
+                id: "ch".to_owned(),
+                role: ChartRole::Data,
+            },
+            opacity: Some(0.0),
+            transform: Some(Transform2D {
+                scale_y: 0.4,
+                ..Default::default()
+            }),
+            wipe: Some(WipeReveal {
+                progress: 0.5,
+                bounds: WipeBounds::Target,
+            }),
+            stroke_reveal: None,
+        },
+        TargetOverride {
+            target: FrameTarget::ChartRole {
+                id: "ch".to_owned(),
+                role: ChartRole::Data,
+            },
+            opacity: None,
+            transform: Some(Transform2D {
+                scale_y: 0.0,
+                ..Default::default()
+            }),
+            wipe: Some(WipeReveal {
+                progress: 0.5,
+                bounds: WipeBounds::PlotBox,
+            }),
+            stroke_reveal: None,
+        },
+        TargetOverride {
+            target: FrameTarget::ChartRole {
+                id: "ch".to_owned(),
+                role: ChartRole::Data,
+            },
+            opacity: None,
+            transform: Some(Transform2D {
+                scale_x: 0.5,
+                ..Default::default()
+            }),
+            wipe: Some(WipeReveal {
+                progress: 0.0,
+                bounds: WipeBounds::PlotBox,
+            }),
+            stroke_reveal: None,
+        },
+        TargetOverride {
+            target: FrameTarget::Chart {
+                id: "ch".to_owned(),
+                target: ChartTarget::Series { series_index: 0 },
+                part: Some(ChartPart::Stroke),
+            },
+            opacity: None,
+            transform: None,
+            wipe: None,
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.0,
+                fill_mode: None,
+                order: None,
+            }),
+        },
+    ] {
+        let st = FrameState {
+            overrides: vec![hidden_ov],
+            ..Default::default()
+        };
+        assert_eq!(
+            morph_actor_mode_for(&compiled, 0, 1, None, Some(&st), "ch"),
+            MorphActorMode::Chart
+        );
+    }
+
+    // 4. Hidden GrowthArrow Stroke (opacity: 0) with stroke_reveal: 0.85 hides Arrowhead too -> Chart,
+    //    whereas stroke_reveal: 0.92 leaves Arrowhead partially visible -> ViewTransition!
+    let ga_hidden_85 = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "ch".to_owned(),
+                target: ChartTarget::Mark { mark_index: 0 },
+                part: Some(ChartPart::Stroke),
+            },
+            opacity: Some(0.0),
+            transform: None,
+            wipe: None,
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.85,
+                fill_mode: None,
+                order: None,
+            }),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        morph_actor_mode_for(&compiled, 0, 1, None, Some(&ga_hidden_85), "ch"),
+        MorphActorMode::Chart
+    );
+
+    let ga_partial_92 = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "ch".to_owned(),
+                target: ChartTarget::Mark { mark_index: 0 },
+                part: Some(ChartPart::Stroke),
+            },
+            opacity: Some(0.0),
+            transform: None,
+            wipe: None,
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.92,
+                fill_mode: None,
+                order: None,
+            }),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        morph_actor_mode_for(&compiled, 0, 1, None, Some(&ga_partial_92), "ch"),
+        MorphActorMode::ViewTransition
+    );
+
+    // 5. Partial visible overrides -> MorphActorMode::ViewTransition
+    for partial_st in [
+        // Node-level non-unit scale
+        FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::Node {
+                    id: "ch".to_owned(),
+                },
+                opacity: None,
+                transform: Some(Transform2D {
+                    scale_x: 1.2,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            }],
+            ..Default::default()
+        },
+        // Visible target wipe 0 < p < 1
+        FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::ChartRole {
+                    id: "ch".to_owned(),
+                    role: ChartRole::Data,
+                },
+                opacity: None,
+                transform: None,
+                wipe: Some(WipeReveal {
+                    progress: 0.5,
+                    bounds: WipeBounds::Target,
+                }),
+                stroke_reveal: None,
+            }],
+            ..Default::default()
+        },
+        // Visible plotBox wipe 0 < p < 1
+        FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::ChartRole {
+                    id: "ch".to_owned(),
+                    role: ChartRole::Data,
+                },
+                opacity: None,
+                transform: None,
+                wipe: Some(WipeReveal {
+                    progress: 0.4,
+                    bounds: WipeBounds::PlotBox,
+                }),
+                stroke_reveal: None,
+            }],
+            ..Default::default()
+        },
+        // Visible Chrome non-unit scale
+        FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::ChartRole {
+                    id: "ch".to_owned(),
+                    role: ChartRole::Chrome,
+                },
+                opacity: None,
+                transform: Some(Transform2D {
+                    scale_x: 0.9,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            }],
+            ..Default::default()
+        },
+        // Visible Series Stroke with 0 < stroke_reveal < 1
+        FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "ch".to_owned(),
+                    target: ChartTarget::Series { series_index: 0 },
+                    part: Some(ChartPart::Stroke),
+                },
+                opacity: None,
+                transform: None,
+                wipe: None,
+                stroke_reveal: Some(StrokeReveal {
+                    progress: 0.5,
+                    fill_mode: None,
+                    order: None,
+                }),
+            }],
+            ..Default::default()
+        },
+        // Hidden Stroke (opacity: 0) with 0 < stroke_reveal < 1 still leaves paired Marker partial!
+        FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "ch".to_owned(),
+                    target: ChartTarget::Series { series_index: 0 },
+                    part: Some(ChartPart::Stroke),
+                },
+                opacity: Some(0.0),
+                transform: None,
+                wipe: None,
+                stroke_reveal: Some(StrokeReveal {
+                    progress: 0.5,
+                    fill_mode: None,
+                    order: None,
+                }),
+            }],
+            ..Default::default()
+        },
+        // Visible Data non-unit scale
+        FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "ch".to_owned(),
+                    target: ChartTarget::Series { series_index: 0 },
+                    part: None,
+                },
+                opacity: None,
+                transform: Some(Transform2D {
+                    scale_y: 0.6,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            }],
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            morph_actor_mode_for(&compiled, 0, 1, Some(&partial_st), None, "ch"),
+            MorphActorMode::ViewTransition
+        );
+    }
+
+    // 6. Differing-size pages -> ViewTransition
+    let mixed_doc = json!({
+        "defaultPageSize": { "width": 360.0, "height": 240.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "p1", "root": line_chart("ch") },
+            { "type": "page", "id": "p2", "size": { "width": 400.0, "height": 240.0 }, "root": line_chart("ch") }
+        ]
+    });
+    let mixed_compiled = compile(&mixed_doc.to_string(), &fonts, &images).unwrap();
+    assert_eq!(
+        morph_actor_mode_for(&mixed_compiled, 0, 1, None, None, "ch"),
+        MorphActorMode::ViewTransition
+    );
+
+    // 7. Direct synthetic test: filled+stroked Path under Stroke at stroke_reveal == 0 is NOT hidden
+    //    (still paints fill in chart.rs) -> routes to partial=true (ViewTransition).
+    let pt = |v: f32| Pt::new("t", v).unwrap();
+    let scene_filled_stroke = ChartScene {
+        viewport: ChartViewport::new(pt(100.0), pt(100.0)).unwrap(),
+        plot_box: Rect::new(Pt::ZERO, Pt::ZERO, pt(100.0), pt(100.0)).unwrap(),
+        font_families: Vec::new(),
+        primitives: vec![ChartPrimitive::Tagged {
+            tag: ChartTag::target(
+                ChartTarget::Series { series_index: 0 },
+                ChartPart::Stroke,
+                None,
+            ),
+            children: vec![ChartPrimitive::Path {
+                commands: vec![
+                    crate::charts::PathCommand::MoveTo(Point {
+                        x: pt(10.0),
+                        y: pt(10.0),
+                    }),
+                    crate::charts::PathCommand::LineTo(Point {
+                        x: pt(80.0),
+                        y: pt(10.0),
+                    }),
+                    crate::charts::PathCommand::LineTo(Point {
+                        x: pt(80.0),
+                        y: pt(80.0),
+                    }),
+                    crate::charts::PathCommand::Close,
+                ],
+                fill: Some(Rgba {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                }),
+                stroke: Some(ChartStroke {
+                    color: Rgba {
+                        r: 0,
+                        g: 0,
+                        b: 0,
+                        a: 255,
+                    },
+                    width: pt(2.0),
+                    style: StrokeStyle::Solid,
+                }),
+            }],
+        }],
+        zero_baseline: None,
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
+        domains: None,
+        category_ticks: None,
+        legend: None,
+        value_labels: None,
+        segment_labels: None,
+        end_labels: None,
+        stacked_area: None,
+        polar: None,
+        sankey: None,
+        treemap: None,
+    };
+    let mut t_ov = IndexMap::new();
+    t_ov.insert(
+        (
+            ChartTarget::Series { series_index: 0 },
+            Some(ChartPart::Stroke),
+        ),
+        ValidatedTargetOverride {
+            opacity: None,
+            transform: None,
+            wipe: None,
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.0,
+                fill_mode: None,
+                order: None,
+            }),
+        },
+    );
+    let ov_zero = ValidatedChartOverrides {
+        role_overrides: [None, None, None],
+        target_overrides: t_ov,
+        sankey_node_stage: IndexMap::new(),
+        has_active: true,
+    };
+    assert!(chart_has_partial_visible_override(
+        &scene_filled_stroke,
+        &ov_zero
+    ));
+}
+
+#[test]
+fn scenario1_outer_node_opacity_clip_box_subtarget_translation_and_mask_pool_zero_leak() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let bar_page = |clip_x: f32, bar_val: f64| {
+        json!({
+            "type": "layer",
+            "children": [{
+                "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": clip_x },
+                "node": {
+                    "type": "box",
+                    "id": "clip-wrap",
+                    "width": 160.0,
+                    "height": 180.0,
+                    "clip": true,
+                    "child": {
+                        "type": "chart",
+                        "id": "ch",
+                        "spec": {
+                            "type": "timelineBars",
+                            "categories": ["A", "B"],
+                            "values": [bar_val, 80.0],
+                            "actualColor": "#dc2626",
+                            "yLim": [0.0, 100.0]
+                        }
+                    }
+                }
+            }]
+        })
+    };
+
+    let doc = two_page_doc(360.0, 220.0, bar_page(20.0, 90.0), bar_page(100.0, 90.0));
+    let compiled = compile(&doc.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Outer node opacity 0.4 -> 0.8 + node-level translate_x: 60 (shifts chart past clip-wrap
+    // right edge so Box(clip: true) must clip it!) + sub-target Bar 0 translate_y: -80 (pushes
+    // top of bar A above plot_box top so ClipRect must clip it without shifting ClipRect!).
+    let from_state = FrameState {
+        overrides: vec![
+            TargetOverride {
+                target: FrameTarget::Node {
+                    id: "ch".to_owned(),
+                },
+                opacity: Some(0.4),
+                transform: Some(Transform2D {
+                    translate_x: 60.0,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            },
+            TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "ch".to_owned(),
+                    target: ChartTarget::Bar { category_index: 0 },
+                    part: Some(ChartPart::Shape),
+                },
+                opacity: None,
+                transform: Some(Transform2D {
+                    translate_y: -80.0,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let to_state = FrameState {
+        overrides: vec![
+            TargetOverride {
+                target: FrameTarget::Node {
+                    id: "ch".to_owned(),
+                },
+                opacity: Some(0.8),
+                transform: Some(Transform2D {
+                    translate_x: 60.0,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            },
+            TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "ch".to_owned(),
+                    target: ChartTarget::Bar { category_index: 0 },
+                    part: Some(ChartPart::Shape),
+                },
+                opacity: None,
+                transform: Some(Transform2D {
+                    translate_y: -80.0,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let f0 = session
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.0,
+                from_state: Some(from_state.clone()),
+                to_state: Some(to_state.clone()),
+            },
+        )
+        .unwrap();
+    let f_near0 = session
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.001,
+                from_state: Some(from_state.clone()),
+                to_state: Some(to_state.clone()),
+            },
+        )
+        .unwrap();
+    let f_mid = session
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: Some(from_state.clone()),
+                to_state: Some(to_state.clone()),
+            },
+        )
+        .unwrap();
+    let pool_after_first = session.mask_pool_len();
+    let f_near1 = session
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.999,
+                from_state: Some(from_state.clone()),
+                to_state: Some(to_state.clone()),
+            },
+        )
+        .unwrap();
+    let f1 = session
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 1.0,
+                from_state: Some(from_state),
+                to_state: Some(to_state),
+            },
+        )
+        .unwrap();
+
+    assert_all_opaque(&f_mid);
+    // At p=0.5 clip-wrap is at x in [60, 220]; anything to the right of x=224 must be pure white
+    // (proving outer Box(clip: true) clipped Bar B cleanly).
+    let leaked_right = count_pixels_in_rect(&f_mid, 226, 20, 355, 200, |px| {
+        px[0] < 252 || px[1] < 252 || px[2] < 252
+    });
+    assert_eq!(leaked_right, 0, "outer Box(clip: true) must clip chart");
+
+    // Top margin above plot_box (y in 0..18) must have zero red pixels despite Bar 0 translate_y=-80.
+    let leaked_top = count_pixels_in_rect(&f_mid, 60, 0, 220, 18, |px| px[0] > 180 && px[2] < 200);
+    assert_eq!(
+        leaked_top, 0,
+        "sub-target translate_y must be clipped inside unshifted plot_box"
+    );
+
+    // Endpoint convergence: whole-frame mean abs diff stays tiny (< 0.8) and bar interior pixels
+    // converge strictly without atomic-opacity snap (resting tick labels snap_baseline_y=true vs
+    // morph snap_baseline_y=false only differs on fractional glyph AA edges).
+    assert!(
+        mean_abs_diff(&f0, &f_near0) < 0.8,
+        "p=0.001 diverged from p=0.0: mean_diff={}",
+        mean_abs_diff(&f0, &f_near0)
+    );
+    assert!(
+        mean_abs_diff(&f1, &f_near1) < 0.8,
+        "p=0.999 diverged from p=1.0: mean_diff={}",
+        mean_abs_diff(&f1, &f_near1)
+    );
+    let d_bar0 = max_channel_diff_in_rect(&f0, &f_near0, 130, 80, 155, 140);
+    let d_bar1 = max_channel_diff_in_rect(&f1, &f_near1, 210, 80, 235, 140);
+    assert!(
+        d_bar0.0 <= 12 && d_bar1.0 <= 12,
+        "bar interior must converge tightly at p=0.001/0.999 (d0={d_bar0:?}, d1={d_bar1:?})"
+    );
+
+    // MaskPool invariance across repeated renders.
+    assert_eq!(session.mask_pool_len(), pool_after_first);
+
+    // Direct MaskPool zero-leak verification with pre-seeded masks.
+    let mut pool = MaskPool::new();
+    let pre_masks: Vec<_> = (0..4).map(|_| pool.acquire(360, 220).unwrap()).collect();
+    for m in pre_masks {
+        pool.release(m);
+    }
+    assert_eq!(pool.pooled_sizes().len(), 4);
+    let node_a = *compiled.doc().pages[0]
+        .node_by_element_id
+        .get("ch")
+        .unwrap();
+    let node_b = *compiled.doc().pages[1]
+        .node_by_element_id
+        .get("ch")
+        .unwrap();
+    let crate::compiler::bind::BoundNode::Chart(chart_a) =
+        &compiled.doc().node(node_a).unwrap().kind
+    else {
+        panic!("expected chart");
+    };
+    let crate::compiler::bind::BoundNode::Chart(chart_b) =
+        &compiled.doc().node(node_b).unwrap().kind
+    else {
+        panic!("expected chart");
+    };
+    let LaidOutNodeKind::Chart(scene_a) = &compiled.layout().node(node_a).unwrap().kind else {
+        panic!("expected chart scene");
+    };
+    let LaidOutNodeKind::Chart(scene_b) = &compiled.layout().node(node_b).unwrap().kind else {
+        panic!("expected chart scene");
+    };
+    let mut pm = Pixmap::new(360, 220).unwrap();
+    pm.fill(Color::WHITE);
+    let mut glyph_cache = GlyphOutlineCache::new();
+    let mut chart_texts = IndexMap::new();
+    let mut run_once = |p_pool: &mut MaskPool| {
+        let mut rt = RenderTarget::new(&mut pm, p_pool, 1.0, 0.0, 0.0);
+        render_chart_actor(
+            &mut rt,
+            ChartMorphArgs {
+                fonts: &fonts,
+                glyph_cache: &mut glyph_cache,
+                chart_texts: &mut chart_texts,
+                base_scale: 1.0,
+                from_node: node_a,
+                to_node: node_b,
+                chart_a,
+                chart_b,
+                scene_a,
+                scene_b,
+                origin_a: (20.0, 20.0),
+                origin_b: (100.0, 20.0),
+                eff_op_a: 0.5,
+                eff_op_b: 0.9,
+                resting_snap_baseline_y: true,
+                ov_a: None,
+                ov_b: None,
+                progress: 0.5,
+            },
+        )
+        .unwrap();
+        rt.finish();
+    };
+    run_once(&mut pool);
+    let after_first = pool.pooled_sizes().len();
+    assert!(
+        after_first >= 4,
+        "MaskPool must retain all pre-seeded masks plus any newly created pooled masks (got {after_first})"
+    );
+    run_once(&mut pool);
+    assert_eq!(
+        pool.pooled_sizes().len(),
+        after_first,
+        "MaskPool must leak zero masks and reuse pooled masks across repeated render_chart_actor calls"
+    );
+}
+
+// ============================================================================
+// Scenario 2: Bar rank reorder, rock-solid Chrome, corner Legend z-order & text_slot
+// ============================================================================
+
+#[test]
+fn scenario2_bar_rank_reorder_midpoint_rect_solid_chrome_and_corner_legend_zorder() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 3 bars where "Alpha" moves from slot 0 (left, red #ff0000, value 90) to slot 2 (right, blue #0000ff, value 90),
+    // and "Gamma" moves from slot 2 (value 30) to slot 0 (value 30).
+    // Corner legend at upperRight overlaps the top of slot 2's tall bar!
+    let make_page = |cats: [&str; 3], vals: [f64; 3], alpha_idx: usize, alpha_color: &str| {
+        json!({
+            "type": "box",
+            "padding": { "top": 10.0, "right": 10.0, "bottom": 10.0, "left": 10.0 },
+            "child": {
+                "type": "box",
+                "width": 380.0,
+                "height": 220.0,
+                "child": {
+                    "type": "chart",
+                    "id": "bars",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": cats,
+                        "values": vals,
+                        "actualColor": "#16a34a",
+                        "actualLabel": "Other",
+                        "highlights": [{
+                            "indices": [alpha_idx],
+                            "color": alpha_color,
+                            "label": "Alpha Series"
+                        }],
+                        "yLim": [0.0, 140.0],
+                        "showValues": true,
+                        "legendLoc": "upperRight"
+                    }
+                }
+            }
+        })
+    };
+
+    let doc = two_page_doc(
+        400.0,
+        240.0,
+        make_page(["Alpha", "Beta", "Gamma"], [90.0, 20.0, 20.0], 0, "#ff0000"),
+        make_page(["Gamma", "Beta", "Alpha"], [20.0, 20.0, 90.0], 2, "#0000ff"),
+    );
+    let compiled = compile(&doc.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    assert_eq!(
+        morph_actor_mode_for(&compiled, 0, 1, None, None, "bars"),
+        MorphActorMode::Chart
+    );
+
+    let r_a = find_chart_target_rect(
+        &compiled,
+        0,
+        "bars",
+        &ChartTarget::Bar { category_index: 0 },
+    );
+    let r_b = find_chart_target_rect(
+        &compiled,
+        1,
+        "bars",
+        &ChartTarget::Bar { category_index: 2 },
+    );
+    let mid_x = (0.5 * (r_a.x().get() + r_b.x().get()) + 0.5 * r_a.width().get()).round() as u32;
+    let mid_y = (r_a.y().get() + 0.5 * r_a.height().get()).round() as u32;
+
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Hide bar value labels before Legend on page 1 so we also verify Legend text_slot alignment
+    // after skipped preceding Text leaves!
+    let hide_bar_labels = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "bars".to_owned(),
+                target: ChartTarget::Bar { category_index: 0 },
+                part: Some(ChartPart::Label),
+            },
+            opacity: Some(0.0),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+
+    let mid_frame = session
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: Some(hide_bar_labels),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_frame);
+
+    // At p=0.5, Alpha (value 90, tall) sits right in the middle slot (where Beta is short=20)
+    // with interpolated purple color [128, 0, 128, 255] — falsifying ViewTransition which would
+    // leave empty white at (mid_x, mid_y) above Beta!
+    let px = pixel_at(&mid_frame, mid_x, mid_y);
+    assert!(
+        (i32::from(px[0]) - 128).abs() <= 4
+            && px[1] <= 4
+            && (i32::from(px[2]) - 128).abs() <= 4
+            && px[3] == 255,
+        "expected morphed Alpha bar purple ~[128,0,128,255] at ({mid_x},{mid_y}), got {px:?}"
+    );
+
+    // Left endpoint (where Alpha started) at tall height must now be clean background (no ghost bar!).
+    let left_x = (r_a.x().get() + 0.5 * r_a.width().get()).round() as u32;
+    let left_px = pixel_at(&mid_frame, left_x, mid_y);
+    assert!(
+        left_px[0] > 200 && left_px[1] > 200 && left_px[2] > 200,
+        "old Alpha slot ({left_x},{mid_y}) must not have ghost bar, got {left_px:?}"
+    );
+
+    // Shared X-axis spine pixel at scale=2.0 (where 0.75pt stroke is 1.5px wide -> solid dark ink
+    // alpha==255!) must stay identical dark ink at p=0.5 with zero midpoint alpha dip!
+    let mut sess_2x = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let resting_a_2x = sess_2x.render_frame(&page_id("p1"), None).unwrap();
+    let mid_2x = sess_2x
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let node_a = *compiled.doc().pages[0]
+        .node_by_element_id
+        .get("bars")
+        .unwrap();
+    let lo_a = compiled.layout().node(node_a).unwrap();
+    let LaidOutNodeKind::Chart(scene_a) = &lo_a.kind else {
+        panic!("expected chart");
+    };
+    let axis_y = ((lo_a.rect.y().get()
+        + scene_a.plot_box.y().get()
+        + scene_a.plot_box.height().get())
+        * 2.0)
+        .round() as u32;
+    let axis_x = ((lo_a.rect.x().get() + scene_a.plot_box.x().get() + 4.0) * 2.0).round() as u32;
+    let mut best_y = axis_y;
+    let mut darkest = 255_u8;
+    for dy in axis_y.saturating_sub(3)..=(axis_y + 3).min(479) {
+        let p = pixel_at(&resting_a_2x, axis_x, dy);
+        if p[0] < darkest {
+            darkest = p[0];
+            best_y = dy;
+        }
+    }
+    assert!(
+        darkest < 60,
+        "expected solid dark baseline axis pixel at 2x scale (got darkest={darkest})"
+    );
+    let mid_axis_px = pixel_at(&mid_2x, axis_x, best_y);
+    let rest_axis_px = pixel_at(&resting_a_2x, axis_x, best_y);
+    assert!(
+        mid_axis_px[0].abs_diff(rest_axis_px[0]) <= 2
+            && mid_axis_px[1].abs_diff(rest_axis_px[1]) <= 2
+            && mid_axis_px[2].abs_diff(rest_axis_px[2]) <= 2,
+        "identical axis pixel must stay solid at p=0.5 (rest={rest_axis_px:?}, mid={mid_axis_px:?})"
+    );
+
+    // Corner legend card at upperRight: test on a 2-bar chart where tall red Bar 0 is shifted
+    // horizontally via sub-target Transform2D right BEHIND the upperRight corner legend card while
+    // preceding bar value labels are hidden (opacity: 0), proving BOTH Tier 10 Foreground Legend
+    // z-order AND exact Legend `text_slot` indexing!
+    let legend_page = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "lg",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Tall", "Short"],
+                "values": [95.0, 10.0],
+                "actualColor": "#ff0000",
+                "actualLabel": "Revenue",
+                "showValues": true,
+                "yLim": [0.0, 100.0],
+                "legendLoc": "upperRight"
+            }
+        }
+    });
+    let lg_doc = two_page_doc(360.0, 220.0, legend_page.clone(), legend_page);
+    let lg_compiled = compile(&lg_doc.to_string(), &fonts, &images).unwrap();
+    assert!(!lg_compiled.has_errors(), "{:?}", lg_compiled.diagnostics());
+    let lg_node = *lg_compiled.doc().pages[0]
+        .node_by_element_id
+        .get("lg")
+        .unwrap();
+    let lg_lo = lg_compiled.layout().node(lg_node).unwrap();
+    let LaidOutNodeKind::Chart(lg_scene) = &lg_lo.kind else {
+        panic!("expected chart");
+    };
+    // Find Legend card Rect and Bar 0 Shape Rect to compute exact overlap shift!
+    let mut legend_rect = None;
+    let mut bar0_rect = None;
+    for p in &lg_scene.primitives {
+        if let ChartPrimitive::Tagged {
+            tag: ChartTag::Chrome(super::ChartChromeKind::Legend),
+            children,
+        } = p
+        {
+            for c in children {
+                if let ChartPrimitive::Rect { rect, .. } = c
+                    && rect.width().get() > 25.0
+                {
+                    legend_rect = Some(*rect);
+                    break;
+                }
+            }
+        } else if let ChartPrimitive::ClipRect { children, .. } = p {
+            for c in children {
+                if let ChartPrimitive::Tagged {
+                    tag:
+                        ChartTag::Target {
+                            target: ChartTarget::Bar { category_index: 0 },
+                            part: ChartPart::Shape,
+                            ..
+                        },
+                    children: leaves,
+                } = c
+                    && let Some(ChartPrimitive::Rect { rect, .. }) = leaves.first()
+                {
+                    bar0_rect = Some(*rect);
+                }
+            }
+        }
+    }
+    let leg_r = legend_rect.expect("expected Legend card rect");
+    let b0_r = bar0_rect.expect("expected Bar 0 rect");
+    let shift_x =
+        (leg_r.x().get() + 0.5 * leg_r.width().get()) - (b0_r.x().get() + 0.5 * b0_r.width().get());
+    let lg_ov = FrameState {
+        overrides: vec![
+            TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "lg".to_owned(),
+                    target: ChartTarget::Bar { category_index: 0 },
+                    part: Some(ChartPart::Shape),
+                },
+                opacity: None,
+                transform: Some(Transform2D {
+                    translate_x: shift_x,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            },
+            TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "lg".to_owned(),
+                    target: ChartTarget::Bar { category_index: 0 },
+                    part: Some(ChartPart::Label),
+                },
+                opacity: Some(0.0),
+                transform: None,
+                wipe: None,
+                stroke_reveal: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let mut lg_sess = lg_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let lg_mid = lg_sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: Some(lg_ov.clone()),
+                to_state: Some(lg_ov),
+            },
+        )
+        .unwrap();
+    let lx0 = (lg_lo.rect.x().get() + leg_r.x().get()) as u32;
+    let ly0 = (lg_lo.rect.y().get() + leg_r.y().get()) as u32;
+    let lx1 = (lg_lo.rect.x().get() + leg_r.x().get() + leg_r.width().get()) as u32;
+    let ly1 = (lg_lo.rect.y().get() + leg_r.y().get() + leg_r.height().get()) as u32;
+    // Right half of the Legend card (where "Revenue" text sits over white card fill) MUST have
+    // zero red pixels from the shifted bar behind it AND must contain crisp Legend text ink
+    // matching the resting legend text area!
+    let lg_rest = lg_sess.render_frame(&page_id("p1"), None).unwrap();
+    let text_x0 = lx0 + 18;
+    let red_over_legend = count_pixels_in_rect(&lg_mid, text_x0, ly0 + 2, lx1 - 2, ly1 - 2, |px| {
+        px[0] > 200 && px[1] < 100 && px[2] < 100
+    });
+    assert_eq!(
+        red_over_legend, 0,
+        "bar must paint strictly BEHIND corner legend card (found {red_over_legend} red px on legend text area)"
+    );
+    let dark_legend_text =
+        count_pixels_in_rect(&lg_mid, text_x0, ly0 + 2, lx1 - 2, ly1 - 2, |px| {
+            px[0] < 180 && px[1] < 180 && px[2] < 180
+        });
+    assert!(
+        dark_legend_text >= 20,
+        "Legend text must render with accurate text_slot after skipped preceding labels (got {dark_legend_text} dark px)"
+    );
+    let leg_rest_dark = count_pixels_in_rect(&lg_rest, text_x0, ly0 + 2, lx1 - 2, ly1 - 2, |px| {
+        px[0] < 180 && px[1] < 180 && px[2] < 180
+    });
+    assert!(
+        dark_legend_text.abs_diff(leg_rest_dark) <= 10,
+        "Legend text ink count must match resting (mid={dark_legend_text}, rest={leg_rest_dark})"
+    );
+    // Immediately BELOW the legend card, the shifted red bar IS visible red (proving overlap was real!).
+    let red_below_legend =
+        count_pixels_in_rect(&lg_mid, lx0 + 4, ly1 + 8, lx1 - 4, ly1 + 40, |px| {
+            px[0] > 200 && px[1] < 40 && px[2] < 40
+        });
+    assert!(
+        red_below_legend > 200,
+        "shifted red bar must be visibly painted right beneath the corner legend card (got {red_below_legend} red px)"
+    );
+
+    // Also verify `horizontalBars` rank reorder (Alpha swaps vertically from row 0 to row 2).
+    let make_hpage = |cats: [&str; 3], vals: [f64; 3], hl_idx: usize, hl_color: &str| {
+        json!({
+            "type": "box",
+            "width": 360.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "hbars",
+                "spec": {
+                    "type": "horizontalBars",
+                    "categories": cats,
+                    "values": vals,
+                    "barColor": "#94a3b8",
+                    "highlightIndex": hl_idx,
+                    "highlightColor": hl_color,
+                    "xLim": [0.0, 100.0]
+                }
+            }
+        })
+    };
+    let hdoc = two_page_doc(
+        360.0,
+        220.0,
+        make_hpage(["Alpha", "Beta", "Gamma"], [90.0, 20.0, 20.0], 0, "#ff0000"),
+        make_hpage(["Gamma", "Beta", "Alpha"], [20.0, 20.0, 90.0], 2, "#0000ff"),
+    );
+    let hcomp = compile(&hdoc.to_string(), &fonts, &images).unwrap();
+    assert!(!hcomp.has_errors(), "{:?}", hcomp.diagnostics());
+    let hr_a = find_chart_target_rect(&hcomp, 0, "hbars", &ChartTarget::Bar { category_index: 0 });
+    let hr_b = find_chart_target_rect(&hcomp, 1, "hbars", &ChartTarget::Bar { category_index: 2 });
+    let hmx = (hr_a.x().get() + 0.75 * hr_a.width().get()).round() as u32;
+    let hmy = (0.5 * (hr_a.y().get() + hr_b.y().get()) + 0.5 * hr_a.height().get()).round() as u32;
+    let mut hsess = hcomp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let hmid = hsess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let hpx = pixel_at(&hmid, hmx, hmy);
+    assert!(
+        (i32::from(hpx[0]) - 128).abs() <= 4 && hpx[1] <= 4 && (i32::from(hpx[2]) - 128).abs() <= 4,
+        "horizontalBars Alpha reorder must land purple ~[128,0,128] at ({hmx},{hmy}), got {hpx:?}"
+    );
+}
+
+// ============================================================================
+// Scenario 3: Grouped <-> Stacked bars, varianceBridge, diverging/dumbbell footballField
+// ============================================================================
+
+#[test]
+fn scenario3_grouped_to_stacked_bars_vertical_and_horizontal() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // Vertical: groupedBars -> stackedTimelineBars
+    let grouped_v = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "bars",
+            "spec": {
+                "type": "groupedBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "North", "values": [40.0, 30.0], "color": "#2563eb" },
+                    { "name": "South", "values": [40.0, 50.0], "color": "#dc2626" }
+                ],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let stacked_v = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "bars",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "North", "values": [40.0, 30.0], "color": "#2563eb" },
+                    { "name": "South", "values": [40.0, 50.0], "color": "#dc2626" }
+                ],
+                "yLim": [0.0, 100.0],
+                "showTotals": true,
+                "endLabels": "nameAndValue"
+            }
+        }
+    });
+
+    let doc_v = two_page_doc(360.0, 220.0, grouped_v, stacked_v);
+    let comp_v = compile(&doc_v.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_v.has_errors(), "{:?}", comp_v.diagnostics());
+    assert_eq!(
+        morph_actor_mode_for(&comp_v, 0, 1, None, None, "bars"),
+        MorphActorMode::Chart
+    );
+
+    // (Q1, South) moves from side-by-side right column [0..40] UP onto top of North [40..80]!
+    let r_south_a = find_chart_target_rect(
+        &comp_v,
+        0,
+        "bars",
+        &ChartTarget::GroupedBar {
+            category_index: 0,
+            series_index: 1,
+        },
+    );
+    let r_south_b = find_chart_target_rect(
+        &comp_v,
+        1,
+        "bars",
+        &ChartTarget::StackedSegment {
+            category_index: 0,
+            series_index: 1,
+        },
+    );
+    let mx = (0.5 * (r_south_a.x().get() + r_south_b.x().get())
+        + 0.25 * (r_south_a.width().get() + r_south_b.width().get()))
+    .round() as u32;
+    let my = (0.5 * (r_south_a.y().get() + r_south_b.y().get())
+        + 0.25 * (r_south_a.height().get() + r_south_b.height().get()))
+    .round() as u32;
+
+    let mut sess_v = comp_v
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_v = sess_v
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_v);
+    let px = pixel_at(&mid_v, mx, my);
+    assert!(
+        px[0] > 180 && px[1] < 80 && px[2] < 80,
+        "expected morphed red South segment at exact midpoint ({mx},{my}), got {px:?}"
+    );
+
+    // Horizontal: groupedHorizontalBars -> stackedHorizontalBars
+    let grouped_h = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "hbars",
+            "spec": {
+                "type": "groupedHorizontalBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "North", "values": [40.0, 30.0], "color": "#2563eb" },
+                    { "name": "South", "values": [40.0, 50.0], "color": "#dc2626" }
+                ],
+                "xLim": [0.0, 100.0]
+            }
+        }
+    });
+    let stacked_h = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "hbars",
+            "spec": {
+                "type": "stackedHorizontalBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "North", "values": [40.0, 30.0], "color": "#2563eb" },
+                    { "name": "South", "values": [40.0, 50.0], "color": "#dc2626" }
+                ],
+                "xLim": [0.0, 100.0],
+                "showTotals": true
+            }
+        }
+    });
+    let doc_h = two_page_doc(360.0, 220.0, grouped_h, stacked_h);
+    let comp_h = compile(&doc_h.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_h.has_errors(), "{:?}", comp_h.diagnostics());
+    let rh_a = find_chart_target_rect(
+        &comp_h,
+        0,
+        "hbars",
+        &ChartTarget::GroupedBar {
+            category_index: 0,
+            series_index: 1,
+        },
+    );
+    let rh_b = find_chart_target_rect(
+        &comp_h,
+        1,
+        "hbars",
+        &ChartTarget::StackedSegment {
+            category_index: 0,
+            series_index: 1,
+        },
+    );
+    let hmx = (0.5 * (rh_a.x().get() + rh_b.x().get())
+        + 0.25 * (rh_a.width().get() + rh_b.width().get()))
+    .round() as u32;
+    let hmy = (0.5 * (rh_a.y().get() + rh_b.y().get())
+        + 0.25 * (rh_a.height().get() + rh_b.height().get()))
+    .round() as u32;
+
+    let mut sess_h = comp_h
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_h = sess_h
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let hpx = pixel_at(&mid_h, hmx, hmy);
+    assert!(
+        hpx[0] > 180 && hpx[1] < 80 && hpx[2] < 80,
+        "expected morphed horizontal red South segment at ({hmx},{hmy}), got {hpx:?}"
+    );
+}
+
+#[test]
+fn scenario3_variance_bridge_and_football_field_diverging_and_dumbbell() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. varianceBridge: changed delta moves step bar and connector line smoothly.
+    let bridge = |delta: f64, end_val: f64| {
+        json!({
+            "type": "box",
+            "width": 360.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "vb",
+                "spec": {
+                    "type": "varianceBridge",
+                    "steps": [
+                        { "label": "Start", "kind": "total", "value": 40.0 },
+                        { "label": "Growth", "kind": "delta", "value": delta },
+                        { "label": "End", "kind": "total", "value": end_val }
+                    ],
+                    "showValues": false,
+                    "yLim": [0.0, 120.0]
+                }
+            }
+        })
+    };
+    let doc_vb = two_page_doc(360.0, 220.0, bridge(20.0, 60.0), bridge(60.0, 100.0));
+    let comp_vb = compile(&doc_vb.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_vb.has_errors(), "{:?}", comp_vb.diagnostics());
+    assert_eq!(
+        morph_actor_mode_for(&comp_vb, 0, 1, None, None, "vb"),
+        MorphActorMode::Chart
+    );
+    let r_end_a = find_chart_target_rect(
+        &comp_vb,
+        0,
+        "vb",
+        &ChartTarget::BridgeStep { step_index: 2 },
+    );
+    let r_end_b = find_chart_target_rect(
+        &comp_vb,
+        1,
+        "vb",
+        &ChartTarget::BridgeStep { step_index: 2 },
+    );
+    let mut sess_vb = comp_vb
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_vb = sess_vb
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let end_cx = (r_end_a.x().get() + 0.5 * r_end_a.width().get()).round() as u32;
+    let mid_top_y = (0.5 * (r_end_a.y().get() + r_end_b.y().get())).round() as u32;
+    // Just below midpoint top must be solid blue total bar; just above must be white!
+    let below = pixel_at(&mid_vb, end_cx, mid_top_y + 4);
+    let above = pixel_at(&mid_vb, end_cx, mid_top_y.saturating_sub(4));
+    assert!(
+        below[2] > 180 && below[0] < 100,
+        "expected morphed bridge total bar below midpoint top, got {below:?}"
+    );
+    assert!(
+        above[0] > 235 && above[1] > 235 && above[2] > 235,
+        "expected clean background above midpoint bridge top, got {above:?}"
+    );
+    // Verify dotted Connector line between Growth (step 1) and End (step 2) glides to exact
+    // midpoint top Y (`mid_top_y`) across the gap between step 1 Shape Rect and step 2 Shape Rect!
+    let node_vb = *comp_vb.doc().pages[0].node_by_element_id.get("vb").unwrap();
+    let lo_vb = comp_vb.layout().node(node_vb).unwrap();
+    let LaidOutNodeKind::Chart(sc_vb) = &lo_vb.kind else {
+        panic!("expected chart");
+    };
+    let mut step1_right = 0.0_f32;
+    let mut step2_left = 0.0_f32;
+    for p in &sc_vb.primitives {
+        if let ChartPrimitive::ClipRect { children, .. } = p {
+            for c in children {
+                if let ChartPrimitive::Tagged {
+                    tag:
+                        ChartTag::Target {
+                            target: ChartTarget::BridgeStep { step_index },
+                            part: ChartPart::Shape,
+                            ..
+                        },
+                    children: leaves,
+                } = c
+                    && let Some(ChartPrimitive::Rect { rect, .. }) = leaves.first()
+                {
+                    if *step_index == 1 {
+                        step1_right = lo_vb.rect.x().get() + rect.x().get() + rect.width().get();
+                    } else if *step_index == 2 {
+                        step2_left = lo_vb.rect.x().get() + rect.x().get();
+                    }
+                }
+            }
+        }
+    }
+    let gap_x0 = (step1_right + 2.0) as u32;
+    let gap_x1 = (step2_left - 2.0) as u32;
+    assert!(
+        gap_x1 > gap_x0 + 4,
+        "expected open gap between step 1 and step 2 ({gap_x0}..{gap_x1})"
+    );
+    let conn_px = count_pixels_in_rect(
+        &mid_vb,
+        gap_x0,
+        mid_top_y.saturating_sub(2),
+        gap_x1,
+        mid_top_y + 3,
+        |px| px[0] < 220 || px[1] < 220 || px[2] < 220,
+    );
+    assert!(
+        conn_px >= 4,
+        "varianceBridge dotted Connector line must glide to midpoint Y={mid_top_y} across gap [{gap_x0}..{gap_x1}] (got {conn_px}px)"
+    );
+
+    // 2. footballField diverging + dumbbell with midpoint diamond added/removed.
+    let ff_dumbbell_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "ff",
+            "spec": {
+                "type": "footballField",
+                "style": "dumbbell",
+                "ranges": [
+                    { "label": "DCF", "low": 20.0, "high": 60.0, "color": "#2563eb" },
+                    { "label": "Comps", "low": 30.0, "high": 80.0, "midpoint": 55.0, "color": "#16a34a" }
+                ],
+                "midpointColor": "#dc2626",
+                "xLim": [0.0, 100.0],
+                "showValues": true
+            }
+        }
+    });
+    let ff_dumbbell_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "ff",
+            "spec": {
+                "type": "footballField",
+                "style": "dumbbell",
+                "ranges": [
+                    { "label": "DCF", "low": 40.0, "high": 90.0, "midpoint": 65.0, "color": "#2563eb" },
+                    { "label": "Comps", "low": 15.0, "high": 70.0, "color": "#16a34a" }
+                ],
+                "midpointColor": "#dc2626",
+                "xLim": [0.0, 100.0],
+                "showValues": true
+            }
+        }
+    });
+    let doc_ff = two_page_doc(360.0, 220.0, ff_dumbbell_a, ff_dumbbell_b);
+    let comp_ff = compile(&doc_ff.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_ff.has_errors(), "{:?}", comp_ff.diagnostics());
+    let mut sess_ff = comp_ff
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_ff = sess_ff
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_ff);
+    // Extract exact dot centers from scene_a & scene_b for DCF (range 0):
+    // If diamonds were naively paired against dots, dot 0 (low: 20 -> 40) would warp into midpoint
+    // diamond (65) instead of landing cleanly at x_val=30! Verify blue circle ink at x_val=30!
+    let node_ff_a = *comp_ff.doc().pages[0].node_by_element_id.get("ff").unwrap();
+    let node_ff_b = *comp_ff.doc().pages[1].node_by_element_id.get("ff").unwrap();
+    let lo_ff_a = comp_ff.layout().node(node_ff_a).unwrap();
+    let lo_ff_b = comp_ff.layout().node(node_ff_b).unwrap();
+    let (LaidOutNodeKind::Chart(sc_a), LaidOutNodeKind::Chart(sc_b)) =
+        (&lo_ff_a.kind, &lo_ff_b.kind)
+    else {
+        panic!("expected chart scenes");
+    };
+    let collect_range0_circles = |sc: &ChartScene, ox: f32, oy: f32| -> Vec<(f32, f32)> {
+        let mut pts = Vec::new();
+        for p in &sc.primitives {
+            if let ChartPrimitive::ClipRect { children, .. } = p {
+                for c in children {
+                    if let ChartPrimitive::Tagged {
+                        tag:
+                            ChartTag::Target {
+                                target: ChartTarget::Range { range_index: 0 },
+                                part: ChartPart::Marker,
+                                ..
+                            },
+                        children: leaves,
+                    } = c
+                    {
+                        for l in leaves {
+                            if let ChartPrimitive::Circle { center, .. } = l {
+                                pts.push((ox + center.x.get(), oy + center.y.get()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pts
+    };
+    let dots_a = collect_range0_circles(sc_a, lo_ff_a.rect.x().get(), lo_ff_a.rect.y().get());
+    let dots_b = collect_range0_circles(sc_b, lo_ff_b.rect.x().get(), lo_ff_b.rect.y().get());
+    assert_eq!(dots_a.len(), 2);
+    assert_eq!(dots_b.len(), 2);
+    let low_mid_x = (0.5 * (dots_a[0].0 + dots_b[0].0)).round() as u32;
+    let low_mid_y = (0.5 * (dots_a[0].1 + dots_b[0].1)).round() as u32;
+    let blue_near_low_mid = count_pixels_in_rect(
+        &mid_ff,
+        low_mid_x.saturating_sub(3),
+        low_mid_y.saturating_sub(3),
+        low_mid_x + 4,
+        low_mid_y + 4,
+        |px| px[2] > 180 && px[0] < 120,
+    );
+    assert!(
+        blue_near_low_mid >= 5,
+        "kind-partitioned dumbbell low dot must morph Circle<->Circle to ({low_mid_x},{low_mid_y}), found {blue_near_low_mid} blue px"
+    );
+
+    // 3. footballField diverging (2-Rect Shape -> 1-Rect Shape when midpoint == low on page 2).
+    let ff_div_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 180.0,
+        "child": {
+            "type": "chart",
+            "id": "ffd",
+            "spec": {
+                "type": "footballField",
+                "style": "bar",
+                "colorMode": "diverging",
+                "ranges": [
+                    { "label": "Rate", "low": 20.0, "midpoint": 50.0, "high": 90.0 }
+                ],
+                "lowColor": "#dc2626",
+                "highColor": "#2563eb",
+                "xLim": [0.0, 100.0],
+                "showValues": false,
+                "gridlines": "hidden"
+            }
+        }
+    });
+    let ff_div_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 180.0,
+        "child": {
+            "type": "chart",
+            "id": "ffd",
+            "spec": {
+                "type": "footballField",
+                "style": "bar",
+                "colorMode": "diverging",
+                "ranges": [
+                    { "label": "Rate", "low": 50.0, "midpoint": 50.0, "high": 90.0 }
+                ],
+                "lowColor": "#dc2626",
+                "highColor": "#2563eb",
+                "xLim": [0.0, 100.0],
+                "showValues": false,
+                "gridlines": "hidden"
+            }
+        }
+    });
+    let doc_ffd = two_page_doc(360.0, 180.0, ff_div_a, ff_div_b);
+    let comp_ffd = compile(&doc_ffd.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_ffd.has_errors(), "{:?}", comp_ffd.diagnostics());
+    let mut sess_ffd = comp_ffd
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_ffd = sess_ffd
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let fade_ffd = sess_ffd
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Fade {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_ffd);
+
+    // Locate exact bar vertical band and plot_box x-mapping for values in [0, 100].
+    let node_ffd = *comp_ffd.doc().pages[0]
+        .node_by_element_id
+        .get("ffd")
+        .unwrap();
+    let lo_ffd = comp_ffd.layout().node(node_ffd).unwrap();
+    let LaidOutNodeKind::Chart(sc_ffd) = &lo_ffd.kind else {
+        panic!("expected chart");
+    };
+    let mut bar_rect_ffd = None;
+    for p in &sc_ffd.primitives {
+        if let ChartPrimitive::ClipRect { children, .. } = p {
+            for c in children {
+                if let ChartPrimitive::Tagged {
+                    tag:
+                        ChartTag::Target {
+                            target: ChartTarget::Range { range_index: 0 },
+                            part: ChartPart::Shape,
+                            ..
+                        },
+                    children: leaves,
+                } = c
+                    && let Some(ChartPrimitive::Rect { rect, .. }) = leaves.first()
+                {
+                    bar_rect_ffd = Some(*rect);
+                }
+            }
+        }
+    }
+    let bar_rect_ffd = bar_rect_ffd.expect("expected diverging footballField Shape rect");
+    let px_for_val = |v: f32| -> u32 {
+        (lo_ffd.rect.x().get()
+            + sc_ffd.plot_box.x().get()
+            + (v / 100.0) * sc_ffd.plot_box.width().get())
+        .round() as u32
+    };
+    let bar_y0 = (lo_ffd.rect.y().get() + bar_rect_ffd.y().get() + 3.0).ceil() as u32;
+    let bar_y1 = (lo_ffd.rect.y().get() + bar_rect_ffd.y().get() + bar_rect_ffd.height().get()
+        - 3.0)
+        .floor() as u32;
+    assert!(bar_y1 > bar_y0 + 4, "expected tall bar interior band");
+
+    // 1) Midpoint bar span (values 35..70): index-0 rect morphed [20..50] -> [50..90] to [35..70]
+    //    (blended red->blue, px[1] < 160), overlaid in [50..70] by excess half shrunk to [50..70].
+    //    Sample both sides of the white-haloed midpoint diamond at x=50 (`37..46` and `54..68`).
+    for (label, v0, v1) in [
+        ("left half (37..46)", 37.0, 46.0),
+        ("right half (54..68)", 54.0, 68.0),
+    ] {
+        let sx0 = px_for_val(v0);
+        let sx1 = px_for_val(v1);
+        let area = ((sx1 - sx0) * (bar_y1 - bar_y0)) as usize;
+        let ink = count_pixels_in_rect(&mid_ffd, sx0, bar_y0, sx1, bar_y1, |px| px[1] < 160);
+        assert_eq!(
+            ink, area,
+            "every pixel inside midpoint bar {label} must carry non-white blended ink (px[1] < 160), got {ink}/{area}"
+        );
+    }
+
+    // 2) Departed left region (values 20..30): must be clean white background in Morph,
+    //    whereas Fade leaves 50% red ink here!
+    let left_x0 = px_for_val(21.0);
+    let left_x1 = px_for_val(29.0);
+    let non_white_left_morph =
+        count_pixels_in_rect(&mid_ffd, left_x0, bar_y0, left_x1, bar_y1, |px| {
+            !(px[0] > 235 && px[1] > 235 && px[2] > 235)
+        });
+    assert_eq!(
+        non_white_left_morph, 0,
+        "departed left region (21..29) must be clean white background under Morph, got {non_white_left_morph} non-white px"
+    );
+    let non_white_left_fade =
+        count_pixels_in_rect(&fade_ffd, left_x0, bar_y0, left_x1, bar_y1, |px| {
+            !(px[0] > 235 && px[1] > 235 && px[2] > 235)
+        });
+    assert!(
+        non_white_left_fade > 50,
+        "falsifiability check: Fade must leave non-white ink in departed left region (got {non_white_left_fade})"
+    );
+
+    // 3) Shrunk right tail (values 75..90): excess [50..90] half shrunk 50% toward BaselineX(50)
+    //    into [50..70], leaving [75..89] 100% clean white background under Morph (whereas Fade
+    //    and unshrunk excess paint blue ink here!).
+    let right_x0 = px_for_val(75.0);
+    let right_x1 = px_for_val(89.0);
+    let non_white_right_morph =
+        count_pixels_in_rect(&mid_ffd, right_x0, bar_y0, right_x1, bar_y1, |px| {
+            !(px[0] > 235 && px[1] > 235 && px[2] > 235)
+        });
+    assert_eq!(
+        non_white_right_morph, 0,
+        "shrunk right tail (75..89) must be clean white background proving BaselineX(50) shrink, got {non_white_right_morph} non-white px"
+    );
+    let non_white_right_fade =
+        count_pixels_in_rect(&fade_ffd, right_x0, bar_y0, right_x1, bar_y1, |px| {
+            !(px[0] > 235 && px[1] > 235 && px[2] > 235)
+        });
+    assert!(
+        non_white_right_fade > 50,
+        "falsifiability check: Fade must leave non-white blue ink in right tail (got {non_white_right_fade})"
+    );
+}
+
+// ============================================================================
+// Scenario 4: stackedArea Polygon & Stroke morph + beat-0 wipe: 0 continuity
+// ============================================================================
+
+#[test]
+fn scenario4_stacked_area_equal_and_differing_categories_plus_beat0_wipe_zero() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // Differing category counts (3 -> 5) exercising resampled closed Polygon + open Path morphing.
+    let area_3 = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "area",
+            "spec": {
+                "type": "stackedArea",
+                "categories": ["2022", "2023", "2024"],
+                "series": [
+                    { "name": "Core", "values": [40.0, 50.0, 60.0], "color": "#2563eb" },
+                    { "name": "Cloud", "values": [20.0, 25.0, 30.0], "color": "#16a34a" }
+                ],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let area_5 = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "area",
+            "spec": {
+                "type": "stackedArea",
+                "categories": ["2021", "2022", "2023", "2024", "2025"],
+                "series": [
+                    { "name": "Core", "values": [30.0, 40.0, 50.0, 60.0, 70.0], "color": "#2563eb" },
+                    { "name": "Cloud", "values": [10.0, 15.0, 20.0, 25.0, 20.0], "color": "#16a34a" }
+                ],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+
+    let doc_diff = two_page_doc(360.0, 220.0, area_3.clone(), area_5);
+    let comp_diff = compile(&doc_diff.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_diff.has_errors(), "{:?}", comp_diff.diagnostics());
+    assert_eq!(
+        morph_actor_mode_for(&comp_diff, 0, 1, None, None, "area"),
+        MorphActorMode::Chart
+    );
+    let mut sess_diff = comp_diff
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_diff = sess_diff
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_diff);
+    // Blue Core band fills center-bottom without bow-tie collapse.
+    let blue_px = count_pixels_in_rect(&mid_diff, 140, 120, 220, 175, |px| {
+        px[2] > 150 && px[2] > px[0].saturating_add(40)
+    });
+    assert!(
+        blue_px > 500,
+        "resampled stackedArea Core band must remain solidly filled (got {blue_px} blue px)"
+    );
+
+    // Equal category count (3 -> 3) with changed Core height [20, 20, 20] -> [80, 80, 80] exercises
+    // equal-count Polygon<->Polygon & exact verb Path<->Path morphing directly!
+    let area_eq_lo = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "area",
+            "spec": {
+                "type": "stackedArea",
+                "categories": ["2022", "2023", "2024"],
+                "series": [{ "name": "Core", "values": [20.0, 20.0, 20.0], "color": "#2563eb" }],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let area_eq_hi = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "area",
+            "spec": {
+                "type": "stackedArea",
+                "categories": ["2022", "2023", "2024"],
+                "series": [{ "name": "Core", "values": [80.0, 80.0, 80.0], "color": "#2563eb" }],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let doc_eq_val = two_page_doc(360.0, 220.0, area_eq_lo, area_eq_hi);
+    let comp_eq_val = compile(&doc_eq_val.to_string(), &fonts, &images).unwrap();
+    let mut sess_eq_val = comp_eq_val
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_eq_val = sess_eq_val
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let node_ev = *comp_eq_val.doc().pages[0]
+        .node_by_element_id
+        .get("area")
+        .unwrap();
+    let lo_ev = comp_eq_val.layout().node(node_ev).unwrap();
+    let LaidOutNodeKind::Chart(sc_ev) = &lo_ev.kind else {
+        panic!("expected chart");
+    };
+    let ev_mid_x =
+        (lo_ev.rect.x().get() + sc_ev.plot_box.x().get() + 0.5 * sc_ev.plot_box.width().get())
+            .round() as u32;
+    let ev_y50 =
+        (lo_ev.rect.y().get() + sc_ev.plot_box.y().get() + 0.5 * sc_ev.plot_box.height().get())
+            .round() as u32;
+    let below_50 = pixel_at(&mid_eq_val, ev_mid_x, ev_y50 + 8);
+    let above_50 = pixel_at(&mid_eq_val, ev_mid_x, ev_y50.saturating_sub(8));
+    assert!(
+        below_50[2] > below_50[0].saturating_add(40),
+        "equal-count stackedArea must be filled just below midpoint y=50, got {below_50:?}"
+    );
+    assert!(
+        above_50[0] > 235 && above_50[1] > 235 && above_50[2] > 235,
+        "equal-count stackedArea must be clean above midpoint y=50, got {above_50:?}"
+    );
+
+    // Beat-0 wipe: 0 on to_state: outgoing stackedArea shrinks toward BaselineY and converges cleanly.
+    let doc_eq = two_page_doc(360.0, 220.0, area_3.clone(), area_3);
+    let comp_eq = compile(&doc_eq.to_string(), &fonts, &images).unwrap();
+    let wipe_zero_to = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::ChartRole {
+                id: "area".to_owned(),
+                role: ChartRole::Data,
+            },
+            opacity: None,
+            transform: None,
+            wipe: Some(WipeReveal {
+                progress: 0.0,
+                bounds: WipeBounds::PlotBox,
+            }),
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        morph_actor_mode_for(&comp_eq, 0, 1, None, Some(&wipe_zero_to), "area"),
+        MorphActorMode::Chart
+    );
+    let mut sess_eq = comp_eq
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let f_mid = sess_eq
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: Some(wipe_zero_to.clone()),
+            },
+        )
+        .unwrap();
+    let f_near1 = sess_eq
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.99,
+                from_state: None,
+                to_state: Some(wipe_zero_to.clone()),
+            },
+        )
+        .unwrap();
+    let f1 = sess_eq
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 1.0,
+                from_state: None,
+                to_state: Some(wipe_zero_to),
+            },
+        )
+        .unwrap();
+    // At p=0.5, top region (y=60..90 where Cloud sat at y=60..80% of plot height) must be empty
+    // because BaselineY scaling shrunk the bands down to 50% height toward the bottom baseline!
+    let top_green = count_pixels_in_rect(&f_mid, 100, 50, 260, 85, |px| {
+        px[1] > px[0].saturating_add(15) && px[1] > px[2].saturating_add(15)
+    });
+    assert_eq!(
+        top_green, 0,
+        "beat-0 wipe:0 stackedArea must shrink down toward BaselineY at p=0.5"
+    );
+    let bottom_blue = count_pixels_in_rect(&f_mid, 100, 145, 260, 185, |px| {
+        px[2] > px[0].saturating_add(15)
+    });
+    assert!(
+        bottom_blue > 200,
+        "shrunk stackedArea band near BaselineY must remain visible at p=0.5 (got {bottom_blue})"
+    );
+    // Inside plot_box interior, outgoing stackedArea converges tightly to p=1.0 (zero pop!),
+    // and whole-frame mean abs diff (including axis tick baseline snapping) stays < 0.5.
+    let node_area = *comp_eq.doc().pages[0]
+        .node_by_element_id
+        .get("area")
+        .unwrap();
+    let lo_area = comp_eq.layout().node(node_area).unwrap();
+    let LaidOutNodeKind::Chart(sc_area) = &lo_area.kind else {
+        panic!("expected chart");
+    };
+    let pb_x0 = (lo_area.rect.x().get() + sc_area.plot_box.x().get()) as u32;
+    let pb_y0 = (lo_area.rect.y().get() + sc_area.plot_box.y().get()) as u32;
+    let pb_x1 = (lo_area.rect.x().get()
+        + sc_area.plot_box.x().get()
+        + sc_area.plot_box.width().get()) as u32;
+    let pb_y1 = (lo_area.rect.y().get()
+        + sc_area.plot_box.y().get()
+        + sc_area.plot_box.height().get()) as u32;
+    let plot_diff = max_channel_diff_in_rect(&f_near1, &f1, pb_x0, pb_y0, pb_x1, pb_y1);
+    assert!(
+        plot_diff.0 <= 10 && mean_abs_diff(&f_near1, &f1) < 0.5,
+        "beat-0 wipe:0 must converge smoothly at p=0.99 -> p=1.0 (plot_diff={plot_diff:?}, mean={})",
+        mean_abs_diff(&f_near1, &f1)
+    );
+}
+
+// ============================================================================
+// Scenario 5: scatter <-> bubble, TriangleUp <-> TriangleDown, bar <-> lollipop
+// ============================================================================
+
+#[test]
+fn scenario5_scatter_to_bubble_and_triangle_up_to_down_non_collapse() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // Direct unit test falsifying naive shift=0 collapse on TriangleUp <-> TriangleDown!
+    let tri_up = vec![(0.0, -10.0), (8.66, 5.0), (-8.66, 5.0)];
+    let mut tri_down = vec![(0.0, 10.0), (-8.66, -5.0), (8.66, -5.0)];
+    align_closed_winding(&tri_up, &mut tri_down);
+    let shift = best_cyclic_shift(&tri_up, &tri_down);
+    assert_ne!(
+        shift, 0,
+        "opposite triangles must pick non-zero cyclic shift"
+    );
+    let (tail, head) = tri_down.split_at(shift);
+    let mid_tri: Vec<(f64, f64)> = tri_up
+        .iter()
+        .zip(head.iter().chain(tail.iter()))
+        .map(|(&(ax, ay), &(bx, by))| (0.5 * (ax + bx), 0.5 * (ay + by)))
+        .collect();
+    assert!(
+        signed_area(&mid_tri).abs() > 0.5 * signed_area(&tri_up).abs(),
+        "TriangleUp <-> TriangleDown midpoint must preserve large non-zero area"
+    );
+    // Also verify resampled polygon path preserves perimeter & non-collapse.
+    let res = resample_closed_polygon(&tri_up, 64).unwrap();
+    assert_eq!(res.len(), 64);
+
+    // 1. Single-series labeled scatter (Circle) -> single-series labeled bubble (Circle)
+    let scatter_p = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "xy",
+            "spec": {
+                "type": "scatter",
+                "series": [{
+                    "name": "Firms",
+                    "color": "#ff0000",
+                    "shape": "circle",
+                    "points": [{ "x": 20.0, "y": 20.0, "label": "Acme" }]
+                }],
+                "xLim": [0.0, 100.0],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let bubble_p = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "xy",
+            "spec": {
+                "type": "bubble",
+                "series": [{
+                    "name": "Portfolio",
+                    "color": "#0000ff",
+                    "points": [{ "x": 80.0, "y": 80.0, "size": 100.0, "label": "Acme" }]
+                }],
+                "xLim": [0.0, 100.0],
+                "yLim": [0.0, 100.0],
+                "fillOpacity": 1.0
+            }
+        }
+    });
+    let doc_sb = two_page_doc(360.0, 220.0, scatter_p, bubble_p);
+    let comp_sb = compile(&doc_sb.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_sb.has_errors(), "{:?}", comp_sb.diagnostics());
+
+    let node_a = *comp_sb.doc().pages[0].node_by_element_id.get("xy").unwrap();
+    let node_b = *comp_sb.doc().pages[1].node_by_element_id.get("xy").unwrap();
+    let lo_a = comp_sb.layout().node(node_a).unwrap();
+    let lo_b = comp_sb.layout().node(node_b).unwrap();
+    let (LaidOutNodeKind::Chart(sc_a), LaidOutNodeKind::Chart(sc_b)) = (&lo_a.kind, &lo_b.kind)
+    else {
+        panic!("expected charts");
+    };
+    let find_first_circle = |sc: &ChartScene, ox: f32, oy: f32| -> (f32, f32) {
+        for p in &sc.primitives {
+            if let ChartPrimitive::ClipRect { children, .. } = p {
+                for c in children {
+                    if let ChartPrimitive::Tagged {
+                        tag:
+                            ChartTag::Target {
+                                target: ChartTarget::XyPoint { .. },
+                                ..
+                            },
+                        children: leaves,
+                    } = c
+                    {
+                        for l in leaves {
+                            if let ChartPrimitive::Circle { center, .. } = l {
+                                return (ox + center.x.get(), oy + center.y.get());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        panic!("expected XyPoint Circle");
+    };
+    let c_a = find_first_circle(sc_a, lo_a.rect.x().get(), lo_a.rect.y().get());
+    let c_b = find_first_circle(sc_b, lo_b.rect.x().get(), lo_b.rect.y().get());
+    let mid_cx = (0.5 * (c_a.0 + c_b.0)).round() as u32;
+    let mid_cy = (0.5 * (c_a.1 + c_b.1)).round() as u32;
+
+    let mut sess_sb = comp_sb
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_sb = sess_sb
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let cpx = pixel_at(&mid_sb, mid_cx, mid_cy);
+    assert!(
+        (i32::from(cpx[0]) - 128).abs() <= 6 && cpx[1] <= 6 && (i32::from(cpx[2]) - 128).abs() <= 6,
+        "scatter <-> bubble must morph Circle<->Circle to purple midpoint at ({mid_cx},{mid_cy}), got {cpx:?}"
+    );
+
+    // 2. End-to-end raster test: scatter TriangleUp -> TriangleDown at identical (50, 50)
+    let tri_scatter = |shape: &str| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "tri",
+                "spec": {
+                    "type": "scatter",
+                    "series": [{
+                        "name": "S",
+                        "color": "#dc2626",
+                        "shape": shape,
+                        "points": [{ "x": 50.0, "y": 50.0, "label": "P1" }]
+                    }],
+                    "xLim": [0.0, 100.0],
+                    "yLim": [0.0, 100.0]
+                }
+            }
+        })
+    };
+    let doc_tri = two_page_doc(
+        320.0,
+        220.0,
+        tri_scatter("triangleUp"),
+        tri_scatter("triangleDown"),
+    );
+    let comp_tri = compile(&doc_tri.to_string(), &fonts, &images).unwrap();
+    let mut sess_tri = comp_tri
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let mid_tri_frame = sess_tri
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let red_px = count_pixels_in_rect(&mid_tri_frame, 0, 0, 640, 440, |px| {
+        px[0] > 180 && px[1] < 100 && px[2] < 100
+    });
+    assert!(
+        red_px >= 40,
+        "TriangleUp <-> TriangleDown must retain substantial painted red area at p=0.5 (got {red_px}px)"
+    );
+}
+
+#[test]
+fn scenario5_bar_to_lollipop_and_lollipop_to_lollipop() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let bar_page = |style: &str, v0: f64, color: &str| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "bl",
+                "spec": {
+                    "type": "timelineBars",
+                    "style": style,
+                    "categories": ["Alpha", "Beta"],
+                    "values": [v0, 40.0],
+                    "actualColor": color,
+                    "yLim": [0.0, 100.0]
+                }
+            }
+        })
+    };
+
+    // 1. lollipop <-> lollipop: stem Line + dot Circle morph directly.
+    let doc_ll = two_page_doc(
+        320.0,
+        220.0,
+        bar_page("lollipop", 20.0, "#ff0000"),
+        bar_page("lollipop", 80.0, "#0000ff"),
+    );
+    let comp_ll = compile(&doc_ll.to_string(), &fonts, &images).unwrap();
+    let mut sess_ll = comp_ll
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_ll = sess_ll
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let node_a = *comp_ll.doc().pages[0].node_by_element_id.get("bl").unwrap();
+    let node_b = *comp_ll.doc().pages[1].node_by_element_id.get("bl").unwrap();
+    let (LaidOutNodeKind::Chart(sa), LaidOutNodeKind::Chart(sb)) = (
+        &comp_ll.layout().node(node_a).unwrap().kind,
+        &comp_ll.layout().node(node_b).unwrap().kind,
+    ) else {
+        panic!("expected charts");
+    };
+    let find_dot = |sc: &ChartScene| -> (f32, f32) {
+        for p in &sc.primitives {
+            if let ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index: 0 },
+                        part: ChartPart::Marker,
+                        ..
+                    },
+                children,
+            } = p
+                && let Some(ChartPrimitive::Circle { center, .. }) = children.first()
+            {
+                return (center.x.get(), center.y.get());
+            }
+        }
+        panic!("expected lollipop dot");
+    };
+    let d_a = find_dot(sa);
+    let d_b = find_dot(sb);
+    let dmx = (0.5 * (d_a.0 + d_b.0)).round() as u32;
+    let dmy = (0.5 * (d_a.1 + d_b.1)).round() as u32;
+    let dot_px = pixel_at(&mid_ll, dmx, dmy);
+    assert!(
+        (i32::from(dot_px[0]) - 128).abs() <= 10
+            && dot_px[1] <= 12
+            && (i32::from(dot_px[2]) - 128).abs() <= 10,
+        "lollipop <-> lollipop dot must morph Circle<->Circle to purple at ({dmx},{dmy}), got {dot_px:?}"
+    );
+
+    // 2. bar <-> lollipop: bar Rect pairs with dot Circle via cross-kind centroid crossfade,
+    //    and stem Line grows from BaselineY behind the dot!
+    let doc_bl = two_page_doc(
+        320.0,
+        220.0,
+        bar_page("bar", 80.0, "#ff0000"),
+        bar_page("lollipop", 80.0, "#0000ff"),
+    );
+    let comp_bl = compile(&doc_bl.to_string(), &fonts, &images).unwrap();
+    let mut sess_bl = comp_bl
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_bl = sess_bl
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_bl);
+    // Midpoint between bar Rect centroid (~y for val=40) and dot Circle center (~y for val=80)
+    // sits at ~y for val=60, where cross-kind centroid crossfade paints blended ink!
+    let bar_rect =
+        find_chart_target_rect(&comp_bl, 0, "bl", &ChartTarget::Bar { category_index: 0 });
+    let bar_cy = bar_rect.y().get() + 0.5 * bar_rect.height().get();
+    let dot_y_b = bar_rect.y().get(); // top of bar == value 80 dot center!
+    let cross_cx = (bar_rect.x().get() + 0.5 * bar_rect.width().get()).round() as u32;
+    let cross_cy = (0.5 * (bar_cy + dot_y_b)).round() as u32;
+    let cross_px = pixel_at(&mid_bl, cross_cx, cross_cy);
+    assert!(
+        cross_px[0] > 100 && cross_px[2] > 100 && cross_px[1] < 180,
+        "bar <-> lollipop must crossfade bar Rect and dot Circle at midpoint centroid ({cross_cx},{cross_cy}), got {cross_px:?}"
+    );
+    // Right above the baseline (value ~5, well below the gliding bar's bottom edge ~value 20!),
+    // the entering LollipopStem Line grown from BaselineY to 50% height MUST be visibly tinted
+    // on the centerline while white 10px to the side!
+    let stem_y = (bar_rect.y().get() + bar_rect.height().get() - 8.0).round() as u32;
+    let stem_blue = count_pixels_in_rect(
+        &mid_bl,
+        cross_cx.saturating_sub(2),
+        stem_y.saturating_sub(4),
+        cross_cx + 3,
+        stem_y + 4,
+        |px| px[2] > px[0].saturating_add(20),
+    );
+    assert!(
+        stem_blue >= 4,
+        "entering lollipop stem must grow from BaselineY at ({cross_cx},{stem_y}), got {stem_blue} blue px"
+    );
+    let side_px = pixel_at(&mid_bl, cross_cx + 12, stem_y);
+    assert!(
+        side_px[0] > 240 && side_px[1] > 240 && side_px[2] > 240,
+        "beside lollipop stem near baseline must be clean white, got {side_px:?}"
+    );
+}
+
+// ============================================================================
+// Scenario 6: Line series Path<->Path, emphasis z-order, style crossfade,
+//             gapMode: "break", multi-marker center scaling, paired stroke_reveal: 0
+// ============================================================================
+
+#[test]
+fn scenario6_line_series_emphasis_style_breaks_markers_and_stroke_reveal_zero() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Muted red series (with circle markers) crossing Primary blue series + Solid->Dashed +
+    //    differing category count (4 -> 6) smooth spline resampling!
+    let lines_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "ln",
+            "spec": {
+                "type": "multiScenarioLines",
+                "interpolation": "smooth",
+                "categories": ["A", "B", "C", "D"],
+                "series": [
+                    {
+                        "name": "PrimaryLine",
+                        "values": [50.0, 50.0, 50.0, 50.0],
+                        "color": "#0000ff",
+                        "emphasis": "primary",
+                        "marker": "none",
+                        "lineStyle": "solid"
+                    },
+                    {
+                        "name": "SecondaryLine",
+                        "values": [35.0, 45.0, 60.0, 70.0],
+                        "color": "#16a34a",
+                        "emphasis": "secondary",
+                        "lineStyle": "solid"
+                    },
+                    {
+                        "name": "MutedLine",
+                        "values": [20.0, 50.0, 50.0, 80.0],
+                        "color": "#ff0000",
+                        "emphasis": "muted",
+                        "marker": "circle",
+                        "lineStyle": "solid"
+                    }
+                ],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let lines_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "ln",
+            "spec": {
+                "type": "multiScenarioLines",
+                "interpolation": "smooth",
+                "categories": ["A", "B", "C", "D", "E", "F"],
+                "series": [
+                    {
+                        "name": "PrimaryLine",
+                        "values": [50.0, 50.0, 50.0, 50.0, 50.0, 50.0],
+                        "color": "#0000ff",
+                        "emphasis": "primary",
+                        "marker": "none",
+                        "lineStyle": "dashed"
+                    },
+                    {
+                        "name": "SecondaryLine",
+                        "values": [35.0, 42.0, 50.0, 58.0, 65.0, 70.0],
+                        "color": "#16a34a",
+                        "emphasis": "secondary",
+                        "lineStyle": "solid"
+                    },
+                    {
+                        "name": "MutedLine",
+                        "values": [20.0, 50.0, 50.0, 50.0, 50.0, 80.0],
+                        "color": "#ff0000",
+                        "emphasis": "muted",
+                        "marker": "circle",
+                        "lineStyle": "solid"
+                    }
+                ],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let doc_ln = two_page_doc(360.0, 220.0, lines_a, lines_b);
+    let comp_ln = compile(&doc_ln.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_ln.has_errors(), "{:?}", comp_ln.diagnostics());
+    let mut sess_ln = comp_ln
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let mid_ln = sess_ln
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_ln);
+
+    // At y == 50% of plot height (crossing of Muted red markers and Primary blue stroke),
+    // verify BOTH:
+    // 1) Exact MutedLine marker crossings on y = 50 have Primary blue painted ABOVE Muted red
+    //    (zero red-dominant centerline pixels at the crossing, Primary blue dominates, while
+    //    red marker petals remain clearly visible above/below the 2pt Primary stroke at 2x scale).
+    // 2) Along y_mid, Solid -> Dashed cross-fade renders BOTH solid dash-overlap pixels
+    //    (`px[2] > 230 && px[0] < 30`) AND half-blended dash-gap pixels
+    //    (`px[2] > 230 && px[0] > 90 && px[0] < 170`).
+    let scale_ln = 2.0_f32;
+    let node_ln_a = *comp_ln.doc().pages[0].node_by_element_id.get("ln").unwrap();
+    let node_ln_b = *comp_ln.doc().pages[1].node_by_element_id.get("ln").unwrap();
+    let lo_ln = comp_ln.layout().node(node_ln_a).unwrap();
+    let lo_ln_b = comp_ln.layout().node(node_ln_b).unwrap();
+    let LaidOutNodeKind::Chart(sc_ln) = &lo_ln.kind else {
+        panic!("expected chart");
+    };
+    let LaidOutNodeKind::Chart(sc_ln_b) = &lo_ln_b.kind else {
+        panic!("expected chart");
+    };
+    let y_mid =
+        ((lo_ln.rect.y().get() + sc_ln.plot_box.y().get() + 0.5 * sc_ln.plot_box.height().get())
+            * scale_ln)
+            .round() as u32;
+    let extract_muted_markers = |lo_rect: Rect, sc: &ChartScene| -> Vec<(f32, f32)> {
+        let mut pts = Vec::new();
+        for p in &sc.primitives {
+            if let ChartPrimitive::ClipRect { children, .. } = p {
+                for c in children {
+                    if let ChartPrimitive::Tagged {
+                        tag:
+                            ChartTag::Target {
+                                target: ChartTarget::Series { series_index: 2 },
+                                part: ChartPart::Marker,
+                                ..
+                            },
+                        children: leaves,
+                    } = c
+                    {
+                        for leaf in leaves {
+                            if let ChartPrimitive::Circle { center, .. } = leaf {
+                                pts.push((
+                                    (lo_rect.x().get() + center.x.get()) * scale_ln,
+                                    (lo_rect.y().get() + center.y.get()) * scale_ln,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pts
+    };
+    let muted_a = extract_muted_markers(lo_ln.rect, sc_ln);
+    let muted_b = extract_muted_markers(lo_ln_b.rect, sc_ln_b);
+    assert!(
+        muted_a.len() >= 4 && muted_b.len() >= 6,
+        "expected MutedLine circle markers on both endpoints (a={}, b={})",
+        muted_a.len(),
+        muted_b.len()
+    );
+    // Markers at index 1 and 2 lie on y = 50 on both endpoints -> morphed midpoints sit directly
+    // on y_mid under the Primary blue stroke.
+    let mut blue_dominant_crossings = 0_usize;
+    for idx in [1_usize, 2_usize] {
+        let mx = (0.5 * (muted_a[idx].0 + muted_b[idx].0)).round() as u32;
+        let my = (0.5 * (muted_a[idx].1 + muted_b[idx].1)).round() as u32;
+        assert!(
+            my.abs_diff(y_mid) <= 2,
+            "MutedLine marker {idx} must cross y_mid={y_mid} (got my={my})"
+        );
+        // Confirm the MutedLine red marker petals actually occupy (mx, y_mid ± 4) off-centerline.
+        let red_marker_off_center = count_pixels_in_rect(
+            &mid_ln,
+            mx.saturating_sub(4),
+            y_mid.saturating_sub(6),
+            mx + 5,
+            y_mid + 7,
+            |px| px[0] > px[2].saturating_add(40),
+        );
+        assert!(
+            red_marker_off_center >= 8,
+            "expected visible MutedLine red marker around crossing ({mx},{y_mid}), got {red_marker_off_center} red px"
+        );
+        // Right on the centerline across the marker crossing, Muted red must NEVER dominate!
+        let red_on_crossing_center = count_pixels_in_rect(
+            &mid_ln,
+            mx.saturating_sub(3),
+            y_mid,
+            mx + 4,
+            y_mid + 1,
+            |px| px[0] > px[2].saturating_add(40),
+        );
+        assert_eq!(
+            red_on_crossing_center, 0,
+            "Muted red marker must never paint above Primary blue centerline at crossing ({mx},{y_mid})"
+        );
+        let crossing_px = pixel_at(&mid_ln, mx, y_mid);
+        if crossing_px[2] > crossing_px[0].saturating_add(40) {
+            blue_dominant_crossings += 1;
+        }
+    }
+    assert!(
+        blue_dominant_crossings >= 1,
+        "Primary blue must dominate (px[2] > px[0] + 40) at a MutedLine marker crossing on y_mid={y_mid}"
+    );
+
+    let plot_x0 = ((lo_ln.rect.x().get() + sc_ln.plot_box.x().get() + 4.0) * scale_ln) as u32;
+    let plot_x1 = ((lo_ln.rect.x().get() + sc_ln.plot_box.x().get() + sc_ln.plot_box.width().get()
+        - 4.0)
+        * scale_ln) as u32;
+    let solid_dash_overlap =
+        count_pixels_in_rect(&mid_ln, plot_x0, y_mid, plot_x1, y_mid + 1, |px| {
+            px[2] > 230 && px[0] < 30
+        });
+    let half_blended_dash_gap =
+        count_pixels_in_rect(&mid_ln, plot_x0, y_mid, plot_x1, y_mid + 1, |px| {
+            px[2] > 230 && px[0] > 90 && px[0] < 170
+        });
+    assert!(
+        solid_dash_overlap >= 160 && half_blended_dash_gap >= 20,
+        "Solid->Dashed cross-fade along y_mid must render both solid dash overlaps (>=160, got {solid_dash_overlap}) and half-blended dash gaps (>=20, got {half_blended_dash_gap})"
+    );
+
+    // 2. gapMode: "break" multi-Path series + unmatched multi-marker per-point Center(pt_i) scaling!
+    let gap_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "gap",
+            "spec": {
+                "type": "multiScenarioLines",
+                "gapMode": "break",
+                "categories": ["C0", "C1", "C2", "C3", "C4"],
+                "series": [
+                    { "name": "Broken", "values": [20.0, 40.0, null, 60.0, 80.0], "color": "#2563eb" }
+                ],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let gap_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "gap",
+            "spec": {
+                "type": "multiScenarioLines",
+                "gapMode": "break",
+                "categories": ["C0", "C1", "C2", "C3", "C4"],
+                "series": [
+                    { "name": "Broken", "values": [25.0, 45.0, 55.0, 65.0, 85.0], "color": "#2563eb" },
+                    { "name": "Entering", "values": [85.0, null, null, null, 15.0], "color": "#dc2626", "marker": "circle" }
+                ],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let doc_gap = two_page_doc(360.0, 220.0, gap_a, gap_b);
+    let comp_gap = compile(&doc_gap.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_gap.has_errors(), "{:?}", comp_gap.diagnostics());
+    let mut sess_gap = comp_gap
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_gap = sess_gap
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Locate Entering series's second marker center (at C4, value 15, far right bottom):
+    // If all markers wrongly scaled around marker 0 (C0, value 85, far left top), marker 1 would
+    // slide ~25px toward top-left! Verify red ink sits right at marker 1's own center!
+    let node_gb = *comp_gap.doc().pages[1]
+        .node_by_element_id
+        .get("gap")
+        .unwrap();
+    let lo_gb = comp_gap.layout().node(node_gb).unwrap();
+    let LaidOutNodeKind::Chart(sc_gb) = &lo_gb.kind else {
+        panic!("expected chart");
+    };
+    let mut entering_centers = Vec::new();
+    for p in &sc_gb.primitives {
+        if let ChartPrimitive::ClipRect { children, .. } = p {
+            for c in children {
+                if let ChartPrimitive::Tagged {
+                    tag:
+                        ChartTag::Target {
+                            target: ChartTarget::Series { series_index: 1 },
+                            part: ChartPart::Marker,
+                            ..
+                        },
+                    children: leaves,
+                } = c
+                {
+                    for l in leaves {
+                        if let ChartPrimitive::Circle { center, .. } = l {
+                            entering_centers.push((
+                                lo_gb.rect.x().get() + center.x.get(),
+                                lo_gb.rect.y().get() + center.y.get(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(entering_centers.len(), 2);
+    let (m1x, m1y) = (
+        entering_centers[1].0.round() as u32,
+        entering_centers[1].1.round() as u32,
+    );
+    let red_at_m1 = count_pixels_in_rect(
+        &mid_gap,
+        m1x.saturating_sub(2),
+        m1y.saturating_sub(2),
+        m1x + 3,
+        m1y + 3,
+        |px| px[0] > 180 && px[0] > px[2].saturating_add(30),
+    );
+    assert!(
+        red_at_m1 >= 4,
+        "entering marker 1 must scale around its own Center ({m1x},{m1y}), found {red_at_m1} red px"
+    );
+
+    // 3. xyLines with paired stroke_reveal: 0 on to_state hides both stroke AND markers without pop.
+    let xy_lines = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "xyl",
+            "spec": {
+                "type": "xyLines",
+                "series": [{
+                    "name": "Curve",
+                    "color": "#dc2626",
+                    "marker": "circle",
+                    "points": [
+                        { "x": 10.0, "y": 20.0 },
+                        { "x": 50.0, "y": 75.0 },
+                        { "x": 90.0, "y": 40.0 }
+                    ]
+                }],
+                "xLim": [0.0, 100.0],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let doc_xy = two_page_doc(340.0, 220.0, xy_lines.clone(), xy_lines);
+    let comp_xy = compile(&doc_xy.to_string(), &fonts, &images).unwrap();
+    let sr_zero = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "xyl".to_owned(),
+                target: ChartTarget::Series { series_index: 0 },
+                part: Some(ChartPart::Stroke),
+            },
+            opacity: None,
+            transform: None,
+            wipe: None,
+            stroke_reveal: Some(StrokeReveal {
+                progress: 0.0,
+                fill_mode: None,
+                order: None,
+            }),
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        morph_actor_mode_for(&comp_xy, 0, 1, None, Some(&sr_zero), "xyl"),
+        MorphActorMode::Chart
+    );
+    let mut sess_xy = comp_xy
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let f_xy_near1 = sess_xy
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.99,
+                from_state: None,
+                to_state: Some(sr_zero.clone()),
+            },
+        )
+        .unwrap();
+    let f_xy_1 = sess_xy
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 1.0,
+                from_state: None,
+                to_state: Some(sr_zero),
+            },
+        )
+        .unwrap();
+    let node_xy = *comp_xy.doc().pages[0]
+        .node_by_element_id
+        .get("xyl")
+        .unwrap();
+    let lo_xy = comp_xy.layout().node(node_xy).unwrap();
+    let LaidOutNodeKind::Chart(sc_xy) = &lo_xy.kind else {
+        panic!("expected chart");
+    };
+    let xy_x0 = (lo_xy.rect.x().get() + sc_xy.plot_box.x().get()) as u32;
+    let xy_y0 = (lo_xy.rect.y().get() + sc_xy.plot_box.y().get()) as u32;
+    let xy_x1 =
+        (lo_xy.rect.x().get() + sc_xy.plot_box.x().get() + sc_xy.plot_box.width().get()) as u32;
+    let xy_y1 =
+        (lo_xy.rect.y().get() + sc_xy.plot_box.y().get() + sc_xy.plot_box.height().get()) as u32;
+    let xy_plot_diff = max_channel_diff_in_rect(&f_xy_near1, &f_xy_1, xy_x0, xy_y0, xy_x1, xy_y1);
+    assert!(
+        xy_plot_diff.0 <= 10 && mean_abs_diff(&f_xy_near1, &f_xy_1) < 0.5,
+        "paired stroke_reveal:0 must hide both stroke and markers with zero pop at p=1 (plot_diff={xy_plot_diff:?}, mean={})",
+        mean_abs_diff(&f_xy_near1, &f_xy_1)
+    );
+}
+
+// ============================================================================
+// Scenario 7: Treemap / GroupedTreemap, Sankey + SankeyStage, Pie <-> Donut
+// ============================================================================
+
+#[test]
+fn scenario7_treemap_and_grouped_treemap_squarified_and_columns() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // Flat treemap with sort: "descending" where Alpha and Beta swap rank across slides!
+    let tm_page = |a_val: f64, b_val: f64| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "tm",
+                "spec": {
+                    "type": "treemap",
+                    "sort": "descending",
+                    "items": [
+                        { "label": "Alpha", "value": a_val, "color": "#ff0000" },
+                        { "label": "Beta", "value": b_val, "color": "#0000ff" }
+                    ]
+                }
+            }
+        })
+    };
+    let doc_tm = two_page_doc(320.0, 200.0, tm_page(80.0, 20.0), tm_page(20.0, 80.0));
+    let comp_tm = compile(&doc_tm.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_tm.has_errors(), "{:?}", comp_tm.diagnostics());
+
+    let ra = find_chart_target_rect(
+        &comp_tm,
+        0,
+        "tm",
+        &ChartTarget::Tile {
+            group_index: None,
+            item_index: 0,
+        },
+    );
+    let rb = find_chart_target_rect(
+        &comp_tm,
+        1,
+        "tm",
+        &ChartTarget::Tile {
+            group_index: None,
+            item_index: 0,
+        },
+    );
+    assert!(
+        (ra.x().get() - rb.x().get()).abs() > 80.0,
+        "sort:descending must flip Alpha's horizontal position across slides"
+    );
+
+    let mut sess_tm = comp_tm
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_tm = sess_tm
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Alpha (item 0) morphs from left (width ~80%) to right (width ~20%): at p=0.5, midpoint rect
+    // sits centered horizontally with pure red fill (not purple blended with Beta!).
+    let mid_x = (0.5 * (ra.x().get() + rb.x().get()) + 0.25 * (ra.width().get() + rb.width().get()))
+        .round() as u32;
+    let mid_y = (ra.y().get() + 0.8 * ra.height().get()).round() as u32;
+    let px = pixel_at(&mid_tm, mid_x, mid_y);
+    assert!(
+        px[0] > 200 && px[1] < 40 && px[2] < 40,
+        "treemap tile Alpha must morph geometrically as red to ({mid_x},{mid_y}), got {px:?}"
+    );
+
+    // GroupedTreemap in both squarified and columns modes: group frame strictly behind child tiles!
+    let gtm_page = |tiling: &str, v1: f64, v2: f64| {
+        json!({
+            "type": "box",
+            "width": 360.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "gtm",
+                "spec": {
+                    "type": "groupedTreemap",
+                    "tiling": tiling,
+                    "sort": "descending",
+                    "showGroupTotals": tiling == "columns",
+                    "groups": [
+                        {
+                            "label": "EMEA",
+                            "color": "#2563eb",
+                            "items": [
+                                { "label": "UK", "value": v1 },
+                                { "label": "DE", "value": v2 }
+                            ]
+                        },
+                        {
+                            "label": "APAC",
+                            "color": "#16a34a",
+                            "items": [
+                                { "label": "JP", "value": v2 },
+                                { "label": "AU", "value": v1 }
+                            ]
+                        }
+                    ]
+                }
+            }
+        })
+    };
+    for tiling in ["squarified", "columns"] {
+        let doc_g = two_page_doc(
+            360.0,
+            220.0,
+            gtm_page(tiling, 60.0, 20.0),
+            gtm_page(tiling, 25.0, 75.0),
+        );
+        let comp_g = compile(&doc_g.to_string(), &fonts, &images).unwrap();
+        assert!(!comp_g.has_errors(), "{:?}", comp_g.diagnostics());
+        let mut sess_g = comp_g
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            })
+            .unwrap();
+        let mid_g = sess_g
+            .render_transition(
+                &page_id("p1"),
+                &page_id("p2"),
+                &TransitionSpec {
+                    kind: TransitionKind::Morph {},
+                    progress: 0.5,
+                    from_state: None,
+                    to_state: None,
+                },
+            )
+            .unwrap();
+        assert_all_opaque(&mid_g);
+        let blue_tiles =
+            count_pixels_in_rect(&mid_g, 0, 0, 360, 220, |px| px[2] > 180 && px[0] < 90);
+        let green_tiles =
+            count_pixels_in_rect(&mid_g, 0, 0, 360, 220, |px| px[1] > 130 && px[0] < 80);
+        assert!(
+            blue_tiles > 1000 && green_tiles > 1000,
+            "groupedTreemap ({tiling}) child tiles must paint strictly above group frames (blue={blue_tiles}, green={green_tiles})"
+        );
+    }
+}
+
+#[test]
+fn scenario7_sankey_ribbons_and_virtual_sankey_stage_override() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let sankey_page = |v_top: f64, v_bot: f64| {
+        json!({
+            "type": "box",
+            "width": 360.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "sk",
+                "spec": {
+                    "type": "sankey",
+                    "stages": [
+                        {
+                            "label": "Input",
+                            "nodes": [
+                                { "id": "rev", "label": "Revenue", "color": "#2563eb" }
+                            ]
+                        },
+                        {
+                            "label": "Split",
+                            "nodes": [
+                                { "id": "cost", "label": "COGS", "color": "#dc2626" },
+                                { "id": "gp", "label": "Profit", "color": "#16a34a" }
+                            ]
+                        }
+                    ],
+                    "links": [
+                        { "source": "rev", "target": "cost", "value": v_top },
+                        { "source": "rev", "target": "gp", "value": v_bot }
+                    ],
+                    "fillOpacity": 0.45
+                }
+            }
+        })
+    };
+
+    let doc_sk = two_page_doc(
+        360.0,
+        220.0,
+        sankey_page(30.0, 70.0),
+        sankey_page(70.0, 30.0),
+    );
+    let comp_sk = compile(&doc_sk.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_sk.has_errors(), "{:?}", comp_sk.diagnostics());
+    assert_eq!(
+        morph_actor_mode_for(&comp_sk, 0, 1, None, None, "sk"),
+        MorphActorMode::Chart
+    );
+
+    // Hide entire Stage 1 via virtual `ChartTarget::SankeyStage { stage_index: 1 }` on to_state!
+    let hide_stage1 = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "sk".to_owned(),
+                target: ChartTarget::SankeyStage { stage_index: 1 },
+                part: None,
+            },
+            opacity: Some(0.0),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        morph_actor_mode_for(&comp_sk, 0, 1, None, Some(&hide_stage1), "sk"),
+        MorphActorMode::Chart
+    );
+
+    let mut sess_sk = comp_sk
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let f_rest_mid = sess_sk
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let f_stage_hidden_mid = sess_sk
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: Some(hide_stage1.clone()),
+            },
+        )
+        .unwrap();
+    let f_stage_hidden_near1 = sess_sk
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.99,
+                from_state: None,
+                to_state: Some(hide_stage1.clone()),
+            },
+        )
+        .unwrap();
+    let f_stage_hidden_1 = sess_sk
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 1.0,
+                from_state: None,
+                to_state: Some(hide_stage1),
+            },
+        )
+        .unwrap();
+
+    // Locate the actual SankeyNode Shape Rect for "cost" (distinct from targets() union with label).
+    let node_sk_a = *comp_sk.doc().pages[0].node_by_element_id.get("sk").unwrap();
+    let lo_sk_a = comp_sk.layout().node(node_sk_a).unwrap();
+    let LaidOutNodeKind::Chart(sc_sk_a) = &lo_sk_a.kind else {
+        panic!("expected sankey chart");
+    };
+    let mut cogs_shape_rect = None;
+    for p in &sc_sk_a.primitives {
+        if let ChartPrimitive::Tagged {
+            tag:
+                ChartTag::Target {
+                    target: ChartTarget::SankeyNode { node_id },
+                    part: ChartPart::Shape,
+                    ..
+                },
+            children,
+        } = p
+            && node_id == "cost"
+            && let Some(ChartPrimitive::Rect { rect, .. }) = children.first()
+        {
+            cogs_shape_rect = Some(*rect);
+        }
+    }
+    let cogs_rect = cogs_shape_rect.expect("expected SankeyNode cost Shape Rect");
+    let rx = (lo_sk_a.rect.x().get() + cogs_rect.x().get() + 0.5 * cogs_rect.width().get()).round()
+        as u32;
+    let ry = (lo_sk_a.rect.y().get() + cogs_rect.y().get() + 0.5 * cogs_rect.height().get()).round()
+        as u32;
+    let rest_px = pixel_at(&f_rest_mid, rx, ry);
+    let hid_px = pixel_at(&f_stage_hidden_mid, rx, ry);
+    assert!(
+        rest_px[0] > 180 && rest_px[1] < 80,
+        "expected red COGS node in resting morph at ({rx},{ry}), got {rest_px:?}"
+    );
+    assert!(
+        hid_px[1] > rest_px[1].saturating_add(40),
+        "virtual SankeyStage opacity:0 must fade stage-1 node (rest={rest_px:?}, hidden_mid={hid_px:?})"
+    );
+    assert!(
+        mean_abs_diff(&f_stage_hidden_near1, &f_stage_hidden_1) < 0.5
+            && max_channel_diff_in_rect(
+                &f_stage_hidden_near1,
+                &f_stage_hidden_1,
+                rx.saturating_sub(4),
+                ry.saturating_sub(10),
+                rx + 4,
+                ry + 10,
+            )
+            .0 <= 8,
+        "virtual SankeyStage override must converge smoothly at p=0.99 -> 1.0"
+    );
+}
+
+#[test]
+fn scenario7_pie_to_donut_wedges_and_single_slice_hollow_donut() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Multi-slice pie <-> donut with DonutCenter value + label
+    let pie_multi = json!({
+        "type": "box",
+        "width": 280.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "pol",
+            "spec": {
+                "type": "pie",
+                "slices": [
+                    { "label": "A", "value": 50.0, "color": "#dc2626" },
+                    { "label": "B", "value": 30.0, "color": "#2563eb" },
+                    { "label": "C", "value": 20.0, "color": "#16a34a" }
+                ],
+                "legendLoc": "none"
+            }
+        }
+    });
+    let donut_multi = json!({
+        "type": "box",
+        "width": 280.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "pol",
+            "spec": {
+                "type": "donut",
+                "innerRadiusRatio": 0.58,
+                "centerValue": "$100M",
+                "centerLabel": "Total",
+                "slices": [
+                    { "label": "A", "value": 50.0, "color": "#dc2626" },
+                    { "label": "B", "value": 30.0, "color": "#2563eb" },
+                    { "label": "C", "value": 20.0, "color": "#16a34a" }
+                ],
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_pd = two_page_doc(280.0, 220.0, pie_multi, donut_multi);
+    let comp_pd = compile(&doc_pd.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_pd.has_errors(), "{:?}", comp_pd.diagnostics());
+    let mut sess_pd = comp_pd
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_pd = sess_pd
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_pd);
+    // Slice A (right half, red) must have clean substantial solid red pixels on the right ring!
+    let right_red = count_pixels_in_rect(&mid_pd, 155, 60, 220, 160, |px| {
+        px[0] > 180 && px[1] < 80 && px[2] < 80
+    });
+    assert!(
+        right_red > 1500,
+        "multi-slice pie <-> donut wedge must morph cleanly without twisting (got {right_red} red px)"
+    );
+
+    // 2. 1-slice donut <-> 1-slice donut preserves hollow white center via exact 2-subpath verb morph!
+    let donut_one = |ratio: f32, color: &str| {
+        json!({
+            "type": "box",
+            "width": 240.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "d1",
+                "spec": {
+                    "type": "donut",
+                    "innerRadiusRatio": ratio,
+                    "slices": [{ "label": "Only", "value": 100.0, "color": color }],
+                    "sliceLabels": "none",
+                    "legendLoc": "none"
+                }
+            }
+        })
+    };
+    let doc_d1 = two_page_doc(
+        240.0,
+        220.0,
+        donut_one(0.45, "#ff0000"),
+        donut_one(0.75, "#0000ff"),
+    );
+    let comp_d1 = compile(&doc_d1.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_d1.has_errors(), "{:?}", comp_d1.diagnostics());
+    let mut sess_d1 = comp_d1
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_d1 = sess_d1
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Center of 240x220 donut is (120, 110) — MUST be pure white [255, 255, 255, 255]!
+    assert_eq!(
+        pixel_at(&mid_d1, 120, 110),
+        [255, 255, 255, 255],
+        "1-slice donut <-> donut must preserve its hollow center"
+    );
+    // Ring wall at radius ~0.8 * r_outer (purple [128, 0, 128, 255]) must be painted!
+    let ring_purple = count_pixels_in_rect(&mid_d1, 160, 95, 220, 125, |px| {
+        (i32::from(px[0]) - 128).abs() <= 6 && px[1] <= 6 && (i32::from(px[2]) - 128).abs() <= 6
+    });
+    assert!(
+        ring_purple > 300,
+        "1-slice donut <-> donut ring wall must interpolate to purple (got {ring_purple}px)"
+    );
+
+    // 3. 1-slice pie (Circle) <-> 1-slice donut (2-subpath Path) cross-fades smoothly without collapsing hole!
+    let pie_one = json!({
+        "type": "box",
+        "width": 240.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "d1",
+            "spec": {
+                "type": "pie",
+                "slices": [{ "label": "Only", "value": 100.0, "color": "#ff0000" }],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_p1d1 = two_page_doc(240.0, 220.0, pie_one, donut_one(0.6, "#ff0000"));
+    let comp_p1d1 = compile(&doc_p1d1.to_string(), &fonts, &images).unwrap();
+    let mut sess_p1d1 = comp_p1d1
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_p1d1 = sess_p1d1
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Center is 50% red (pie) blended with 50% white (donut hole) -> ~[255, 128, 128, 255]!
+    let center_px = pixel_at(&mid_p1d1, 120, 110);
+    assert!(
+        center_px[0] > 240 && (i32::from(center_px[1]) - 128).abs() <= 10,
+        "1-slice pie <-> donut center must cross-fade cleanly (~[255,128,128]), got {center_px:?}"
+    );
+}
+
+// ============================================================================
+// Scenario 8: Marks, highlight continuity, ClipRect continuity, duplicates vs
+//             same-page stability, labels, and enter/exit anchors
+// ============================================================================
+
+#[test]
+fn scenario8_marks_matching_callout_zorder_and_duplicate_unlabeled_marks() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. All 7 Cartesian marks: Band (behind series), ReferenceLine (unique unlabeled match),
+    //    CategoryLine, PointMarker, LineOverlay, GrowthArrow, and Callout (card + label pointer:
+    //    Backdrop strictly behind Arrowhead and above GrowthArrow / inline mark labels).
+    let mark_page = |ref_val: f64, cat_idx: usize, pm_val: f64, ov_mid: f64| {
+        json!({
+            "type": "box",
+            "width": 400.0,
+            "height": 250.0,
+            "child": {
+                "type": "chart",
+                "id": "mk",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Q1", "Q2", "Q3", "Q4"],
+                    "values": [30.0, 75.0, 45.0, 60.0],
+                    "actualColor": "#2563eb",
+                    "yLim": [0.0, 120.0],
+                    "legendLoc": "none",
+                    "marks": [
+                        {
+                            "type": "band",
+                            "span": { "type": "value", "start": 0.0, "end": 90.0 },
+                            "color": "#f59e0b",
+                            "opacity": 0.4
+                        },
+                        {
+                            "type": "referenceLine",
+                            "value": ref_val,
+                            "color": "#dc2626",
+                            "lineStyle": "solid"
+                        },
+                        {
+                            "type": "categoryLine",
+                            "categoryIndex": cat_idx,
+                            "position": "center",
+                            "label": "Split",
+                            "color": "#7c3aed",
+                            "lineStyle": "dashed"
+                        },
+                        {
+                            "type": "pointMarker",
+                            "categoryIndex": 2,
+                            "value": pm_val,
+                            "shape": "circle",
+                            "color": "#0891b2"
+                        },
+                        {
+                            "type": "lineOverlay",
+                            "axis": { "type": "primary" },
+                            "values": [25.0, ov_mid, 55.0, 70.0],
+                            "label": "Trend",
+                            "color": "#111827",
+                            "marker": "circle"
+                        },
+                        {
+                            "type": "growthArrow",
+                            "startIndex": 0,
+                            "endIndex": 3,
+                            "startValue": 30.0,
+                            "endValue": 60.0,
+                            "label": "+100%",
+                            "color": "#0f766e"
+                        },
+                        {
+                            "type": "callout",
+                            "categoryIndex": 1,
+                            "value": 75.0,
+                            "text": "Peak",
+                            "color": "#16a34a",
+                            "style": "card",
+                            "pointer": "label"
+                        }
+                    ]
+                }
+            }
+        })
+    };
+
+    let doc_mk = two_page_doc(
+        400.0,
+        250.0,
+        mark_page(20.0, 0, 20.0, 30.0),
+        mark_page(80.0, 2, 80.0, 85.0),
+    );
+    let comp_mk = compile(&doc_mk.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_mk.has_errors(), "{:?}", comp_mk.diagnostics());
+    let mut sess_mk = comp_mk
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_mk = sess_mk
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+
+    // Unique unlabeled referenceLine moved from y=20 -> y=80, so at p=0.5 red line sits at y=50!
+    let node_mk = *comp_mk.doc().pages[0].node_by_element_id.get("mk").unwrap();
+    let lo_mk = comp_mk.layout().node(node_mk).unwrap();
+    let LaidOutNodeKind::Chart(sc_mk) = &lo_mk.kind else {
+        panic!("expected chart");
+    };
+    let y50 = (lo_mk.rect.y().get()
+        + sc_mk.plot_box.y().get()
+        + (1.0 - 50.0 / 120.0) * sc_mk.plot_box.height().get())
+    .round() as u32;
+    let red_at_y50 = count_pixels_in_rect(
+        &mid_mk,
+        (lo_mk.rect.x().get() + sc_mk.plot_box.x().get() + 4.0) as u32,
+        y50.saturating_sub(2),
+        (lo_mk.rect.x().get() + sc_mk.plot_box.x().get() + sc_mk.plot_box.width().get() - 4.0)
+            as u32,
+        y50 + 3,
+        |px| px[0] > 180 && px[1] < 100 && px[2] < 100,
+    );
+    assert!(
+        red_at_y50 > 80,
+        "unique unlabeled referenceLine must match and glide to midpoint y=50 (got {red_at_y50} red px)"
+    );
+
+    // Band stays strictly behind Bar 1 (pure blue #2563eb at center of Bar 1, NOT amber-tinted!).
+    let bar1 = find_chart_target_rect(&comp_mk, 0, "mk", &ChartTarget::Bar { category_index: 1 });
+    let b1_px = pixel_at(
+        &mid_mk,
+        (bar1.x().get() + 0.5 * bar1.width().get()).round() as u32,
+        (bar1.y().get() + 0.75 * bar1.height().get()).round() as u32,
+    );
+    assert!(
+        b1_px[0] < 60 && b1_px[2] > 210,
+        "Band must paint strictly behind Bar 1 (got {b1_px:?})"
+    );
+
+    // Verify Callout Backdrop paints BEHIND its CalloutPointer::Label Arrowhead (green triangle)
+    // and ABOVE GrowthArrow when shifted on top of GrowthArrow's horizontal bracket!
+    let node_mk_b = *comp_mk.doc().pages[1].node_by_element_id.get("mk").unwrap();
+    let lo_mk_b = comp_mk.layout().node(node_mk_b).unwrap();
+    let LaidOutNodeKind::Chart(sc_mk_b) = &lo_mk_b.kind else {
+        panic!("expected chart");
+    };
+    let extract_callout_geom = |sc: &ChartScene| -> (Rect, (f32, f32)) {
+        let mut bd = None;
+        let mut ah = None;
+        for p in &sc.primitives {
+            if let ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index: 6 },
+                        part,
+                        ..
+                    },
+                children,
+            } = p
+            {
+                if *part == ChartPart::Backdrop {
+                    if let Some(ChartPrimitive::Rect { rect, .. }) = children.first() {
+                        bd = Some(*rect);
+                    }
+                } else if *part == ChartPart::Arrowhead
+                    && let Some(ChartPrimitive::Polygon { points, .. }) = children.first()
+                {
+                    let cx = points.iter().map(|pt| pt.x.get()).sum::<f32>() / points.len() as f32;
+                    let cy = points.iter().map(|pt| pt.y.get()).sum::<f32>() / points.len() as f32;
+                    ah = Some((cx, cy));
+                }
+            }
+        }
+        (
+            bd.expect("expected Callout Backdrop rect"),
+            ah.expect("expected Callout Arrowhead polygon"),
+        )
+    };
+    let (cb_rect_a, ah_a) = extract_callout_geom(sc_mk);
+    let (cb_rect_b, ah_b) = extract_callout_geom(sc_mk_b);
+    let ah_cx = (lo_mk.rect.x().get() + 0.5 * (ah_a.0 + ah_b.0)).round() as u32;
+    let ah_cy = (lo_mk.rect.y().get() + 0.5 * (ah_a.1 + ah_b.1)).round() as u32;
+    let green_ah_px = count_pixels_in_rect(
+        &mid_mk,
+        ah_cx.saturating_sub(3),
+        ah_cy.saturating_sub(3),
+        ah_cx + 4,
+        ah_cy + 4,
+        |px| px[1] > px[0].saturating_add(30) && px[1] > px[2].saturating_add(30),
+    );
+    assert!(
+        green_ah_px >= 3,
+        "Callout Arrowhead must paint on top of Callout Backdrop at midpoint ({ah_cx},{ah_cy}), got {green_ah_px} green px"
+    );
+    // Find an actual horizontal teal stroke segment of GrowthArrow (excluding its own pill
+    // Backdrop) on BOTH endpoints, compute its exact morphed midpoint `(gx_mid, gy_mid)`, and
+    // shift Callout's cream card margin directly onto `(gx_a, gy_a)` / `(gx_b, gy_b)` so the
+    // morphed Callout covers the morphed GrowthArrow bracket at `p = 0.5`!
+    let extract_ga_stroke_point = |sc: &ChartScene| -> (f32, f32) {
+        let mut ga_backdrop: Option<Rect> = None;
+        let mut ga_horiz_seg: Option<(f32, f32, f32)> = None;
+        for p in &sc.primitives {
+            if let ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index: 5 },
+                        part,
+                        ..
+                    },
+                children,
+            } = p
+            {
+                if *part == ChartPart::Backdrop
+                    && let Some(ChartPrimitive::Rect { rect, .. }) = children.first()
+                {
+                    ga_backdrop = Some(*rect);
+                } else if *part == ChartPart::Stroke
+                    && let Some(ChartPrimitive::Path { commands, .. }) = children.first()
+                {
+                    let mut cur: Option<(f32, f32)> = None;
+                    for cmd in commands {
+                        match cmd {
+                            crate::charts::PathCommand::MoveTo(pt) => {
+                                cur = Some((pt.x.get(), pt.y.get()));
+                            }
+                            crate::charts::PathCommand::LineTo(pt) => {
+                                let next = (pt.x.get(), pt.y.get());
+                                if let Some(prev) = cur
+                                    && (prev.1 - next.1).abs() < 0.5
+                                {
+                                    let xl = prev.0.min(next.0);
+                                    let xr = prev.0.max(next.0);
+                                    let len = xr - xl;
+                                    if ga_horiz_seg.is_none_or(|(bx0, bx1, _)| len > (bx1 - bx0)) {
+                                        ga_horiz_seg = Some((xl, xr, prev.1));
+                                    }
+                                }
+                                cur = Some(next);
+                            }
+                            crate::charts::PathCommand::CubicTo { to, .. } => {
+                                cur = Some((to.x.get(), to.y.get()));
+                            }
+                            crate::charts::PathCommand::Close => {}
+                        }
+                    }
+                }
+            }
+        }
+        let (seg_xl, seg_xr, gy) =
+            ga_horiz_seg.expect("expected GrowthArrow horizontal bracket stroke segment");
+        let gx = match ga_backdrop {
+            Some(pill) if pill.x().get() - seg_xl >= 12.0 => seg_xl + 8.0,
+            Some(pill) if seg_xr - (pill.x().get() + pill.width().get()) >= 12.0 => seg_xr - 8.0,
+            _ => 0.5 * (seg_xl + seg_xr),
+        };
+        (gx, gy)
+    };
+    let (gx_a, gy_a) = extract_ga_stroke_point(sc_mk);
+    let (gx_b, gy_b) = extract_ga_stroke_point(sc_mk_b);
+    let gx_mid = 0.5 * (gx_a + gx_b);
+    let gy_mid = 0.5 * (gy_a + gy_b);
+    let sample_x = (lo_mk.rect.x().get() + gx_mid).round() as u32;
+    let sample_y = (lo_mk.rect.y().get() + gy_mid).round() as u32;
+    let pre_shift_px = pixel_at(&mid_mk, sample_x, sample_y);
+    assert!(
+        pre_shift_px[0] < 160 && pre_shift_px[1] > pre_shift_px[0].saturating_add(30),
+        "before shifting Callout, GrowthArrow bracket at ({sample_x},{sample_y}) must be teal, got {pre_shift_px:?}"
+    );
+    // Align Callout card's left inner cream padding (`cb_r.x + 3.0, cb_r.y + 0.5*h`, strictly
+    // inside the border and outside the centered text) directly onto `(gx, gy)` on each endpoint!
+    let shift_for = |cb_r: Rect, target_x: f32, target_y: f32| FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "mk".to_owned(),
+                target: ChartTarget::Mark { mark_index: 6 },
+                part: None,
+            },
+            opacity: None,
+            transform: Some(Transform2D {
+                translate_x: target_x - (cb_r.x().get() + 3.0),
+                translate_y: target_y - (cb_r.y().get() + 0.5 * cb_r.height().get()),
+                ..Default::default()
+            }),
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+    let shifted_mk = sess_mk
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: Some(shift_for(cb_rect_a, gx_a, gy_a)),
+                to_state: Some(shift_for(cb_rect_b, gx_b, gy_b)),
+            },
+        )
+        .unwrap();
+    // Right at `(sample_x, sample_y)`, Callout card cream surface (`calloutFill`: #fffbeb =
+    // [255, 251, 235]) wins over dark teal GrowthArrow (#0f766e).
+    let card_px = pixel_at(&shifted_mk, sample_x, sample_y);
+    assert!(
+        card_px[0] > 245 && card_px[1] > 240 && card_px[2] > 220 && card_px[2] < 245,
+        "Callout Backdrop cream (#fffbeb, tier 9c) must paint strictly above GrowthArrow (tier 9b) at ({sample_x},{sample_y}), got {card_px:?}"
+    );
+
+    // 2. Duplicate unlabeled referenceLines (2 on page 1 -> 2 on page 2) must NOT match & glide to
+    //    midpoint y=50; they must fade cleanly at their endpoint positions!
+    let dup_ref_page = |v1: f64, v2: f64| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "dm",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Q1"],
+                    "values": [10.0],
+                    "yLim": [0.0, 100.0],
+                    "marks": [
+                        { "type": "referenceLine", "value": v1, "color": "#dc2626", "lineStyle": "solid" },
+                        { "type": "referenceLine", "value": v2, "color": "#dc2626", "lineStyle": "solid" }
+                    ]
+                }
+            }
+        })
+    };
+    let doc_dm = two_page_doc(
+        320.0,
+        220.0,
+        dup_ref_page(20.0, 25.0),
+        dup_ref_page(80.0, 85.0),
+    );
+    let comp_dm = compile(&doc_dm.to_string(), &fonts, &images).unwrap();
+    let mut sess_dm = comp_dm
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_dm = sess_dm
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let node_dm = *comp_dm.doc().pages[0].node_by_element_id.get("dm").unwrap();
+    let lo_dm = comp_dm.layout().node(node_dm).unwrap();
+    let LaidOutNodeKind::Chart(sc_dm) = &lo_dm.kind else {
+        panic!("expected chart");
+    };
+    let dm_y50 =
+        (lo_dm.rect.y().get() + sc_dm.plot_box.y().get() + 0.5 * sc_dm.plot_box.height().get())
+            .round() as u32;
+    let red_at_dm_mid = count_pixels_in_rect(
+        &mid_dm,
+        (lo_dm.rect.x().get() + sc_dm.plot_box.x().get() + 5.0) as u32,
+        dm_y50.saturating_sub(4),
+        (lo_dm.rect.x().get() + sc_dm.plot_box.x().get() + sc_dm.plot_box.width().get() - 5.0)
+            as u32,
+        dm_y50 + 5,
+        |px| px[0] > 180 && px[2] < 150,
+    );
+    assert_eq!(
+        red_at_dm_mid, 0,
+        "duplicate unlabeled referenceLines must not glide across midpoint y=50"
+    );
+}
+
+#[test]
+fn scenario8_xy_chart_marks_matching_zorder_and_duplicate_unlabeled_fallback() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Bubble chart with all 4 XyChartMark variants:
+    //    - Band (y: 0..80, amber) strictly behind blue data bubble at (70, 30)
+    //    - Unique unlabeled ReferenceLine (y: 20 -> 80, red) gliding to y = 50
+    //    - Labeled PointMarker ("Target", (20, 20) -> (80, 80), cyan) gliding to (50, 50)
+    //    - Callout ("Peak", card + label pointer, green Arrowhead over cream Backdrop)
+    let xy_mark_page = |ref_y: f64, pm_x: f64, pm_y: f64| {
+        json!({
+            "type": "box",
+            "width": 380.0,
+            "height": 240.0,
+            "child": {
+                "type": "chart",
+                "id": "xym",
+                "spec": {
+                    "type": "bubble",
+                    "series": [{
+                        "name": "Core",
+                        "color": "#2563eb",
+                        "points": [
+                            { "x": 70.0, "y": 30.0, "size": 50.0, "label": "Blue" }
+                        ]
+                    }],
+                    "xLim": [0.0, 100.0],
+                    "yLim": [0.0, 100.0],
+                    "legendLoc": "none",
+                    "sizeLegendLoc": "none",
+                    "gridlines": "none",
+                    "marks": [
+                        {
+                            "type": "band",
+                            "span": { "type": "y", "start": 0.0, "end": 80.0 },
+                            "color": "#f59e0b",
+                            "opacity": 0.45
+                        },
+                        {
+                            "type": "referenceLine",
+                            "axis": "y",
+                            "value": ref_y,
+                            "color": "#dc2626",
+                            "lineStyle": "solid"
+                        },
+                        {
+                            "type": "pointMarker",
+                            "x": pm_x,
+                            "y": pm_y,
+                            "shape": "circle",
+                            "label": "Target",
+                            "color": "#0891b2"
+                        },
+                        {
+                            "type": "callout",
+                            "x": 25.0,
+                            "y": 75.0,
+                            "text": "Peak",
+                            "color": "#16a34a",
+                            "style": "card",
+                            "pointer": "label"
+                        }
+                    ]
+                }
+            }
+        })
+    };
+    let doc_xy = two_page_doc(
+        380.0,
+        240.0,
+        xy_mark_page(20.0, 20.0, 20.0),
+        xy_mark_page(80.0, 80.0, 80.0),
+    );
+    let comp_xy = compile(&doc_xy.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_xy.has_errors(), "{:?}", comp_xy.diagnostics());
+    let mut sess_xy = comp_xy
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_xy = sess_xy
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_xy);
+
+    let node_xy = *comp_xy.doc().pages[0]
+        .node_by_element_id
+        .get("xym")
+        .unwrap();
+    let lo_xy = comp_xy.layout().node(node_xy).unwrap();
+    let LaidOutNodeKind::Chart(sc_xy) = &lo_xy.kind else {
+        panic!("expected chart");
+    };
+    let px_x = |v: f32| -> u32 {
+        (lo_xy.rect.x().get()
+            + sc_xy.plot_box.x().get()
+            + (v / 100.0) * sc_xy.plot_box.width().get())
+        .round() as u32
+    };
+    let px_y = |v: f32| -> u32 {
+        (lo_xy.rect.y().get()
+            + sc_xy.plot_box.y().get()
+            + (1.0 - v / 100.0) * sc_xy.plot_box.height().get())
+        .round() as u32
+    };
+
+    // Unique unlabeled XY referenceLine (20 -> 80) must glide to y = 50 (and vacate y = 20, y = 80).
+    let y50 = px_y(50.0);
+    let y20 = px_y(20.0);
+    let y80 = px_y(80.0);
+    let plot_l = px_x(5.0);
+    let plot_r = px_x(95.0);
+    let red_at_y50 = count_pixels_in_rect(
+        &mid_xy,
+        plot_l,
+        y50.saturating_sub(2),
+        plot_r,
+        y50 + 3,
+        |px| px[0] > 180 && px[1] < 100 && px[2] < 100,
+    );
+    assert!(
+        red_at_y50 > 80,
+        "unique unlabeled XY referenceLine must glide to midpoint y=50 (got {red_at_y50} red px)"
+    );
+    let red_at_y20 = count_pixels_in_rect(
+        &mid_xy,
+        plot_l,
+        y20.saturating_sub(1),
+        plot_r,
+        y20 + 2,
+        |px| px[0] > 180 && px[1] < 100 && px[2] < 100,
+    );
+    let red_at_y80 = count_pixels_in_rect(
+        &mid_xy,
+        plot_l,
+        y80.saturating_sub(1),
+        plot_r,
+        y80 + 2,
+        |px| px[0] > 180 && px[1] < 100 && px[2] < 100,
+    );
+    assert_eq!(
+        red_at_y20 + red_at_y80,
+        0,
+        "gliding XY referenceLine must leave old endpoints y=20 and y=80 clean"
+    );
+
+    // Labeled XY pointMarker ("Target") glides from (20, 20) -> (80, 80) to exact midpoint (50, 50).
+    let pm_mid_x = px_x(50.0);
+    let pm_mid_y = px_y(50.0);
+    let cyan_at_mid = count_pixels_in_rect(
+        &mid_xy,
+        pm_mid_x.saturating_sub(5),
+        pm_mid_y.saturating_sub(5),
+        pm_mid_x + 6,
+        pm_mid_y + 6,
+        |px| px[0] < 80 && px[1] > 110 && px[2] > 140,
+    );
+    assert!(
+        cyan_at_mid >= 6,
+        "XY pointMarker 'Target' must glide to midpoint (50,50) (got {cyan_at_mid} cyan px)"
+    );
+
+    // XY Band (y: 0..80) paints amber in open plot space and strictly BEHIND the semi-transparent
+    // blue bubble at (70, 30): bubble (~0.72 alpha #2563eb) over amber band yields blue-dominant
+    // ~[97, 130, 211] (B > 195, R < 110, B - R > 100), whereas Band above Bubble would yield
+    // amber-brown ~[164, 150, 138] (R > B).
+    let open_band_px = pixel_at(&mid_xy, px_x(15.0), px_y(35.0));
+    assert!(
+        open_band_px[0] > 240 && open_band_px[1] > 180 && open_band_px[2] < 180,
+        "XY band must tint open plot space amber, got {open_band_px:?}"
+    );
+    let bubble_px = pixel_at(&mid_xy, px_x(70.0), px_y(30.0) + 6);
+    assert!(
+        bubble_px[2] > 195 && bubble_px[0] < 110 && bubble_px[2] > bubble_px[0].saturating_add(100),
+        "XY Band must paint strictly behind data bubble at (70,30) (expected blue-dominant ~[97,130,211], got {bubble_px:?})"
+    );
+    // XY Callout ("Peak", mark_index 3): green Arrowhead paints over cream Backdrop at its
+    // morphed midpoint position between p1 and p2.
+    let node_xy_b = *comp_xy.doc().pages[1]
+        .node_by_element_id
+        .get("xym")
+        .unwrap();
+    let lo_xy_b = comp_xy.layout().node(node_xy_b).unwrap();
+    let LaidOutNodeKind::Chart(sc_xy_b) = &lo_xy_b.kind else {
+        panic!("expected chart");
+    };
+    let extract_xy_callout = |sc: &ChartScene| -> (Rect, (f32, f32)) {
+        let mut ah = None;
+        let mut bd = None;
+        for p in &sc.primitives {
+            if let ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index: 3 },
+                        part,
+                        ..
+                    },
+                children,
+            } = p
+            {
+                if *part == ChartPart::Backdrop
+                    && let Some(ChartPrimitive::Rect { rect, .. }) = children.first()
+                {
+                    bd = Some(*rect);
+                } else if *part == ChartPart::Arrowhead
+                    && let Some(ChartPrimitive::Polygon { points, .. }) = children.first()
+                {
+                    let cx = points.iter().map(|pt| pt.x.get()).sum::<f32>() / points.len() as f32;
+                    let cy = points.iter().map(|pt| pt.y.get()).sum::<f32>() / points.len() as f32;
+                    ah = Some((cx, cy));
+                }
+            }
+        }
+        (
+            bd.expect("expected XY Callout Backdrop rect"),
+            ah.expect("expected XY Callout Arrowhead polygon"),
+        )
+    };
+    let (xy_bd_a, xy_ah_a) = extract_xy_callout(sc_xy);
+    let (xy_bd_b, xy_ah_b) = extract_xy_callout(sc_xy_b);
+    let xy_bd_mid_x = 0.5 * (xy_bd_a.x().get() + xy_bd_b.x().get()) + 3.0;
+    let xy_bd_mid_y = 0.5
+        * ((xy_bd_a.y().get() + 0.5 * xy_bd_a.height().get())
+            + (xy_bd_b.y().get() + 0.5 * xy_bd_b.height().get()));
+    let xy_bd_px = pixel_at(
+        &mid_xy,
+        (lo_xy.rect.x().get() + xy_bd_mid_x).round() as u32,
+        (lo_xy.rect.y().get() + xy_bd_mid_y).round() as u32,
+    );
+    assert!(
+        xy_bd_px[0] > 245 && xy_bd_px[1] > 240 && xy_bd_px[2] > 220 && xy_bd_px[2] < 245,
+        "XY Callout card must paint calloutFill cream (#fffbeb) at midpoint, got {xy_bd_px:?}"
+    );
+    let xy_ah_cx = (lo_xy.rect.x().get() + 0.5 * (xy_ah_a.0 + xy_ah_b.0)).round() as u32;
+    let xy_ah_cy = (lo_xy.rect.y().get() + 0.5 * (xy_ah_a.1 + xy_ah_b.1)).round() as u32;
+    let xy_green_ah = count_pixels_in_rect(
+        &mid_xy,
+        xy_ah_cx.saturating_sub(3),
+        xy_ah_cy.saturating_sub(3),
+        xy_ah_cx + 4,
+        xy_ah_cy + 4,
+        |px| px[1] > px[0].saturating_add(30) && px[1] > px[2].saturating_add(30),
+    );
+    assert!(
+        xy_green_ah >= 3,
+        "XY Callout Arrowhead must paint green above Backdrop at midpoint ({xy_ah_cx},{xy_ah_cy}), got {xy_green_ah}px"
+    );
+
+    // 2. Duplicate unlabeled XY referenceLines on scatter (2 on p1 -> 2 on p2) must NOT glide
+    //    across midpoint y=50; they must fade in place at their endpoint y-positions.
+    let dup_xy_page = |v1: f64, v2: f64| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "dxy",
+                "spec": {
+                    "type": "scatter",
+                    "series": [{
+                        "name": "S",
+                        "color": "#2563eb",
+                        "points": [{ "x": 10.0, "y": 10.0, "label": "P" }]
+                    }],
+                    "xLim": [0.0, 100.0],
+                    "yLim": [0.0, 100.0],
+                    "legendLoc": "none",
+                    "gridlines": "none",
+                    "marks": [
+                        { "type": "referenceLine", "axis": "y", "value": v1, "color": "#dc2626", "lineStyle": "solid" },
+                        { "type": "referenceLine", "axis": "y", "value": v2, "color": "#dc2626", "lineStyle": "solid" }
+                    ]
+                }
+            }
+        })
+    };
+    let doc_dxy = two_page_doc(
+        320.0,
+        220.0,
+        dup_xy_page(20.0, 25.0),
+        dup_xy_page(80.0, 85.0),
+    );
+    let comp_dxy = compile(&doc_dxy.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_dxy.has_errors(), "{:?}", comp_dxy.diagnostics());
+    let mut sess_dxy = comp_dxy
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_dxy = sess_dxy
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let node_dxy = *comp_dxy.doc().pages[0]
+        .node_by_element_id
+        .get("dxy")
+        .unwrap();
+    let lo_dxy = comp_dxy.layout().node(node_dxy).unwrap();
+    let LaidOutNodeKind::Chart(sc_dxy) = &lo_dxy.kind else {
+        panic!("expected chart");
+    };
+    let dxy_y = |v: f32| -> u32 {
+        (lo_dxy.rect.y().get()
+            + sc_dxy.plot_box.y().get()
+            + (1.0 - v / 100.0) * sc_dxy.plot_box.height().get())
+        .round() as u32
+    };
+    let dxy_x0 = (lo_dxy.rect.x().get() + sc_dxy.plot_box.x().get() + 5.0) as u32;
+    let dxy_x1 = (lo_dxy.rect.x().get() + sc_dxy.plot_box.x().get() + sc_dxy.plot_box.width().get()
+        - 5.0) as u32;
+    let red_at_dxy_y50 = count_pixels_in_rect(
+        &mid_dxy,
+        dxy_x0,
+        dxy_y(50.0).saturating_sub(4),
+        dxy_x1,
+        dxy_y(50.0) + 5,
+        |px| px[0] > 180 && px[2] < 210,
+    );
+    assert_eq!(
+        red_at_dxy_y50, 0,
+        "duplicate unlabeled XY referenceLines must not glide across midpoint y=50"
+    );
+    let faded_at_y20 = count_pixels_in_rect(
+        &mid_dxy,
+        dxy_x0,
+        dxy_y(20.0).saturating_sub(2),
+        dxy_x1,
+        dxy_y(20.0) + 3,
+        |px| px[0] > 210 && px[1] < 220 && px[2] < 220,
+    );
+    let faded_at_y80 = count_pixels_in_rect(
+        &mid_dxy,
+        dxy_x0,
+        dxy_y(80.0).saturating_sub(2),
+        dxy_x1,
+        dxy_y(80.0) + 3,
+        |px| px[0] > 210 && px[1] < 220 && px[2] < 220,
+    );
+    assert!(
+        faded_at_y20 > 50 && faded_at_y80 > 50,
+        "duplicate unlabeled XY referenceLines must fade at their endpoints (y20={faded_at_y20}, y80={faded_at_y80})"
+    );
+
+    // 3. xyLines with vertical XY referenceLine (axis: "x", 20 -> 80) exercising the XyLines arm.
+    let xyl_page = |ref_x: f64| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "xylm",
+                "spec": {
+                    "type": "xyLines",
+                    "series": [{
+                        "name": "Curve",
+                        "color": "#2563eb",
+                        "points": [{ "x": 10.0, "y": 20.0 }, { "x": 90.0, "y": 80.0 }]
+                    }],
+                    "xLim": [0.0, 100.0],
+                    "yLim": [0.0, 100.0],
+                    "legendLoc": "none",
+                    "gridlines": "none",
+                    "marks": [
+                        { "type": "referenceLine", "axis": "x", "value": ref_x, "color": "#dc2626", "lineStyle": "solid" }
+                    ]
+                }
+            }
+        })
+    };
+    let doc_xyl = two_page_doc(320.0, 200.0, xyl_page(20.0), xyl_page(80.0));
+    let comp_xyl = compile(&doc_xyl.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_xyl.has_errors(), "{:?}", comp_xyl.diagnostics());
+    let mut sess_xyl = comp_xyl
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_xyl = sess_xyl
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let node_xyl = *comp_xyl.doc().pages[0]
+        .node_by_element_id
+        .get("xylm")
+        .unwrap();
+    let lo_xyl = comp_xyl.layout().node(node_xyl).unwrap();
+    let LaidOutNodeKind::Chart(sc_xyl) = &lo_xyl.kind else {
+        panic!("expected chart");
+    };
+    let xyl_x50 =
+        (lo_xyl.rect.x().get() + sc_xyl.plot_box.x().get() + 0.5 * sc_xyl.plot_box.width().get())
+            .round() as u32;
+    let red_at_xyl_x50 = count_pixels_in_rect(
+        &mid_xyl,
+        xyl_x50.saturating_sub(2),
+        (lo_xyl.rect.y().get() + sc_xyl.plot_box.y().get() + 5.0) as u32,
+        xyl_x50 + 3,
+        (lo_xyl.rect.y().get() + sc_xyl.plot_box.y().get() + sc_xyl.plot_box.height().get() - 5.0)
+            as u32,
+        |px| px[0] > 180 && px[1] < 100 && px[2] < 100,
+    );
+    assert!(
+        red_at_xyl_x50 > 40,
+        "xyLines XY referenceLine (x: 20->80) must glide to midpoint x=50 (got {red_at_xyl_x50} red px)"
+    );
+}
+
+#[test]
+fn scenario8_dimmed_highlight_continuity_without_fill_stroke_bleed() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let bubble_doc = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "bub",
+            "spec": {
+                "type": "bubble",
+                "series": [{
+                    "name": "S",
+                    "color": "#ff0000",
+                    "points": [
+                        { "x": 30.0, "y": 50.0, "size": 100.0, "label": "Focus" },
+                        { "x": 70.0, "y": 50.0, "size": 100.0, "label": "Peer" }
+                    ]
+                }],
+                "xLim": [0.0, 100.0],
+                "yLim": [0.0, 100.0],
+                "fillOpacity": 1.0,
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc = two_page_doc(320.0, 220.0, bubble_doc.clone(), bubble_doc);
+    let comp = compile(&doc.to_string(), &fonts, &images).unwrap();
+    let from_hi = FrameState {
+        overrides: vec![
+            TargetOverride {
+                target: FrameTarget::ChartRole {
+                    id: "bub".to_owned(),
+                    role: ChartRole::Data,
+                },
+                opacity: Some(0.25),
+                transform: None,
+                wipe: None,
+                stroke_reveal: None,
+            },
+            TargetOverride {
+                target: FrameTarget::Chart {
+                    id: "bub".to_owned(),
+                    target: ChartTarget::XyPoint {
+                        series_index: 0,
+                        point_index: 0,
+                    },
+                    part: None,
+                },
+                opacity: Some(1.0),
+                transform: None,
+                wipe: None,
+                stroke_reveal: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let mut sess = comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let f0 = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.0,
+                from_state: Some(from_hi.clone()),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let f01 = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.01,
+                from_state: Some(from_hi.clone()),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let f50 = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: Some(from_hi.clone()),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let f99 = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.99,
+                from_state: Some(from_hi.clone()),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let f1 = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 1.0,
+                from_state: Some(from_hi),
+                to_state: None,
+            },
+        )
+        .unwrap();
+
+    // Locate Focus (point 0) and Peer (point 1) bubble centers.
+    let node_a = *comp.doc().pages[0].node_by_element_id.get("bub").unwrap();
+    let lo_a = comp.layout().node(node_a).unwrap();
+    let LaidOutNodeKind::Chart(sc) = &lo_a.kind else {
+        panic!("expected chart");
+    };
+    let mut centers = Vec::new();
+    for p in &sc.primitives {
+        if let ChartPrimitive::ClipRect { children, .. } = p {
+            for c in children {
+                if let ChartPrimitive::Tagged {
+                    tag:
+                        ChartTag::Target {
+                            target: ChartTarget::XyPoint { .. },
+                            part: ChartPart::Shape,
+                            ..
+                        },
+                    children: leaves,
+                } = c
+                    && let Some(ChartPrimitive::Circle { center, .. }) = leaves.first()
+                {
+                    centers.push((
+                        (lo_a.rect.x().get() + center.x.get()).round() as u32,
+                        (lo_a.rect.y().get() + center.y.get()).round() as u32,
+                    ));
+                }
+            }
+        }
+    }
+    assert_eq!(centers.len(), 2);
+    // Sample at (cx, cy + 8) inside the r=14 bubble below its centered label text!
+    let focus_mid = pixel_at(&f50, centers[0].0, centers[0].1 + 8);
+    assert_eq!(focus_mid, [255, 0, 0, 255]);
+    // Peer brightens linearly: 0.25 -> 0.625 -> 1.0 (over white: G = round(255 * (1 - op)):
+    // ~191 at p=0, ~96 at p=0.5, 0 at p=1).
+    let peer_0 = pixel_at(&f0, centers[1].0, centers[1].1 + 8);
+    let peer_50 = pixel_at(&f50, centers[1].0, centers[1].1 + 8);
+    let peer_1 = pixel_at(&f1, centers[1].0, centers[1].1 + 8);
+    assert!((i32::from(peer_0[1]) - 191).abs() <= 4);
+    assert!((i32::from(peer_50[1]) - 96).abs() <= 4);
+    assert_eq!(peer_1, [255, 0, 0, 255]);
+
+    // Check top and bottom arcs of BOTH bubbles (excluding the centered "Focus"/"Peer" glyph row
+    // where resting snap_baseline_y=true vs morph snap_baseline_y=false differs on 0.5px text edges)
+    // covering full fill + white halo stroke border for zero fill+stroke double-bleed!
+    for &(cx, cy) in &centers {
+        let top0 = max_channel_diff_in_rect(&f0, &f01, cx - 16, cy - 16, cx + 16, cy - 6);
+        let bot0 = max_channel_diff_in_rect(&f0, &f01, cx - 16, cy + 6, cx + 16, cy + 16);
+        let top1 = max_channel_diff_in_rect(&f99, &f1, cx - 16, cy - 16, cx + 16, cy - 6);
+        let bot1 = max_channel_diff_in_rect(&f99, &f1, cx - 16, cy + 6, cx + 16, cy + 16);
+        assert!(
+            top0.0 <= 8 && bot0.0 <= 8 && top1.0 <= 8 && bot1.0 <= 8,
+            "bubble ({cx},{cy}) snapped at endpoint (top0={top0:?}, bot0={bot0:?}, top1={top1:?}, bot1={bot1:?})"
+        );
+    }
+    assert!(
+        mean_abs_diff(&f0, &f01) < 1.0 && mean_abs_diff(&f99, &f1) < 1.0,
+        "whole-frame highlight convergence failed (d0={}, d1={})",
+        mean_abs_diff(&f0, &f01),
+        mean_abs_diff(&f99, &f1)
+    );
+}
+
+#[test]
+fn scenario8_clip_rect_disjoint_both_clipped_edge_cropped_and_one_sided() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Disjoint plot_boxes (left half vs right half of 600x220 page) with an edge-cropped bubble
+    //    sitting right on x=100 (xLim: [0, 100], where clip_state == Unclipped yet circle radius
+    //    extends past right edge of plot_box!).
+    let bubble_at = |left: f32| {
+        json!({
+            "type": "layer",
+            "children": [{
+                "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": left },
+                "node": {
+                    "type": "box",
+                    "width": 200.0,
+                    "height": 200.0,
+                    "child": {
+                        "type": "chart",
+                        "id": "cb",
+                        "spec": {
+                            "type": "bubble",
+                            "series": [{
+                                "name": "S",
+                                "color": "#dc2626",
+                                "points": [
+                                    { "x": 100.0, "y": 50.0, "size": 100.0, "label": "Edge" },
+                                    { "x": 50.0, "y": 50.0, "size": 25.0, "label": "Mid" }
+                                ]
+                            }],
+                            "xLim": [0.0, 100.0],
+                            "yLim": [0.0, 100.0],
+                            "fillOpacity": 1.0,
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            }]
+        })
+    };
+    let doc_disjoint = two_page_doc(600.0, 220.0, bubble_at(10.0), bubble_at(380.0));
+    let comp_dj = compile(&doc_disjoint.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_dj.has_errors(), "{:?}", comp_dj.diagnostics());
+
+    let node_a = *comp_dj.doc().pages[0].node_by_element_id.get("cb").unwrap();
+    let node_b = *comp_dj.doc().pages[1].node_by_element_id.get("cb").unwrap();
+    let lo_a = comp_dj.layout().node(node_a).unwrap();
+    let lo_b = comp_dj.layout().node(node_b).unwrap();
+    let (LaidOutNodeKind::Chart(sc_a), LaidOutNodeKind::Chart(sc_b)) = (&lo_a.kind, &lo_b.kind)
+    else {
+        panic!("expected charts");
+    };
+    assert_eq!(sc_a.clip_state, ChartClipState::Unclipped);
+    let pb_a_right = lo_a.rect.x().get() + sc_a.plot_box.x().get() + sc_a.plot_box.width().get();
+    let pb_b_left = lo_b.rect.x().get() + sc_b.plot_box.x().get();
+    assert!(
+        pb_a_right < pb_b_left,
+        "plot_box_a ({pb_a_right}) and plot_box_b ({pb_b_left}) must be strictly disjoint"
+    );
+
+    let mut sess_dj = comp_dj
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_dj = sess_dj
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+
+    // Midpoint plot_box right edge is 0.5 * (pb_a_right + pb_b_right):
+    let pb_b_right = lo_b.rect.x().get() + sc_b.plot_box.x().get() + sc_b.plot_box.width().get();
+    let pb_mid_right = (0.5 * (pb_a_right + pb_b_right)).round() as u32;
+    let pb_mid_cy = (lo_a.rect.y().get()
+        + sc_a.plot_box.y().get()
+        + 0.5 * sc_a.plot_box.height().get())
+    .round() as u32;
+
+    // Inside left of pb_mid_right: Edge bubble is visible (NOT culled despite disjoint plot boxes!).
+    let inside_red = count_pixels_in_rect(
+        &mid_dj,
+        pb_mid_right.saturating_sub(12),
+        pb_mid_cy.saturating_sub(8),
+        pb_mid_right.saturating_sub(1),
+        pb_mid_cy + 8,
+        |px| px[0] > 180 && px[1] < 80,
+    );
+    assert!(
+        inside_red >= 40,
+        "disjoint both-clipped chart bubble must render inside interpolated plot_box_p (got {inside_red} red px)"
+    );
+    // Strictly right of pb_mid_right + 1: Edge bubble's right half MUST stay cropped!
+    let leaked_outside = count_pixels_in_rect(
+        &mid_dj,
+        pb_mid_right + 2,
+        pb_mid_cy.saturating_sub(15),
+        pb_mid_right + 18,
+        pb_mid_cy + 15,
+        |px| px[0] > 180 && px[1] < 120,
+    );
+    assert_eq!(
+        leaked_outside, 0,
+        "edge-cropped bubble must stay clipped against interpolated plot_box_p even when clip_state == Unclipped"
+    );
+
+    // 2. One-sided uncropped cross-family morph: timelineBars (clipped, placed left) -> pie
+    //    (unclipped, placed right) relaxes plot_box_a mid-flight so morphing item renders freely
+    //    in the gap outside plot_box_a!
+    let bar_left = json!({
+        "type": "layer",
+        "children": [{
+            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 160.0,
+                "height": 180.0,
+                "child": {
+                    "type": "chart",
+                    "id": "xf",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["Alpha"],
+                        "values": [80.0],
+                        "actualColor": "#dc2626",
+                        "yLim": [0.0, 100.0]
+                    }
+                }
+            }
+        }]
+    });
+    let pie_right = json!({
+        "type": "layer",
+        "children": [{
+            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 320.0 },
+            "node": {
+                "type": "box",
+                "width": 160.0,
+                "height": 180.0,
+                "child": {
+                    "type": "chart",
+                    "id": "xf",
+                    "spec": {
+                        "type": "pie",
+                        "slices": [{ "label": "Alpha", "value": 100.0, "color": "#dc2626" }],
+                        "sliceLabels": "none",
+                        "legendLoc": "none"
+                    }
+                }
+            }
+        }]
+    });
+    let doc_xf = two_page_doc(500.0, 200.0, bar_left, pie_right.clone());
+    let comp_xf = compile(&doc_xf.to_string(), &fonts, &images).unwrap();
+    let mut sess_xf = comp_xf
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_xf = sess_xf
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Midpoint between x~90 and x~400 is x~245, strictly OUTSIDE plot_box_a [10..170]!
+    let red_in_gap = count_pixels_in_rect(&mid_xf, 180, 30, 310, 170, |px| {
+        px[0] > 180 && px[1] < 160 && px[2] < 160
+    });
+    assert!(
+        red_in_gap > 400,
+        "one-sided uncropped bar -> pie must relax plot_box_a clip mid-flight (got {red_in_gap} red px in x=180..310)"
+    );
+
+    // 3. One-sided CROPPED morph: edge-cropped bubble (x=100, clipped on right edge of plot_box_a)
+    //    morphing to unclipped pie (placed right) must NOT snap open at p=0.01 — the right half
+    //    outside plot_box_a.right + 4 must still remain cropped near p=0.01!
+    let cropped_bub_left = json!({
+        "type": "layer",
+        "children": [{
+            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+            "node": {
+                "type": "box",
+                "width": 160.0,
+                "height": 180.0,
+                "child": {
+                    "type": "chart",
+                    "id": "xf",
+                    "spec": {
+                        "type": "bubble",
+                        "series": [{
+                            "name": "S",
+                            "color": "#dc2626",
+                            "points": [{ "x": 100.0, "y": 50.0, "size": 100.0, "label": "Alpha" }]
+                        }],
+                        "xLim": [0.0, 100.0],
+                        "yLim": [0.0, 100.0],
+                        "fillOpacity": 1.0,
+                        "legendLoc": "none"
+                    }
+                }
+            }
+        }]
+    });
+    let doc_xf_crop = two_page_doc(500.0, 200.0, cropped_bub_left, pie_right);
+    let comp_xf_crop = compile(&doc_xf_crop.to_string(), &fonts, &images).unwrap();
+    let node_xc = *comp_xf_crop.doc().pages[0]
+        .node_by_element_id
+        .get("xf")
+        .unwrap();
+    let lo_xc = comp_xf_crop.layout().node(node_xc).unwrap();
+    let LaidOutNodeKind::Chart(sc_xc) = &lo_xc.kind else {
+        panic!("expected chart");
+    };
+    let xc_right = (lo_xc.rect.x().get() + sc_xc.plot_box.x().get() + sc_xc.plot_box.width().get())
+        .round() as u32;
+    let xc_cy =
+        (lo_xc.rect.y().get() + sc_xc.plot_box.y().get() + 0.5 * sc_xc.plot_box.height().get())
+            .round() as u32;
+    let mut sess_xc = comp_xf_crop
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let near0_xc = sess_xc
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.01,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let snapped_open = count_pixels_in_rect(
+        &near0_xc,
+        xc_right + 6,
+        xc_cy.saturating_sub(14),
+        xc_right + 20,
+        xc_cy + 14,
+        |px| px[0] > 180 && px[1] < 120,
+    );
+    assert_eq!(
+        snapped_open, 0,
+        "cropped one-sided bubble -> pie must expand clip smoothly without snapping open at p=0.01"
+    );
+}
+
+#[test]
+fn scenario8_duplicate_labels_unlabeled_xy_vs_same_page_stability() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // Unlabeled scatter point moves from x=20 to x=80 on distinct pages -> must NOT glide to x=50!
+    let sc_page = |x: f64| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "sc",
+                "spec": {
+                    "type": "scatter",
+                    "series": [{
+                        "name": "S",
+                        "color": "#dc2626",
+                        "shape": "circle",
+                        "points": [
+                            { "x": x, "y": 50.0 },
+                            { "x": 10.0, "y": 90.0, "label": "Anchor" }
+                        ]
+                    }],
+                    "xLim": [0.0, 100.0],
+                    "yLim": [0.0, 100.0],
+                    "legendLoc": "none"
+                }
+            }
+        })
+    };
+    let doc_u = two_page_doc(320.0, 200.0, sc_page(20.0), sc_page(80.0));
+    let comp_u = compile(&doc_u.to_string(), &fonts, &images).unwrap();
+    let mut sess_u = comp_u
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_u = sess_u
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let node_sc = *comp_u.doc().pages[0].node_by_element_id.get("sc").unwrap();
+    let lo_sc = comp_u.layout().node(node_sc).unwrap();
+    let LaidOutNodeKind::Chart(scene_sc) = &lo_sc.kind else {
+        panic!("expected chart");
+    };
+    let mid_x50 = (lo_sc.rect.x().get()
+        + scene_sc.plot_box.x().get()
+        + 0.5 * scene_sc.plot_box.width().get())
+    .round() as u32;
+    let mid_y50 = (lo_sc.rect.y().get()
+        + scene_sc.plot_box.y().get()
+        + 0.5 * scene_sc.plot_box.height().get())
+    .round() as u32;
+    let red_at_center = count_pixels_in_rect(
+        &mid_u,
+        mid_x50.saturating_sub(8),
+        mid_y50.saturating_sub(8),
+        mid_x50 + 9,
+        mid_y50 + 9,
+        |px| px[0] > 180 && px[1] < 150,
+    );
+    assert_eq!(
+        red_at_center, 0,
+        "unlabeled XyPoint on distinct pages must fade instead of gliding to midpoint"
+    );
+
+    // Same-page transition (`p1 -> p1`) with highlight change on "Anchor" (point 1) MUST keep
+    // unlabeled point 0 AND unchanged Chrome rock-solid (bit-identical, zero enter/exit blink)!
+    let hi_anchor = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "sc".to_owned(),
+                target: ChartTarget::XyPoint {
+                    series_index: 0,
+                    point_index: 1,
+                },
+                part: None,
+            },
+            opacity: Some(0.2),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+    let rest_p1 = sess_u.render_frame(&page_id("p1"), None).unwrap();
+    let same_mid = sess_u
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p1"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: Some(hi_anchor),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Extract exact unlabeled point 0 center on p1:
+    let mut pt0 = (0_u32, 0_u32);
+    for p in &scene_sc.primitives {
+        if let ChartPrimitive::ClipRect { children, .. } = p {
+            for c in children {
+                if let ChartPrimitive::Tagged {
+                    tag:
+                        ChartTag::Target {
+                            target:
+                                ChartTarget::XyPoint {
+                                    series_index: 0,
+                                    point_index: 0,
+                                },
+                            ..
+                        },
+                    children: leaves,
+                } = c
+                    && let Some(ChartPrimitive::Circle { center, .. }) = leaves.first()
+                {
+                    pt0 = (
+                        (lo_sc.rect.x().get() + center.x.get()).round() as u32,
+                        (lo_sc.rect.y().get() + center.y.get()).round() as u32,
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        pixel_at(&same_mid, pt0.0, pt0.1),
+        pixel_at(&rest_p1, pt0.0, pt0.1),
+        "same-page morph must keep unlabeled XyPoint pixel bit-identical (zero blink)"
+    );
+    // Bit-exact resting Chrome parity on stationary identical-page highlight morph:
+    // both the left Y-axis/tick region and the bottom X-axis/tick region must contain dark
+    // axis/tick ink and match `rest_p1` pixel-for-pixel (0 channel diff).
+    let plot_x0 = (lo_sc.rect.x().get() + scene_sc.plot_box.x().get()).floor() as u32;
+    let plot_y1 =
+        (lo_sc.rect.y().get() + scene_sc.plot_box.y().get() + scene_sc.plot_box.height().get())
+            .ceil() as u32;
+    let y_axis_ink = count_pixels_in_rect(&rest_p1, 0, 0, plot_x0, 200, |px| {
+        px[0] < 235 || px[1] < 235 || px[2] < 235
+    });
+    let x_axis_ink = count_pixels_in_rect(&rest_p1, 0, plot_y1, 320, 200, |px| {
+        px[0] < 235 || px[1] < 235 || px[2] < 235
+    });
+    assert!(
+        y_axis_ink >= 30 && x_axis_ink >= 30,
+        "expected visible Y/X axis & tick ink in Chrome bands (y_ink={y_axis_ink}, x_ink={x_axis_ink})"
+    );
+    let y_chrome_diff = max_channel_diff_in_rect(&rest_p1, &same_mid, 0, 0, plot_x0, 200);
+    let x_chrome_diff = max_channel_diff_in_rect(&rest_p1, &same_mid, 0, plot_y1, 320, 200);
+    assert_eq!(
+        y_chrome_diff.0, 0,
+        "stationary same-node highlight morph must preserve bit-exact Y-axis & tick Chrome against rest_p1, got diff={y_chrome_diff:?}"
+    );
+    assert_eq!(
+        x_chrome_diff.0, 0,
+        "stationary same-node highlight morph must preserve bit-exact X-axis & tick Chrome against rest_p1, got diff={x_chrome_diff:?}"
+    );
+
+    // Same-page highlight morph under an active CameraSpec zoom (`has_camera_zoom == true`) must
+    // keep `snap_baseline_y = false` on Chrome so it matches the resting zoomed frame bit-for-bit!
+    let zoom_cam = Some(crate::compiler::emit::frame::CameraSpec {
+        rect: crate::compiler::emit::frame::CameraRect {
+            x: 0.0,
+            y: 0.0,
+            width: 160.0,
+            height: 100.0,
+        },
+    });
+    let zoom_rest_state = FrameState {
+        camera: zoom_cam,
+        ..Default::default()
+    };
+    let zoom_from_state = FrameState {
+        camera: zoom_cam,
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "sc".to_owned(),
+                target: ChartTarget::XyPoint {
+                    series_index: 0,
+                    point_index: 1,
+                },
+                part: None,
+            },
+            opacity: Some(0.2),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+    let rest_p1_zoom = sess_u
+        .render_frame(&page_id("p1"), Some(&zoom_rest_state))
+        .unwrap();
+    let same_mid_zoom = sess_u
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p1"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: Some(zoom_from_state),
+                to_state: Some(zoom_rest_state),
+            },
+        )
+        .unwrap();
+    // Zoomed [0..160, 0..100] maps Y-axis Chrome [0..plot_x0] into [0..2*plot_x0] on the 320x200 frame.
+    let zoom_y_chrome_diff =
+        max_channel_diff_in_rect(&rest_p1_zoom, &same_mid_zoom, 0, 0, plot_x0 * 2, 200);
+    assert_eq!(
+        zoom_y_chrome_diff.0, 0,
+        "zoomed same-node highlight morph must keep unsnapped Chrome bit-exact against zoomed resting frame, got diff={zoom_y_chrome_diff:?}"
+    );
+
+    // Duplicate bar category labels ["Dup", "Dup", "Keep"] on distinct pages must NOT match:
+    // on p1 the first "Dup" is tall red (90) on the left and second "Dup" is short (10) in the
+    // middle; on p2 they swap to [10, 90] blue. Because "Dup" has authored count == 2, neither
+    // glides horizontally — instead both fade cleanly in place!
+    let dup_bar_page = |v0: f64, v1: f64, hl: usize, col: &str| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "db",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Dup", "Keep", "Dup"],
+                    "values": [v0, 20.0, v1],
+                    "actualColor": "#94a3b8",
+                    "highlights": [{ "indices": [hl], "color": col }],
+                    "yLim": [0.0, 100.0]
+                }
+            }
+        })
+    };
+    let doc_db = two_page_doc(
+        320.0,
+        200.0,
+        dup_bar_page(90.0, 10.0, 0, "#ff0000"),
+        dup_bar_page(10.0, 90.0, 2, "#0000ff"),
+    );
+    let comp_db = compile(&doc_db.to_string(), &fonts, &images).unwrap();
+    let r_keep = find_chart_target_rect(&comp_db, 0, "db", &ChartTarget::Bar { category_index: 1 });
+    let mut sess_db = comp_db
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_db = sess_db
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Above the short middle "Keep" bar (value 20 -> height ~30px), the middle column MUST be
+    // clean white (no duplicate "Dup" bar gliding across the center slot!).
+    let mid_col_x = (r_keep.x().get() + 0.5 * r_keep.width().get()).round() as u32;
+    let above_keep_px = pixel_at(&mid_db, mid_col_x, (r_keep.y().get() - 30.0).round() as u32);
+    assert!(
+        above_keep_px[0] > 235 && above_keep_px[1] > 235 && above_keep_px[2] > 235,
+        "duplicate bar label 'Dup' must not match & glide across middle slot, got {above_keep_px:?}"
+    );
+}
+
+#[test]
+fn scenario8_labels_direct_vs_crossfade_and_anchor_enter_exit_with_subtarget_translation() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Direct label glide (identical multi-line label "42\npts" moving horizontally) + changed
+    //    label centroid cross-fade ("10" -> "99" moving across isolated slots with clean white
+    //    background) + cache-reuse stability check!
+    let lbl_page = |cats: [&str; 3], vals: [f64; 3], labels: [&str; 3]| {
+        json!({
+            "type": "box",
+            "width": 360.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "lb",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": cats,
+                    "values": vals,
+                    "yLim": [0.0, 100.0],
+                    "gridlines": "hidden",
+                    "showValues": true,
+                    "valueLabels": labels
+                }
+            }
+        })
+    };
+    let doc_lb = two_page_doc(
+        360.0,
+        220.0,
+        lbl_page(
+            ["Same", "Diff", "Spacer"],
+            [60.0, 20.0, 5.0],
+            ["42\npts", "10", "5"],
+        ),
+        lbl_page(
+            ["Spacer", "Same", "Diff"],
+            [5.0, 60.0, 80.0],
+            ["5", "42\npts", "99"],
+        ),
+    );
+    let comp_lb = compile(&doc_lb.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_lb.has_errors(), "{:?}", comp_lb.diagnostics());
+    let mut sess_lb = comp_lb
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_lb1 = sess_lb
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let stats_after_1 = sess_lb.cache_stats();
+    let mid_lb2 = sess_lb
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.35,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let stats_after_2 = sess_lb.cache_stats();
+    assert_all_opaque(&mid_lb1);
+    assert_all_opaque(&mid_lb2);
+    // Pre-shaped chart_texts and glyph instances must be reused without growth across frames!
+    assert_eq!(stats_after_1.3, stats_after_2.3);
+    assert_eq!(stats_after_1.0, stats_after_2.0);
+
+    // Identical multi-line "42\npts" label glided to exact horizontal center above bar top!
+    // Full-opacity #111827 ink reaches < 120 (impossible for a single 50%-faded glyph over white,
+    // whose minimum channel is ~136).
+    let bar_same_a =
+        find_chart_target_rect(&comp_lb, 0, "lb", &ChartTarget::Bar { category_index: 0 });
+    let bar_same_b =
+        find_chart_target_rect(&comp_lb, 1, "lb", &ChartTarget::Bar { category_index: 1 });
+    let label_mid_x = (0.5 * (bar_same_a.x().get() + bar_same_b.x().get())
+        + 0.5 * bar_same_a.width().get())
+    .round() as u32;
+    let label_y_band_top = bar_same_a.y().get().floor() as u32;
+    let label_y_band_bot = (bar_same_a.y().get() + 26.0).ceil() as u32;
+    let dark_label_ink = count_pixels_in_rect(
+        &mid_lb1,
+        label_mid_x.saturating_sub(18),
+        label_y_band_top,
+        label_mid_x + 18,
+        label_y_band_bot,
+        |px| px[0] < 120 && px[1] < 120 && px[2] < 120,
+    );
+    assert!(
+        dark_label_ink >= 15,
+        "identical multi-line label must glide directly with full crisp dark ink at midpoint x={label_mid_x} (got {dark_label_ink}px)"
+    );
+
+    // Changed label ("10" -> "99") cross-fades at its midpoint centroid and vacates both old
+    // endpoint positions! Extract exact page-space label coordinates from both scenes.
+    let extract_bar_label_pos = |page_idx: usize, category_index: usize| -> (f32, f32) {
+        let nid = *comp_lb.doc().pages[page_idx]
+            .node_by_element_id
+            .get("lb")
+            .unwrap();
+        let lo = comp_lb.layout().node(nid).unwrap();
+        let LaidOutNodeKind::Chart(sc) = &lo.kind else {
+            panic!("expected chart");
+        };
+        for p in &sc.primitives {
+            if let ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Bar { category_index: c },
+                        part: ChartPart::Label,
+                        ..
+                    },
+                children,
+            } = p
+                && *c == category_index
+                && let Some(ChartPrimitive::Text(t)) = children.first()
+            {
+                return (
+                    lo.rect.x().get() + t.position.x.get(),
+                    lo.rect.y().get() + t.position.y.get(),
+                );
+            }
+        }
+        panic!("missing bar label for page {page_idx} category {category_index}");
+    };
+    let diff_a = extract_bar_label_pos(0, 1); // "10" on p1 (value 20, middle slot)
+    let diff_b = extract_bar_label_pos(1, 2); // "99" on p2 (value 80, right slot)
+    let diff_mid_x = (0.5 * (diff_a.0 + diff_b.0)).round() as u32;
+    let diff_mid_y = (0.5 * (diff_a.1 + diff_b.1)).round() as u32;
+    // Around the midpoint centroid (with Baseline::Bottom/Alphabetic, glyphs extend ~9px above y):
+    let diff_mid_ink = count_pixels_in_rect(
+        &mid_lb1,
+        diff_mid_x.saturating_sub(14),
+        diff_mid_y.saturating_sub(12),
+        diff_mid_x + 14,
+        diff_mid_y + 4,
+        |px| px[0] < 210 && px[1] < 210 && px[2] < 210,
+    );
+    let diff_mid_half_blended = count_pixels_in_rect(
+        &mid_lb1,
+        diff_mid_x.saturating_sub(14),
+        diff_mid_y.saturating_sub(12),
+        diff_mid_x + 14,
+        diff_mid_y + 4,
+        |px| {
+            (100..=210).contains(&px[0])
+                && (100..=210).contains(&px[1])
+                && (100..=210).contains(&px[2])
+        },
+    );
+    assert!(
+        diff_mid_ink >= 15 && diff_mid_half_blended >= 10,
+        "changed label '10'->'99' must render cross-faded ink at midpoint centroid ({diff_mid_x},{diff_mid_y}) (ink={diff_mid_ink}, blended={diff_mid_half_blended})"
+    );
+    // Both old endpoint positions must be clean white background (proving centroid glide, not in-place fade).
+    let old_a_ink = count_pixels_in_rect(
+        &mid_lb1,
+        (diff_a.0.round() as u32).saturating_sub(10),
+        (diff_a.1.round() as u32).saturating_sub(10),
+        diff_a.0.round() as u32 + 10,
+        diff_a.1.round() as u32 + 2,
+        |px| !(px[0] > 235 && px[1] > 235 && px[2] > 235),
+    );
+    let old_b_ink = count_pixels_in_rect(
+        &mid_lb1,
+        (diff_b.0.round() as u32).saturating_sub(10),
+        (diff_b.1.round() as u32).saturating_sub(10),
+        diff_b.0.round() as u32 + 10,
+        diff_b.1.round() as u32 + 2,
+        |px| !(px[0] > 235 && px[1] > 235 && px[2] > 235),
+    );
+    assert_eq!(
+        old_a_ink, 0,
+        "changed label '10' must vacate old endpoint A ({diff_a:?}), got {old_a_ink} non-white px"
+    );
+    assert_eq!(
+        old_b_ink, 0,
+        "changed label '99' must vacate old endpoint B ({diff_b:?}), got {old_b_ink} non-white px"
+    );
+
+    // 2. Entering BaselineY bar with sub-target translate_y: -20 scales strictly to 50% height
+    //    toward its translated baseline (y_zero - 20)!
+    let enter_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "anc",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Keep"],
+                "values": [40.0],
+                "actualColor": "#2563eb",
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let enter_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "anc",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Keep", "NewBar"],
+                "values": [40.0, 80.0],
+                "actualColor": "#2563eb",
+                "highlights": [{ "indices": [1], "color": "#dc2626" }],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let doc_anc = two_page_doc(320.0, 220.0, enter_a, enter_b);
+    let comp_anc = compile(&doc_anc.to_string(), &fonts, &images).unwrap();
+    let new_bar_rect =
+        find_chart_target_rect(&comp_anc, 1, "anc", &ChartTarget::Bar { category_index: 1 });
+    let sub_shift = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "anc".to_owned(),
+                target: ChartTarget::Bar { category_index: 1 },
+                part: Some(ChartPart::Shape),
+            },
+            opacity: None,
+            transform: Some(Transform2D {
+                translate_y: -20.0,
+                ..Default::default()
+            }),
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+    let mut sess_anc = comp_anc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_anc = sess_anc
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: Some(sub_shift),
+            },
+        )
+        .unwrap();
+    // Resting NewBar spans [y_top, y_base]; shifted by -20 it spans [y_top - 20, y_base - 20].
+    // Scaled by u=0.5 around translated baseline (y_base - 20), it spans [y_base - 20 - 0.5*h, y_base - 20]!
+    let y_base_shifted = new_bar_rect.y().get() + new_bar_rect.height().get() - 20.0;
+    let half_top = y_base_shifted - 0.5 * new_bar_rect.height().get();
+    let bx = (new_bar_rect.x().get() + 0.5 * new_bar_rect.width().get()).round() as u32;
+    let inside_half = pixel_at(&mid_anc, bx, (y_base_shifted - 6.0).round() as u32);
+    let above_half = pixel_at(&mid_anc, bx, (half_top - 6.0).round() as u32);
+    let below_shifted_base = pixel_at(&mid_anc, bx, (y_base_shifted + 6.0).round() as u32);
+    assert!(
+        inside_half[0] > 200 && inside_half[2] < 200,
+        "entering BaselineY bar must be painted just above shifted baseline, got {inside_half:?}"
+    );
+    assert!(
+        above_half[0] > 230 && above_half[1] > 230 && above_half[2] > 230,
+        "above 50% scaled height must be clean background, got {above_half:?}"
+    );
+    assert!(
+        below_shifted_base[0] > 230 && below_shifted_base[1] > 230 && below_shifted_base[2] > 230,
+        "below translated baseline (y_base - 20) must be clean background, got {below_shifted_base:?}"
+    );
+
+    // 3. Entering BaselineX horizontal bar scales strictly to 50% width toward x_base!
+    let hb_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "hb",
+            "spec": {
+                "type": "horizontalBars",
+                "categories": ["Keep"],
+                "values": [40.0],
+                "barColor": "#2563eb",
+                "xLim": [0.0, 100.0]
+            }
+        }
+    });
+    let hb_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "hb",
+            "spec": {
+                "type": "horizontalBars",
+                "categories": ["Keep", "NewH"],
+                "values": [40.0, 80.0],
+                "barColor": "#2563eb",
+                "highlightIndex": 1,
+                "highlightColor": "#dc2626",
+                "xLim": [0.0, 100.0]
+            }
+        }
+    });
+    let doc_hb = two_page_doc(320.0, 200.0, hb_a, hb_b);
+    let comp_hb = compile(&doc_hb.to_string(), &fonts, &images).unwrap();
+    let nh_rect =
+        find_chart_target_rect(&comp_hb, 1, "hb", &ChartTarget::Bar { category_index: 1 });
+    let mut sess_hb = comp_hb
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_hb = sess_hb
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let nh_cy = (nh_rect.y().get() + 0.5 * nh_rect.height().get()).round() as u32;
+    let nh_in = pixel_at(
+        &mid_hb,
+        (nh_rect.x().get() + 0.25 * nh_rect.width().get()).round() as u32,
+        nh_cy,
+    );
+    let nh_out = pixel_at(
+        &mid_hb,
+        (nh_rect.x().get() + 0.75 * nh_rect.width().get()).round() as u32,
+        nh_cy,
+    );
+    assert!(
+        nh_in[0] > 200 && nh_in[2] < 200,
+        "entering BaselineX horizontal bar must paint inside 0..50% width, got {nh_in:?}"
+    );
+    assert!(
+        nh_out[0] > 235 && nh_out[1] > 235 && nh_out[2] > 235,
+        "beyond 50% width of entering BaselineX horizontal bar must be clean white, got {nh_out:?}"
+    );
+
+    // 4. Entering Center treemap tile scales to 0.925 around its own center + entering None-anchored
+    //    referenceLine mark pure-fades in place with zero shift!
+    let cn_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "cn",
+            "spec": {
+                "type": "treemap",
+                "items": [{ "label": "Keep", "value": 50.0, "color": "#2563eb" }]
+            }
+        }
+    });
+    let cn_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "cn",
+            "spec": {
+                "type": "treemap",
+                "items": [
+                    { "label": "Keep", "value": 50.0, "color": "#2563eb" },
+                    { "label": "EnterTile", "value": 50.0, "color": "#dc2626" }
+                ]
+            }
+        }
+    });
+    let doc_cn = two_page_doc(320.0, 200.0, cn_a, cn_b);
+    let comp_cn = compile(&doc_cn.to_string(), &fonts, &images).unwrap();
+    let tile_r = find_chart_target_rect(
+        &comp_cn,
+        1,
+        "cn",
+        &ChartTarget::Tile {
+            group_index: None,
+            item_index: 1,
+        },
+    );
+    let mut sess_cn = comp_cn
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_cn = sess_cn
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // At s = 0.925 around center, tile shrinks by 3.75% (~5.5px) from its right edge while center
+    // is 50% red over white (~[238, 146, 146])!
+    let tile_cx = (tile_r.x().get() + 0.5 * tile_r.width().get()).round() as u32;
+    let tile_cy = (tile_r.y().get() + 0.75 * tile_r.height().get()).round() as u32;
+    let center_px = pixel_at(&mid_cn, tile_cx, tile_cy);
+    let edge_px = pixel_at(
+        &mid_cn,
+        (tile_r.x().get() + tile_r.width().get() - 1.5).round() as u32,
+        tile_cy,
+    );
+    assert!(
+        center_px[0] > 200 && center_px[1] < 180 && center_px[2] < 180,
+        "entering Center tile must be faded red at center, got {center_px:?}"
+    );
+    assert!(
+        edge_px[0] > 240 && edge_px[1] > 240 && edge_px[2] > 240,
+        "entering Center tile must shrink inward to 0.925 leaving its outer 1.5px edge white, got {edge_px:?}"
+    );
+
+    // Entering None-anchored ReferenceLine mark pure-fades in place at its exact resting Y!
+    let nl_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "nl",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["A"],
+                "values": [20.0],
+                "yLim": [0.0, 100.0]
+            }
+        }
+    });
+    let nl_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "nl",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["A"],
+                "values": [20.0],
+                "yLim": [0.0, 100.0],
+                "marks": [{ "type": "referenceLine", "value": 80.0, "color": "#dc2626", "lineStyle": "solid" }]
+            }
+        }
+    });
+    let doc_nl = two_page_doc(320.0, 200.0, nl_a, nl_b);
+    let comp_nl = compile(&doc_nl.to_string(), &fonts, &images).unwrap();
+    let node_nl = *comp_nl.doc().pages[1].node_by_element_id.get("nl").unwrap();
+    let lo_nl = comp_nl.layout().node(node_nl).unwrap();
+    let LaidOutNodeKind::Chart(sc_nl) = &lo_nl.kind else {
+        panic!("expected chart");
+    };
+    let y80 =
+        (lo_nl.rect.y().get() + sc_nl.plot_box.y().get() + 0.2 * sc_nl.plot_box.height().get())
+            .round() as u32;
+    let mut sess_nl = comp_nl
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_nl = sess_nl
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let faded_red = count_pixels_in_rect(
+        &mid_nl,
+        (lo_nl.rect.x().get() + sc_nl.plot_box.x().get() + 5.0) as u32,
+        y80.saturating_sub(1),
+        (lo_nl.rect.x().get() + sc_nl.plot_box.x().get() + sc_nl.plot_box.width().get() - 5.0)
+            as u32,
+        y80 + 2,
+        |px| px[0] > 210 && px[1] > 100 && px[1] < 210 && px[2] > 100 && px[2] < 210,
+    );
+    assert!(
+        faded_red > 80,
+        "entering None-anchored referenceLine must pure-fade at exact resting y=80 (got {faded_red} px)"
+    );
+}

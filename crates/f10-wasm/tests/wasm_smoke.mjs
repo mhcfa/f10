@@ -2151,7 +2151,77 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "morph vector primitives PNG parity",
     );
 
-    // 6. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
+    // 6. Semantic Chart Morph parity (rank reorder + highlight + corner legend + smooth Solid->Dashed
+    //    lines + grouped->stacked + pie->donut + bar->lollipop + stackedArea wipe:0 + sankey stage).
+    const morphChartSpec = readOracleUtf8("fixtures", "morph_chart", "spec.json");
+    const chartSemJson = readOracleUtf8(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_semantic.json",
+    );
+    const expectedChartSemRgba = readOracleBytes(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_semantic.rgba",
+    );
+    const expectedChartSemPng = readOracleBytes(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_semantic.png",
+    );
+    const chartCrossJson = readOracleUtf8(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_cross_sankey.json",
+    );
+    const expectedChartCrossRgba = readOracleBytes(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_cross_sankey.rgba",
+    );
+    const expectedChartCrossPng = readOracleBytes(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_cross_sankey.png",
+    );
+    using chartDoc = defaultMod.compile(morphChartSpec, fonts, images);
+    using chartSess = chartDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const actualChartSemRgba = chartSess.renderTransition(
+      '"chart-a"',
+      '"chart-b"',
+      chartSemJson,
+    );
+    assert.strictEqual(chartSess.lastFrameWidth(), 640);
+    assert.strictEqual(chartSess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualChartSemRgba,
+      expectedChartSemRgba,
+      "morph chart semantic RGBA8 parity",
+    );
+    assertBytesEqual(
+      chartSess.renderTransitionPng('"chart-a"', '"chart-b"', chartSemJson),
+      expectedChartSemPng,
+      "morph chart semantic PNG parity",
+    );
+    const actualChartCrossRgba = chartSess.renderTransition(
+      '"chart-c"',
+      '"chart-d"',
+      chartCrossJson,
+    );
+    assertBytesEqual(
+      actualChartCrossRgba,
+      expectedChartCrossRgba,
+      "morph chart cross-family + sankey RGBA8 parity",
+    );
+    assertBytesEqual(
+      chartSess.renderTransitionPng('"chart-c"', '"chart-d"', chartCrossJson),
+      expectedChartCrossPng,
+      "morph chart cross-family + sankey PNG parity",
+    );
+
+    // 7. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
     assert.strictEqual(minimalMod.hasRasterSupport(), false);
     using minFonts = new minimalMod.FontSet();
     using minImages = new minimalMod.ImageAssets();
