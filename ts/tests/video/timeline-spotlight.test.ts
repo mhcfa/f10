@@ -2519,4 +2519,140 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       expect(transFrame.transition.fromState?.emphasisBoxes).toBeUndefined();
     }
   });
+
+  it("couples only abutting spotlights and preserves full ramp-in duration on non-abutting near-miss gaps (no 1-frame snap)", () => {
+    // Reproduces the 0.48 -> 0.52 intra-beat gap on a 6.2s beat with releaseDurationSec=0.25:
+    // prev.relStart = 2.976s, prev.relEnd = 3.226s, cur.tStart = 3.224s (gap = 0.248s, 2ms before relEnd).
+    // Non-abutting cur MUST keep its default 0.20s ramp-in (not snap in 2ms = 1 frame).
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.25, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b-gap",
+              durationSec: 6.2,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.bar("vbars", 0),
+                  dimOpacity: 0.25,
+                  at: 0.05,
+                  untilAt: 0.48,
+                },
+                {
+                  effect: "highlight",
+                  target: target.bar("vbars", 3),
+                  dimOpacity: 0.25,
+                  at: 0.52,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "highlight",
+                  target: target.node("hero"),
+                  dimOpacity: 0.25,
+                  at: 0.05,
+                  untilAt: 0.48,
+                },
+                {
+                  effect: "highlight",
+                  target: target.node("badge"),
+                  dimOpacity: 0.25,
+                  at: 0.52,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+
+    // At t = 3.30s (frame 99): 0.076s into cur's 0.20s ramp-in (u = 0.38, wIn = easeInOutCubic(0.38) ≈ 0.2195).
+    // With the snap bug (effectiveRampInSec = 0.002s), wIn had already snapped to 1.0 (dim = 0.25, spotlight.opacity = 1.0)!
+    const fMidRamp = tl.stateAt(99);
+    expect(fMidRamp.type).toBe("frame");
+    if (fMidRamp.type === "frame") {
+      const m = new Map((fMidRamp.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const expectedW = easeInOutCubic((3.3 - 0.52 * 6.2) / 0.2);
+      const expectedDim = 1 - expectedW * 0.75;
+      expect(
+        m.get(frameTargetKey({ type: "chartRole", id: "vbars", role: "data" }))?.opacity,
+      ).toBeCloseTo(expectedDim, 6);
+      expect(fMidRamp.state.spotlight?.opacity).toBeCloseTo(expectedW, 6);
+    }
+
+    // By t = 3.50s (frame 105, well past 3.224 + 0.20 = 3.424s), both pools are fully settled.
+    const fSettled = tl.stateAt(105);
+    expect(fSettled.type).toBe("frame");
+    if (fSettled.type === "frame") {
+      const m = new Map((fSettled.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(
+        m.get(frameTargetKey({ type: "chartRole", id: "vbars", role: "data" }))?.opacity,
+      ).toBeCloseTo(0.25, 9);
+      expect(fSettled.state.spotlight?.opacity).toBeCloseTo(1, 9);
+    }
+
+    // Cross-beat near-miss gap: until: "nextBeat" (relEnd = 1.25s) followed by delaySec: 0.24s (tStart = 1.24s)
+    // MUST also keep its full 0.20s ramp-in instead of snapping in 0.01s.
+    const crossBeatSb = storyboard({
+      defaults: { releaseDurationSec: 0.25, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.bar("vbars", 0),
+                  dimOpacity: 0.25,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b1",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.bar("vbars", 3),
+                  dimOpacity: 0.25,
+                  delaySec: 0.24,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const crossBeatTl = solveVideoTimeline({
+      storyboard: crossBeatSb,
+      targets,
+      video: { widthPx: 1280, heightPx: 720, fps: 25 },
+    });
+    // At t = 1.32s (frame 33, 0.08s into b1's 0.20s ramp-in; b0 has finished releasing at 1.25s)
+    const fCrossMid = crossBeatTl.stateAt(33);
+    expect(fCrossMid.type).toBe("frame");
+    if (fCrossMid.type === "frame") {
+      const m = new Map(
+        (fCrossMid.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+      );
+      const expectedW = easeInOutCubic((1.32 - 1.24) / 0.2);
+      expect(
+        m.get(frameTargetKey({ type: "chartRole", id: "vbars", role: "data" }))?.opacity,
+      ).toBeCloseTo(1 - expectedW * 0.75, 6);
+    }
+  });
 });

@@ -347,11 +347,7 @@ export function analyzeResolvedVideoTimeline(
       string,
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
-    const tableRowSpotlightsRaw = new Map<
-      string,
-      Omit<TimedSpotlightAction, "effectiveRampInSec">[]
-    >();
-    const tableColSpotlightsRaw = new Map<
+    const tableSpotlightsRaw = new Map<
       string,
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
@@ -898,11 +894,10 @@ export function analyzeResolvedVideoTimeline(
             } else if (
               rt.frameTarget.type === "tableBodyRow" ||
               rt.frameTarget.type === "tableHeaderRow" ||
-              rt.frameTarget.type === "tableCell"
+              rt.frameTarget.type === "tableCell" ||
+              rt.frameTarget.type === "tableColumn"
             ) {
-              pushToPool(tableRowSpotlightsRaw, ownerNodeId, rawSpot);
-            } else if (rt.frameTarget.type === "tableColumn") {
-              pushToPool(tableColSpotlightsRaw, ownerNodeId, rawSpot);
+              pushToPool(tableSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (rt.frameTarget.type === "listItem") {
               pushToPool(listSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (
@@ -1095,8 +1090,7 @@ export function analyzeResolvedVideoTimeline(
       resolvedPlan,
       entrances,
       chartSpotlightsByNode: coupleMap(chartSpotlightsRaw),
-      tableRowSpotlightsByNode: coupleMap(tableRowSpotlightsRaw),
-      tableColSpotlightsByNode: coupleMap(tableColSpotlightsRaw),
+      tableSpotlightsByNode: coupleMap(tableSpotlightsRaw),
       listSpotlightsByNode: coupleMap(listSpotlightsRaw),
       diagramSpotlightsByNode: coupleMap(diagramSpotlightsRaw),
       diagramAnchorSpotlightsByNode: coupleMap(diagramAnchorSpotlightsRaw),

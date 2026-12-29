@@ -66,7 +66,7 @@ export function coupleConsecutiveSpotlights<T extends SpotlightTimingBase>(
     let effectiveRampInSec = cur.rampInSec;
     let coupledToOutgoing = false;
     // Choose the latest chronologically earlier releasing entry (either `until: "nextBeat"` or
-    // `untilAt`) whose `[prev.relStart, prev.relEnd)` window contains `cur.tStart`.
+    // `untilAt`) whose release begins strictly abutting `cur.tStart`.
     for (let j = i - 1; j >= 0; j -= 1) {
       const prev = ordered[j];
       if (
@@ -77,8 +77,8 @@ export function coupleConsecutiveSpotlights<T extends SpotlightTimingBase>(
         continue;
       }
       if (
-        cur.tStart >= prev.relStart - TIMING_EPS_SEC &&
-        cur.tStart < prev.relEnd - TIMING_EPS_SEC
+        Math.abs(cur.tStart - prev.relStart) <= TIMING_EPS_SEC &&
+        prev.relEnd > prev.relStart + TIMING_EPS_SEC
       ) {
         effectiveRampInSec = Math.max(0, prev.relEnd - cur.tStart);
         coupledToOutgoing = true;

@@ -710,8 +710,8 @@ export function evaluateSceneFrameState(
     emitChartOpacitiesForNode(chartId, chart, entrance, chartSpotlight, composer);
   }
 
-  // 4. Apply unified table row + cell spotlights (top-down relative opacity; body cells keep headers crisp)
-  for (const [tableId, acts] of sceneData.tableRowSpotlightsByNode.entries()) {
+  // 4. Apply unified table spotlights (rows, columns, and cells in one pool; body-only highlights keep headers crisp)
+  for (const [tableId, acts] of sceneData.tableSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(tableId);
     if (node?.detail?.type !== "table") {
       continue;
@@ -719,6 +719,8 @@ export function evaluateSceneFrameState(
     const tbl = node.detail;
     const active: ActiveSpotlightSample[] = [];
     const activeHeader: ActiveSpotlightSample[] = [];
+    let hasCol = false;
+    let hasRowOrCell = false;
 
     for (const act of acts) {
       const w = evaluateAttentionWeight(
@@ -732,11 +734,17 @@ export function evaluateSceneFrameState(
         continue;
       }
       active.push({ act, w });
-      if (
-        act.target.type === "tableHeaderRow" ||
-        (act.target.type === "tableCell" && (act.target.section ?? "body") === "header")
-      ) {
+      if (act.target.type === "tableColumn") {
+        hasCol = true;
         activeHeader.push({ act, w });
+      } else {
+        hasRowOrCell = true;
+        if (
+          act.target.type === "tableHeaderRow" ||
+          (act.target.type === "tableCell" && (act.target.section ?? "body") === "header")
+        ) {
+          activeHeader.push({ act, w });
+        }
       }
     }
     if (active.length === 0) {
@@ -751,155 +759,120 @@ export function evaluateSceneFrameState(
     );
     const bodyPool = computePoolDim(active);
     const bodyDimLevel = compensatePoolDim(bodyPool, pageCoverage);
-    for (const br of tbl.bodyRows) {
-      const hasActiveCellOnRow = active.some(
-        ({ act }) =>
-          act.target.type === "tableCell" &&
-          (act.target.section ?? "body") === "body" &&
-          act.target.rowIndex === br.index,
-      );
-      const shareRow = computeMembershipShare(
-        active,
-        bodyPool.W,
-        (act) =>
-          (act.target.type === "tableBodyRow" && act.target.index === br.index) ||
-          (act.target.type === "tableCell" &&
-            (act.target.section ?? "body") === "body" &&
-            act.target.rowIndex === br.index),
-      );
-      const opRow = lerp(bodyDimLevel, 1, shareRow);
-      if (opRow < 1) {
-        composer.multiplyOpacity({ type: "tableBodyRow", id: tableId, index: br.index }, opRow);
+
+    // Pure column-only spotlight fast path: emit compact O(C) `tableColumn` overrides
+    if (hasCol && !hasRowOrCell) {
+      for (const col of tbl.columns) {
+        const share = computeMembershipShare(
+          active,
+          bodyPool.W,
+          (act) => act.target.type === "tableColumn" && act.target.index === col.index,
+        );
+        const op = lerp(bodyDimLevel, 1, share);
+        if (op < 1) {
+          composer.multiplyOpacity({ type: "tableColumn", id: tableId, index: col.index }, op);
+        }
       }
-      if (hasActiveCellOnRow) {
-        for (const cell of br.cells) {
-          const shareCell = computeMembershipShare(
-            active,
-            bodyPool.W,
-            (act) =>
-              (act.target.type === "tableBodyRow" && act.target.index === br.index) ||
-              (act.target.type === "tableCell" &&
-                (act.target.section ?? "body") === "body" &&
-                act.target.rowIndex === br.index &&
-                act.target.colIndex === cell.colStart),
+      continue;
+    }
+
+    const applySectionRows = (
+      section: "body" | "header",
+      rows: readonly {
+        readonly index: number;
+        readonly cells: readonly { readonly colStart: number; readonly colSpan: number }[];
+      }[],
+      sectionSamples: readonly ActiveSpotlightSample[],
+      sectionW: number,
+      sectionDimLevel: number,
+    ): void => {
+      const rowTargetType = section === "body" ? "tableBodyRow" : "tableHeaderRow";
+      for (const row of rows) {
+        const needsCellResolution =
+          hasCol ||
+          sectionSamples.some(
+            ({ act }) =>
+              act.target.type === "tableCell" &&
+              (act.target.section ?? "body") === section &&
+              act.target.rowIndex === row.index,
           );
-          const desiredCellOp = lerp(bodyDimLevel, 1, shareCell);
-          const relCellOp = opRow > 0 ? clamp01(desiredCellOp / opRow) : 1;
+        if (!needsCellResolution) {
+          const shareRow = computeMembershipShare(
+            sectionSamples,
+            sectionW,
+            (act) => act.target.type === rowTargetType && act.target.index === row.index,
+          );
+          const opRow = lerp(sectionDimLevel, 1, shareRow);
+          if (opRow < 1) {
+            composer.multiplyOpacity({ type: rowTargetType, id: tableId, index: row.index }, opRow);
+          }
+          continue;
+        }
+
+        const cellOps: { readonly colStart: number; readonly desiredOp: number }[] = [];
+        let maxDesired = 0;
+        for (const cell of row.cells) {
+          const shareCell = computeMembershipShare(
+            sectionSamples,
+            sectionW,
+            (act) =>
+              (act.target.type === rowTargetType && act.target.index === row.index) ||
+              (act.target.type === "tableCell" &&
+                (act.target.section ?? "body") === section &&
+                act.target.rowIndex === row.index &&
+                act.target.colIndex === cell.colStart) ||
+              (act.target.type === "tableColumn" &&
+                cell.colStart <= act.target.index &&
+                act.target.index < cell.colStart + cell.colSpan),
+          );
+          const desiredOp = lerp(sectionDimLevel, 1, shareCell);
+          cellOps.push({ colStart: cell.colStart, desiredOp });
+          if (desiredOp > maxDesired) {
+            maxDesired = desiredOp;
+          }
+        }
+        const opRow =
+          cellOps.length > 0
+            ? maxDesired
+            : lerp(
+                sectionDimLevel,
+                1,
+                computeMembershipShare(
+                  sectionSamples,
+                  sectionW,
+                  (act) => act.target.type === rowTargetType && act.target.index === row.index,
+                ),
+              );
+        if (opRow < 1) {
+          composer.multiplyOpacity({ type: rowTargetType, id: tableId, index: row.index }, opRow);
+        }
+        for (const { colStart, desiredOp } of cellOps) {
+          const relCellOp = opRow > 0 ? clamp01(desiredOp / opRow) : 1;
           if (relCellOp < 1) {
             composer.multiplyOpacity(
               {
                 type: "tableCell",
                 id: tableId,
-                section: "body",
-                rowIndex: br.index,
-                colIndex: cell.colStart,
+                section,
+                rowIndex: row.index,
+                colIndex: colStart,
               },
               relCellOp,
             );
           }
         }
       }
-    }
+    };
 
+    applySectionRows("body", tbl.bodyRows, active, bodyPool.W, bodyDimLevel);
     if (activeHeader.length > 0) {
       const headerPool = computePoolDim(activeHeader);
       const headerDimLevel = compensatePoolDim(headerPool, pageCoverage);
-      for (const hr of tbl.headerRows) {
-        const hasActiveCellOnRow = activeHeader.some(
-          ({ act }) =>
-            act.target.type === "tableCell" &&
-            (act.target.section ?? "body") === "header" &&
-            act.target.rowIndex === hr.index,
-        );
-        const shareRow = computeMembershipShare(
-          activeHeader,
-          headerPool.W,
-          (act) =>
-            (act.target.type === "tableHeaderRow" && act.target.index === hr.index) ||
-            (act.target.type === "tableCell" &&
-              (act.target.section ?? "body") === "header" &&
-              act.target.rowIndex === hr.index),
-        );
-        const opRow = lerp(headerDimLevel, 1, shareRow);
-        if (opRow < 1) {
-          composer.multiplyOpacity({ type: "tableHeaderRow", id: tableId, index: hr.index }, opRow);
-        }
-        if (hasActiveCellOnRow) {
-          for (const cell of hr.cells) {
-            const shareCell = computeMembershipShare(
-              activeHeader,
-              headerPool.W,
-              (act) =>
-                (act.target.type === "tableHeaderRow" && act.target.index === hr.index) ||
-                (act.target.type === "tableCell" &&
-                  (act.target.section ?? "body") === "header" &&
-                  act.target.rowIndex === hr.index &&
-                  act.target.colIndex === cell.colStart),
-            );
-            const desiredCellOp = lerp(headerDimLevel, 1, shareCell);
-            const relCellOp = opRow > 0 ? clamp01(desiredCellOp / opRow) : 1;
-            if (relCellOp < 1) {
-              composer.multiplyOpacity(
-                {
-                  type: "tableCell",
-                  id: tableId,
-                  section: "header",
-                  rowIndex: hr.index,
-                  colIndex: cell.colStart,
-                },
-                relCellOp,
-              );
-            }
-          }
-        }
-      }
+      applySectionRows("header", tbl.headerRows, activeHeader, headerPool.W, headerDimLevel);
     }
   }
 
-  // 5. Apply table column spotlights (independent dim pool)
-  for (const [tableId, acts] of sceneData.tableColSpotlightsByNode.entries()) {
-    const node = resolvedPlan.nodeById.get(tableId);
-    if (node?.detail?.type !== "table") {
-      continue;
-    }
-    const active: ActiveSpotlightSample[] = [];
-    for (const act of acts) {
-      const w = evaluateAttentionWeight(
-        t,
-        act.tStart,
-        act.effectiveRampInSec,
-        act.relStart,
-        act.relEnd,
-      );
-      if (w > 0) {
-        active.push({ act, w });
-      }
-    }
-    if (active.length === 0) {
-      continue;
-    }
-    const pageCoverage = evaluateNodePageSpotlightCoverage(
-      tableId,
-      spotlight,
-      resolvedPlan.nodeById,
-      resolvedPlan.spanById,
-    );
-    const pool = computePoolDim(active);
-    const dimLevel = compensatePoolDim(pool, pageCoverage);
-    for (const col of node.detail.columns) {
-      const share = computeMembershipShare(
-        active,
-        pool.W,
-        (act) => act.target.type === "tableColumn" && act.target.index === col.index,
-      );
-      const op = lerp(dimLevel, 1, share);
-      if (op < 1) {
-        composer.multiplyOpacity({ type: "tableColumn", id: tableId, index: col.index }, op);
-      }
-    }
-  }
-
-  // 6. Apply list item spotlights
+  // 5. Apply list item spotlights
   for (const [listId, acts] of sceneData.listSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(listId);
     if (node?.detail?.type !== "list") {
@@ -942,7 +915,7 @@ export function evaluateSceneFrameState(
     }
   }
 
-  // 7. Apply diagram connector / bus-branch spotlights (multiplicative connector x bus-branch)
+  // 6. Apply diagram connector / bus-branch spotlights (multiplicative connector x bus-branch)
   for (const [diagId, acts] of sceneData.diagramSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(diagId);
     if (node?.detail?.type !== "diagram") {
@@ -1065,7 +1038,7 @@ export function evaluateSceneFrameState(
     }
   }
 
-  // 7b. Apply independent diagram lexical anchor spotlights (nested-anchor top-down relative opacity)
+  // 6b. Apply independent diagram lexical anchor spotlights (nested-anchor top-down relative opacity)
   for (const [diagId, acts] of sceneData.diagramAnchorSpotlightsByNode.entries()) {
     const node = resolvedPlan.nodeById.get(diagId);
     if (node?.detail?.type !== "diagram") {
@@ -1145,7 +1118,7 @@ export function evaluateSceneFrameState(
     }
   }
 
-  // 8. Evaluate active EmphasisBox overlays (ink-drawn entry, steady hold, opacity release fade)
+  // 7. Evaluate active EmphasisBox overlays (ink-drawn entry, steady hold, opacity release fade)
   const emphasisBoxes: EmphasisBox[] = [];
   for (const eb of sceneData.emphasisBoxes) {
     const kin = evaluateEmphasisKinematics(
@@ -1171,7 +1144,7 @@ export function evaluateSceneFrameState(
     });
   }
 
-  // 9. Evaluate piecewise continuous camera track (omitted when at full-page resting view)
+  // 8. Evaluate piecewise continuous camera track (omitted when at full-page resting view)
   let camera: CameraSpec | undefined;
   if (sceneData.cameraSegments.length > 0 && sceneData.cameraViewport !== undefined) {
     const pose = evaluateCameraSegments(sceneData.cameraSegments, sceneData.cameraViewport, t);

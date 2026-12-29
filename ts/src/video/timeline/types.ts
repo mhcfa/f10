@@ -239,8 +239,7 @@ export interface CompiledSceneEvaluatorData {
   readonly resolvedPlan: ResolvedScenePlan;
   readonly entrances: readonly TimedEntranceRecord[];
   readonly chartSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
-  readonly tableRowSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
-  readonly tableColSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
+  readonly tableSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly listSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly diagramSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;
   readonly diagramAnchorSpotlightsByNode: ReadonlyMap<string, readonly TimedSpotlightAction[]>;

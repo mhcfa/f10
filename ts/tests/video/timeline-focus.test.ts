@@ -29,6 +29,40 @@ function effectiveTblPnlCellOp(state: FrameState, rowIndex: number, colIndex: nu
   return rOp * cOp;
 }
 
+function effectiveTblPnlOp(
+  state: FrameState,
+  section: "header" | "body",
+  rowIndex: number,
+  colStart: number,
+  colSpan = 1,
+): number {
+  const m = overridesMap(state);
+  const rowKey =
+    section === "header"
+      ? frameTargetKey({ type: "tableHeaderRow", id: "tbl-pnl", index: rowIndex })
+      : frameTargetKey({ type: "tableBodyRow", id: "tbl-pnl", index: rowIndex });
+  const rOp = m.get(rowKey)?.opacity ?? 1;
+  let colOp = 0;
+  for (let c = colStart; c < colStart + colSpan; c += 1) {
+    const op =
+      m.get(frameTargetKey({ type: "tableColumn", id: "tbl-pnl", index: c }))?.opacity ?? 1;
+    if (op > colOp) {
+      colOp = op;
+    }
+  }
+  const cOp =
+    m.get(
+      frameTargetKey({
+        type: "tableCell",
+        id: "tbl-pnl",
+        section,
+        rowIndex,
+        colIndex: colStart,
+      }),
+    )?.opacity ?? 1;
+  return rOp * colOp * cOp;
+}
+
 function makeTrack2Targets(): DocumentTargets {
   return {
     pages: [
@@ -509,6 +543,219 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       expect(effectiveTblPnlCellOp(u.state, 3, 0)).toBeCloseTo(0.3, 9);
       expect(effectiveTblPnlCellOp(u.state, 0, 0)).toBeCloseTo(0.3, 9);
     }
+  });
+
+  it("unifies table row/cell and column spotlights into one pool with zero-flash row<->column and cell<->column cross-fades and union multi-target highlights", () => {
+    const targets = makeTrack2Targets();
+
+    // 1. Cross-beat row -> column -> cell handoffs with releaseDurationSec=0.4 (> 0.2 default ramp-in)
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0-row",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableBodyRow("tbl-pnl", "Adj. EBITDA"),
+                  dimOpacity: 0.3,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b1-col",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableColumn("tbl-pnl", "FY26E"),
+                  dimOpacity: 0.3,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b2-cell",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableCell("tbl-pnl", { row: "Free Cash Flow", column: "FY25" }),
+                  dimOpacity: 0.3,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video: fps20 });
+
+    // Row 1 -> Col 2 handoff [1.0s..1.4s] = frames 20..28
+    let prevRowOnly = 1.0;
+    let prevColOnly = 0.3;
+    let prevSpanSec = 0.3;
+    let prevHeaderPeer = 1.0;
+    for (let f = 20; f <= 28; f += 1) {
+      const u = tl.stateAt(f);
+      expect(u.type).toBe("frame");
+      if (u.type !== "frame") {
+        continue;
+      }
+      assertNoDuplicateOverrideTargets(u.state);
+      // Background cells (not row 1, not col 2) stay rock-steady at 0.30 (zero brightness flash, zero dark dip!)
+      expect(effectiveTblPnlOp(u.state, "body", 2, 0)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlOp(u.state, "body", 2, 1)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlOp(u.state, "body", 3, 1)).toBeCloseTo(0.3, 9);
+      // Shared intersection cell (row 1, col 2) stays rock-steady at 1.0
+      expect(effectiveTblPnlOp(u.state, "body", 1, 2)).toBeCloseTo(1.0, 9);
+      // Header col 2 stays 1.0; header cols 0 & 1 dim smoothly 1.0 -> 0.30
+      expect(effectiveTblPnlOp(u.state, "header", 0, 2)).toBeCloseTo(1.0, 9);
+      const hdrPeer = effectiveTblPnlOp(u.state, "header", 0, 0);
+      expect(hdrPeer).toBeLessThanOrEqual(prevHeaderPeer + 1e-9);
+      prevHeaderPeer = hdrPeer;
+      // Row-only (1, 0) dims 1.0 -> 0.30; col-only (2, 2) and colSpan:3 section row (0, 0) brighten 0.30 -> 1.0
+      const rowOnly = effectiveTblPnlOp(u.state, "body", 1, 0);
+      const colOnly = effectiveTblPnlOp(u.state, "body", 2, 2);
+      const spanSec = effectiveTblPnlOp(u.state, "body", 0, 0, 3);
+      expect(rowOnly).toBeLessThanOrEqual(prevRowOnly + 1e-9);
+      expect(colOnly).toBeGreaterThanOrEqual(prevColOnly - 1e-9);
+      expect(spanSec).toBeGreaterThanOrEqual(prevSpanSec - 1e-9);
+      prevRowOnly = rowOnly;
+      prevColOnly = colOnly;
+      prevSpanSec = spanSec;
+    }
+    expect(prevRowOnly).toBeCloseTo(0.3, 9);
+    expect(prevColOnly).toBeCloseTo(1.0, 9);
+    expect(prevSpanSec).toBeCloseTo(1.0, 9);
+    expect(prevHeaderPeer).toBeCloseTo(0.3, 9);
+
+    // Settled pure column beat (t = 1.6s = frame 32): emits compact tableColumn overrides only
+    const fColSettled = tl.stateAt(32);
+    expect(fColSettled.type).toBe("frame");
+    if (fColSettled.type === "frame") {
+      const ovs = fColSettled.state.overrides ?? [];
+      expect(ovs.every((o) => o.target.type === "tableColumn")).toBe(true);
+      expect(effectiveTblPnlOp(fColSettled.state, "body", 2, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fColSettled.state, "body", 2, 1)).toBeCloseTo(0.3, 9);
+    }
+
+    // Col 2 -> Cell(2, 1) handoff [2.0s..2.4s] = frames 40..48
+    let prevHdrBack = 0.3;
+    for (let f = 40; f <= 48; f += 1) {
+      const u = tl.stateAt(f);
+      expect(u.type).toBe("frame");
+      if (u.type !== "frame") {
+        continue;
+      }
+      assertNoDuplicateOverrideTargets(u.state);
+      // Background cells stay constant at 0.30
+      expect(effectiveTblPnlOp(u.state, "body", 1, 0)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlOp(u.state, "body", 3, 1)).toBeCloseTo(0.3, 9);
+      // Header col 0 brightens smoothly 0.30 -> 1.0 as column spotlight releases into body-cell spotlight
+      const hdrBack = effectiveTblPnlOp(u.state, "header", 0, 0);
+      expect(hdrBack).toBeGreaterThanOrEqual(prevHdrBack - 1e-9);
+      prevHdrBack = hdrBack;
+    }
+    expect(prevHdrBack).toBeCloseTo(1.0, 9);
+
+    // 2. Simultaneous union targets: [tableBodyRow(1), tableColumn(2)] keeps union at 1.0 and background at 0.30 (no double-dim to 0.09)
+    const unionSb = storyboard({
+      defaults: { beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b-union",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.tableBodyRow("tbl-pnl", "Adj. EBITDA"),
+                    target.tableColumn("tbl-pnl", "FY26E"),
+                  ],
+                  dimOpacity: 0.3,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const unionTl = solveVideoTimeline({ storyboard: unionSb, targets, video: fps20 });
+    const fUnion = unionTl.stateAt(10);
+    expect(fUnion.type).toBe("frame");
+    if (fUnion.type === "frame") {
+      assertNoDuplicateOverrideTargets(fUnion.state);
+      expect(effectiveTblPnlOp(fUnion.state, "body", 1, 0)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "body", 1, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "body", 2, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "body", 2, 1)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "header", 0, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "header", 0, 0)).toBeCloseTo(0.3, 9);
+    }
+
+    // 3. Header row -> column handoff keeps header col 2 at 1.0, dims header col 0 smoothly 1.0 -> 0.30, and holds body peers at 0.30
+    const hdrToColSb = storyboard({
+      defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0-hdr",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableHeaderRow("tbl-pnl", 0),
+                  dimOpacity: 0.3,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b1-col",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableColumn("tbl-pnl", "FY26E"),
+                  dimOpacity: 0.3,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const hdrToColTl = solveVideoTimeline({ storyboard: hdrToColSb, targets, video: fps20 });
+    let prevHdrCol0 = 1.0;
+    for (let f = 20; f <= 28; f += 1) {
+      const u = hdrToColTl.stateAt(f);
+      expect(u.type).toBe("frame");
+      if (u.type !== "frame") {
+        continue;
+      }
+      assertNoDuplicateOverrideTargets(u.state);
+      expect(effectiveTblPnlOp(u.state, "header", 0, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(u.state, "body", 1, 0)).toBeCloseTo(0.3, 9);
+      const hdrCol0 = effectiveTblPnlOp(u.state, "header", 0, 0);
+      expect(hdrCol0).toBeLessThanOrEqual(prevHdrCol0 + 1e-9);
+      prevHdrCol0 = hdrCol0;
+    }
+    expect(prevHdrCol0).toBeCloseTo(0.3, 9);
   });
 
   it("Scenario 4: active emphasisBox draws progressively with easeOutCubic on entry, holds at progress=1, and dissolves opacity on release across box/underline/wash", () => {
