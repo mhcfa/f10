@@ -1769,3 +1769,940 @@ fn regression_svg_pattern_tile_enforces_256mib_rgba8_cap() {
         "expected SVG pattern byte-limit error, got: {err}"
     );
 }
+
+#[test]
+fn morph_premultiplied_blend_and_scale_invariants() {
+    use super::morph::{blend_pixmaps_premultiplied_in_place, scale_pixmap_premultiplied};
+
+    // 1. Opaque red vs opaque blue at p = 0.5 -> exact [128, 0, 128, 255] with zero alpha dip.
+    let mut pm_a = Pixmap::new(2, 2).unwrap();
+    pm_a.fill(Color::from_rgba8(255, 0, 0, 255));
+    let mut pm_b = Pixmap::new(2, 2).unwrap();
+    pm_b.fill(Color::from_rgba8(0, 0, 255, 255));
+    blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, 0.5);
+    for px in pm_a.data().as_chunks::<4>().0 {
+        assert_eq!(*px, [128, 0, 128, 255]);
+    }
+
+    // 2. Identical opaque pixels stay bit-identical across all progress values (zero midpoint dip).
+    for step in 0..=256 {
+        let p = (step as f32) / 256.0;
+        let mut a = Pixmap::new(1, 1).unwrap();
+        a.fill(Color::from_rgba8(29, 78, 216, 255));
+        let mut b = Pixmap::new(1, 1).unwrap();
+        b.fill(Color::from_rgba8(29, 78, 216, 255));
+        blend_pixmaps_premultiplied_in_place(&mut a, &b, p);
+        assert_eq!(a.data(), &[29, 78, 216, 255], "drift at step {step}");
+    }
+
+    // 3. Premultiplied invariant `r, g, b <= a` holds on mixed opaque and semi-transparent inputs.
+    let sample_pixels: [[u8; 4]; 6] = [
+        [0, 0, 0, 0],
+        [1, 0, 1, 1],
+        [64, 32, 128, 128],
+        [127, 127, 0, 127],
+        [200, 100, 50, 200],
+        [255, 254, 128, 255],
+    ];
+    let mut base_a = Pixmap::new(sample_pixels.len() as u32, 1).unwrap();
+    let mut base_b = Pixmap::new(sample_pixels.len() as u32, 1).unwrap();
+    for (idx, px) in sample_pixels.iter().enumerate() {
+        base_a.data_mut()[idx * 4..(idx + 1) * 4].copy_from_slice(px);
+        let rev = sample_pixels[sample_pixels.len() - 1 - idx];
+        base_b.data_mut()[idx * 4..(idx + 1) * 4].copy_from_slice(&rev);
+    }
+    for step in 0..=256 {
+        let p = (step as f32) / 256.0;
+        let mut work = base_a.clone();
+        blend_pixmaps_premultiplied_in_place(&mut work, &base_b, p);
+        for px in work.data().as_chunks::<4>().0 {
+            assert!(
+                px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3],
+                "premultiplied invariant violated at step {step}: {px:?}"
+            );
+        }
+    }
+
+    // 4. `scale_pixmap_premultiplied` preserves premultiplied bounds and exact fixed-point rounding.
+    let mut scaled_half = Pixmap::new(1, 1).unwrap();
+    scaled_half.fill(Color::from_rgba8(255, 0, 0, 255));
+    scale_pixmap_premultiplied(&mut scaled_half, 0.5);
+    assert_eq!(scaled_half.data(), &[128, 0, 0, 128]);
+
+    let mut scaled_zero = base_a.clone();
+    scale_pixmap_premultiplied(&mut scaled_zero, 0.0);
+    assert!(scaled_zero.data().iter().all(|&b| b == 0));
+
+    let mut scaled_one = base_a.clone();
+    scale_pixmap_premultiplied(&mut scaled_one, 1.0);
+    assert_eq!(scaled_one.data(), base_a.data());
+
+    for step in 0..=256 {
+        let op = (step as f32) / 256.0;
+        let mut work = base_a.clone();
+        scale_pixmap_premultiplied(&mut work, op);
+        for px in work.data().as_chunks::<4>().0 {
+            assert!(
+                px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3],
+                "scale_pixmap_premultiplied violated invariant at step {step}: {px:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn morph_interpolate_mediabox_clip_handles_none_and_some_endpoints() {
+    use super::morph::interpolate_mediabox_clip;
+
+    assert_eq!(
+        interpolate_mediabox_clip(None, None, 640.0, 360.0, 0.5),
+        None
+    );
+    assert_eq!(
+        interpolate_mediabox_clip(Some([218.75, 0.0, 202.5, 360.0]), None, 640.0, 360.0, 0.5),
+        Some([109.375, 0.0, 421.25, 360.0])
+    );
+    assert_eq!(
+        interpolate_mediabox_clip(None, Some([218.75, 0.0, 202.5, 360.0]), 640.0, 360.0, 0.5),
+        Some([109.375, 0.0, 421.25, 360.0])
+    );
+    assert_eq!(
+        interpolate_mediabox_clip(
+            Some([0.0, 0.0, 640.0, 360.0]),
+            Some([0.0, 0.0, 640.0, 360.0]),
+            640.0,
+            360.0,
+            0.5
+        ),
+        None
+    );
+}
+
+#[test]
+fn morph_topology_pairing_order_bijection_and_session_cache() {
+    use super::morph::MorphTopology;
+    use crate::compiler::emit::frame::{TransitionKind, TransitionSpec};
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "stack",
+                    "gap": 8.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "first",
+                                "width": 60.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#ff0000" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "only-p1",
+                                "width": 60.0,
+                                "height": 20.0,
+                                "fill": { "type": "solid", "color": "#00ff00" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "second",
+                                "width": 60.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#0000ff" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "stack",
+                    "gap": 8.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "second",
+                                "width": 60.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#0000ff" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "id": "first",
+                                "width": 60.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#ff0000" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p3",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "box",
+                    "id": "all-matched",
+                    "width": 100.0,
+                    "height": 60.0,
+                    "fill": { "type": "solid", "color": "#ff0000" }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p4",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "box",
+                    "id": "all-matched",
+                    "width": 100.0,
+                    "height": 60.0,
+                    "fill": { "type": "solid", "color": "#0000ff" }
+                }
+            }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let doc = &session.inner.doc;
+    let topo = MorphTopology::build(doc, 0, 1);
+
+    assert_eq!(topo.pairs.len(), 2);
+    assert_eq!(topo.from_matched.len(), 2);
+    assert_eq!(topo.to_matched.len(), 2);
+    // Strict `to_page` AST pre-order: on p2, `"second"` precedes `"first"`.
+    assert!(topo.pairs[0].to_node < topo.pairs[1].to_node);
+    assert_eq!(
+        doc.node(topo.pairs[0].to_node)
+            .and_then(|n| n.element_id.as_ref())
+            .map(|id| id.as_str()),
+        Some("second")
+    );
+    assert_eq!(
+        doc.node(topo.pairs[1].to_node)
+            .and_then(|n| n.element_id.as_ref())
+            .map(|id| id.as_str()),
+        Some("first")
+    );
+
+    // Verify `RasterSession` caches topologies once per `(from_idx, to_idx)`.
+    assert_eq!(session.morph_topology_cache_len(), 0);
+    let p1 = page1();
+    let p2 = PageSelector::Number(NonZeroU32::new(2).unwrap());
+    let p3 = PageSelector::Id("p3".to_owned());
+    let p4 = PageSelector::Id("p4".to_owned());
+    let morph50 = TransitionSpec {
+        kind: TransitionKind::Morph {},
+        progress: 0.5,
+        from_state: None,
+        to_state: None,
+    };
+
+    // Fully matched solid-fill pages (p3 -> p4) allocate ZERO full-canvas transition scratch buffers.
+    let _ = session.render_transition(&p3, &p4, &morph50).unwrap();
+    assert_eq!(session.morph_topology_cache_len(), 1);
+    assert_eq!(session.transition_scratch_allocated(), (false, false));
+
+    // Distinct-page morph with unmatched node on p1 allocates at most one scratch buffer (`from`),
+    // never `transition_to_pixmap`.
+    let _ = session.render_transition(&p1, &p2, &morph50).unwrap();
+    assert_eq!(session.morph_topology_cache_len(), 2);
+    assert_eq!(session.transition_scratch_allocated(), (true, false));
+
+    // Repeated `(p1, p2)` reuses cached topology without growing cache.
+    let _ = session.render_transition(&p1, &p2, &morph50).unwrap();
+    assert_eq!(session.morph_topology_cache_len(), 2);
+
+    // Reverse `(p2, p1)` populates its own cache entry.
+    let _ = session.render_transition(&p2, &p1, &morph50).unwrap();
+    assert_eq!(session.morph_topology_cache_len(), 3);
+}
+
+#[test]
+fn morph_zero_size_clipping_ancestor_hides_positive_descendant() {
+    use super::morph::propagate_endpoint_states_for_test;
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    // Both clipped and unclipped zero-height Boxes wrapping a positive-size child:
+    // compile() collects OVERFLOW diagnostics while still laying out every node in `LaidOutDocument`.
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "root": {
+                "type": "stack",
+                "gap": 10.0,
+                "children": [
+                    {
+                        "node": {
+                            "type": "box",
+                            "id": "clip-zero",
+                            "width": 100.0,
+                            "height": 0.0,
+                            "clip": true,
+                            "child": {
+                                "type": "box",
+                                "id": "inside-clipped",
+                                "width": 40.0,
+                                "height": 20.0,
+                                "fill": { "type": "solid", "color": "#ff0000" }
+                            }
+                        }
+                    },
+                    {
+                        "node": {
+                            "type": "box",
+                            "id": "noclip-zero",
+                            "width": 100.0,
+                            "height": 0.0,
+                            "clip": false,
+                            "child": {
+                                "type": "box",
+                                "id": "inside-unclipped",
+                                "width": 40.0,
+                                "height": 20.0,
+                                "fill": { "type": "solid", "color": "#0000ff" }
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+    let page = &doc.pages[0];
+    let states = propagate_endpoint_states_for_test(doc, layout, page.root, None);
+
+    let clip_zero_id = *page.node_by_element_id.get("clip-zero").unwrap();
+    let inside_clipped_id = *page.node_by_element_id.get("inside-clipped").unwrap();
+    let noclip_zero_id = *page.node_by_element_id.get("noclip-zero").unwrap();
+    let inside_unclipped_id = *page.node_by_element_id.get("inside-unclipped").unwrap();
+
+    assert!(states[&clip_zero_id].hidden_by_geometry);
+    assert!(
+        states[&inside_clipped_id].hidden_by_geometry,
+        "positive-size child inside zero-height Box(clip: true) must be marked hidden_by_geometry"
+    );
+    assert!(states[&noclip_zero_id].hidden_by_geometry);
+    assert!(
+        !states[&inside_unclipped_id].hidden_by_geometry,
+        "positive-size child inside zero-height Box(clip: false) must remain visible"
+    );
+}
+
+#[test]
+fn morph_elided_wrapper_classification_recursion_and_non_promotion() {
+    use super::morph::{
+        MorphActorMode, MorphTopology, propagate_endpoint_states_for_test,
+        resolve_morph_frame_for_test,
+    };
+    use crate::compiler::emit::frame::{
+        FrameState, FrameTarget, TargetOverride, TransitionKind, TransitionSpec,
+        validate_frame_state,
+    };
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Positive-size empty matched `Stack` wrapper (wrapping unpainted `Box { 80x40 }`)
+    //     followed by an unmatched painted sibling: reaches `ElidedWrapper` (not hidden by
+    //     zero-size gating), resolves to `None` (no painted actors), and delegates to `Fade`.
+    let empty_wrap_spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "ew-a",
+                "fill": { "type": "solid", "color": "#f1f5f9" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "stack",
+                                "id": "empty-wrapper",
+                                "children": [{
+                                    "node": {
+                                        "type": "box",
+                                        "width": 80.0,
+                                        "height": 40.0
+                                    }
+                                }]
+                            }
+                        },
+                        {
+                            "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "ew-b",
+                "fill": { "type": "solid", "color": "#e2e8f0" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+                            "node": {
+                                "type": "stack",
+                                "id": "empty-wrapper",
+                                "children": [{
+                                    "node": {
+                                        "type": "box",
+                                        "width": 80.0,
+                                        "height": 40.0
+                                    }
+                                }]
+                            }
+                        },
+                        {
+                            "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let ew_compiled = compile(&empty_wrap_spec.to_string(), &fonts, &images).unwrap();
+    assert!(!ew_compiled.has_errors(), "{:?}", ew_compiled.diagnostics());
+    let ew_doc = ew_compiled.doc();
+    let ew_layout = ew_compiled.layout();
+    let ew_from_id = *ew_doc.pages[0]
+        .node_by_element_id
+        .get("empty-wrapper")
+        .unwrap();
+    let ew_to_id = *ew_doc.pages[1]
+        .node_by_element_id
+        .get("empty-wrapper")
+        .unwrap();
+    assert_eq!(ew_layout.node(ew_from_id).unwrap().rect.width().get(), 80.0);
+    assert_eq!(
+        ew_layout.node(ew_from_id).unwrap().rect.height().get(),
+        40.0
+    );
+    assert_eq!(ew_layout.node(ew_to_id).unwrap().rect.width().get(), 80.0);
+    assert_eq!(ew_layout.node(ew_to_id).unwrap().rect.height().get(), 40.0);
+
+    let ew_states_a =
+        propagate_endpoint_states_for_test(ew_doc, ew_layout, ew_doc.pages[0].root, None);
+    let ew_states_b =
+        propagate_endpoint_states_for_test(ew_doc, ew_layout, ew_doc.pages[1].root, None);
+    assert!(
+        !ew_states_a[&ew_from_id].hidden_by_geometry && !ew_states_b[&ew_to_id].hidden_by_geometry,
+        "positive-size empty-wrapper must reach ElidedWrapper instead of exiting via hidden_by_geometry"
+    );
+    let ew_topo = MorphTopology::build(ew_doc, 0, 1);
+    assert_eq!(ew_topo.pairs.len(), 1);
+    assert!(
+        resolve_morph_frame_for_test(ew_doc, ew_layout, &ew_topo, 0, 1, None, None).is_none(),
+        "only-ElidedWrapper topology must return None so Morph delegates unconditionally to Fade"
+    );
+
+    // (b) Positive-size matched `Stack` wrapper (`card-wrap`, with non-identity opacity/transform
+    //     on `from_state`) enclosing ONLY a matched painted child `Box` (`card`), preceded in the
+    //     `Layer` by a positive-size empty matched `Stack` (`empty-wrap`) and an unmatched green
+    //     sibling `Box` (`#00ff00`):
+    //     - Both wrappers MUST be classified `MorphActorMode::ElidedWrapper` (excluded from
+    //       `active_excluded_from`/`active_excluded_to`).
+    //     - The unmatched green sibling between `empty-wrap` and `card-wrap` MUST NOT be falsely
+    //       promoted to `Foreground`.
+    //     - `schedule_actors_in_subtree` MUST recurse through `card-wrap` (`ElidedWrapper`) and
+    //       preserve `card-wrap`'s `from_state` opacity (0.5) and translate `(60, 20)` on `card`.
+    let nested_spec = json!({
+        "defaultPageSize": { "width": 240.0, "height": 140.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "wrap-a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "stack",
+                                "id": "empty-wrap",
+                                "children": [{
+                                    "node": { "type": "box", "width": 80.0, "height": 40.0 }
+                                }]
+                            }
+                        },
+                        {
+                            "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 100.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 30.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#00ff00" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "stack",
+                                "id": "card-wrap",
+                                "children": [{
+                                    "node": {
+                                        "type": "box",
+                                        "id": "card",
+                                        "width": 60.0,
+                                        "height": 40.0,
+                                        "fill": { "type": "solid", "color": "#ff0000" }
+                                    }
+                                }]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "wrap-b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "stack",
+                                "id": "empty-wrap",
+                                "children": [{
+                                    "node": { "type": "box", "width": 80.0, "height": 40.0 }
+                                }]
+                            }
+                        },
+                        {
+                            "inset": { "top": 24.0, "right": 0.0, "bottom": 0.0, "left": 35.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 30.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#00ff00" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "stack",
+                                "id": "card-wrap",
+                                "children": [{
+                                    "node": {
+                                        "type": "box",
+                                        "id": "card",
+                                        "width": 60.0,
+                                        "height": 40.0,
+                                        "fill": { "type": "solid", "color": "#0000ff" }
+                                    }
+                                }]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let nested_compiled = compile(&nested_spec.to_string(), &fonts, &images).unwrap();
+    assert!(
+        !nested_compiled.has_errors(),
+        "{:?}",
+        nested_compiled.diagnostics()
+    );
+    let doc = nested_compiled.doc();
+    let layout = nested_compiled.layout();
+
+    let from_state = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Node {
+                id: "card-wrap".to_owned(),
+            },
+            opacity: Some(0.5),
+            transform: Some(Transform2D {
+                translate_x: 60.0,
+                translate_y: 20.0,
+                ..Default::default()
+            }),
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        ..Default::default()
+    };
+    let validated_from = validate_frame_state(doc, 0, (240.0, 140.0), &from_state).unwrap();
+    let topo = MorphTopology::build(doc, 0, 1);
+    let resolved =
+        resolve_morph_frame_for_test(doc, layout, &topo, 0, 1, Some(&validated_from), None)
+            .expect("card actor must produce a ResolvedMorphFrame");
+
+    let empty_wrap_from = *doc.pages[0].node_by_element_id.get("empty-wrap").unwrap();
+    let empty_wrap_to = *doc.pages[1].node_by_element_id.get("empty-wrap").unwrap();
+    let card_wrap_from = *doc.pages[0].node_by_element_id.get("card-wrap").unwrap();
+    let card_wrap_to = *doc.pages[1].node_by_element_id.get("card-wrap").unwrap();
+    let card_from = *doc.pages[0].node_by_element_id.get("card").unwrap();
+    let card_to = *doc.pages[1].node_by_element_id.get("card").unwrap();
+
+    // Verify positive dimensions on both wrappers.
+    assert!(layout.node(card_wrap_from).unwrap().rect.width().get() > 0.0);
+    assert!(layout.node(card_wrap_to).unwrap().rect.height().get() > 0.0);
+
+    // Direct structural assertions (removing elision immediately breaks all of these).
+    assert_eq!(
+        resolved.actors_by_to_node[&empty_wrap_to].mode,
+        MorphActorMode::ElidedWrapper
+    );
+    assert_eq!(
+        resolved.actors_by_to_node[&card_wrap_to].mode,
+        MorphActorMode::ElidedWrapper
+    );
+    assert_eq!(
+        resolved.actors_by_to_node[&card_to].mode,
+        MorphActorMode::ViewTransition
+    );
+    assert!(!resolved.active_excluded_from.contains(&empty_wrap_from));
+    assert!(!resolved.active_excluded_to.contains(&empty_wrap_to));
+    assert!(!resolved.active_excluded_from.contains(&card_wrap_from));
+    assert!(!resolved.active_excluded_to.contains(&card_wrap_to));
+    assert!(resolved.active_excluded_from.contains(&card_from));
+    assert!(resolved.active_excluded_to.contains(&card_to));
+    assert!(
+        resolved.plan_from.foreground_roots.is_empty(),
+        "elided empty-wrap must not promote subsequent unmatched sibling on Page A"
+    );
+    assert!(
+        resolved.plan_to.foreground_roots.is_empty(),
+        "elided empty-wrap must not promote subsequent unmatched sibling on Page B"
+    );
+
+    // Render and verify pixels: recursion through `ElidedWrapper`, wrapper opacity/transform
+    // preservation, and `Behind` z-order of siblings after `empty-wrap`.
+    let mut session = nested_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let pa = PageSelector::Id("wrap-a".to_owned());
+    let pb = PageSelector::Id("wrap-b".to_owned());
+
+    // At p=0.5: card moves from wrapper-shifted [80,40,140,80] (opacity 0.5) to [20,20,80,60] (1.0)
+    // -> midpoint [50,30,110,70]. Sample (75, 50) sits cleanly over white (outside both green boxes).
+    // Premul blend: 0.5*[128,0,0,128] + 0.5*[0,0,255,255] = [64,0,128,192] over white -> [127,63,191,255].
+    let f50 = session
+        .render_transition(
+            &pa,
+            &pb,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: Some(from_state.clone()),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&f50);
+    let mid_px = pixel_at(&f50, 75, 50);
+    assert!(
+        (124..=130).contains(&mid_px[0])
+            && (60..=66).contains(&mid_px[1])
+            && (188..=194).contains(&mid_px[2]),
+        "elided wrapper must recurse to child card and preserve 0.5 wrapper opacity + transform, got {mid_px:?}"
+    );
+    // Resting un-translated top-left (30, 30) is outside midpoint [50..110, 30..70] -> pure white.
+    assert_eq!(pixel_at(&f50, 30, 30), [255, 255, 255, 255]);
+
+    // At p=0.8: card is at [32..92, 24..64] overlapping Page B's green sibling [35..65, 24..64] at (50, 44).
+    // Because `empty-wrap` is elided, green stays in Behind, so card (alpha ~0.90) dominates: B > 195, G < 40.
+    // If `empty-wrap` were not elided, green (alpha_b = 0.69) would promote to Foreground -> G > 170, B < 80!
+    let f80 = session
+        .render_transition(
+            &pa,
+            &pb,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.8,
+                from_state: Some(from_state.clone()),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let overlap_b = pixel_at(&f80, 50, 44);
+    assert!(
+        overlap_b[2] > 195 && overlap_b[1] < 40,
+        "elided empty-wrap must keep subsequent green sibling in Behind on Page B (got {overlap_b:?})"
+    );
+
+    // At p=0.2: card is at [68..128, 36..76] overlapping Page A's green sibling [100..130, 40..80] at (115, 55).
+    // In Behind: R > G (~[133, 102, 82]); if falsely promoted to Foreground: G > 180 && R < 60.
+    let f20 = session
+        .render_transition(
+            &pa,
+            &pb,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.2,
+                from_state: Some(from_state),
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let overlap_a = pixel_at(&f20, 115, 55);
+    assert!(
+        overlap_a[0] > overlap_a[1] && overlap_a[1] < 130,
+        "elided empty-wrap must keep subsequent green sibling in Behind on Page A (got {overlap_a:?})"
+    );
+}
+
+#[test]
+fn morph_diagram_foreground_classification_and_matched_label_rules() {
+    use super::morph::{MorphTopology, resolve_morph_frame_for_test};
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": minimal_theme(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "diag-unmatched-labels",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "diagram",
+                    "id": "diag-fg",
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                                "node": { "type": "box", "anchor": "a", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 270.0 },
+                                "node": { "type": "box", "anchor": "b", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                                "node": { "type": "box", "anchor": "hub", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 240.0 },
+                                "node": { "type": "box", "anchor": "t0", "width": 40.0, "height": 24.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 170.0, "right": 0.0, "bottom": 0.0, "left": 240.0 },
+                                "node": { "type": "box", "anchor": "t1", "width": 40.0, "height": 24.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 15.0, "right": 0.0, "bottom": 0.0, "left": 100.0 },
+                                "node": { "type": "box", "id": "hero", "width": 120.0, "height": 50.0, "fill": { "type": "solid", "color": "#2563eb" } }
+                            }
+                        ]
+                    },
+                    "connectors": [
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "b", "side": "left" },
+                            "stroke": { "weight": 6.0, "color": "#dc2626", "style": "solid" },
+                            "labels": [{
+                                "at": 0.5,
+                                "node": { "type": "box", "id": "edge-lbl", "width": 32.0, "height": 18.0, "fill": { "type": "solid", "color": "#16a34a" } }
+                            }]
+                        },
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "hub", "side": "right" },
+                            "bend": { "type": "offset", "value": 40.0 },
+                            "stroke": { "weight": 4.0, "color": "#dc2626", "style": "solid" },
+                            "labels": [{
+                                "at": 0.5,
+                                "node": { "type": "box", "id": "bus-trunk-lbl", "width": 24.0, "height": 14.0, "fill": { "type": "solid", "color": "#16a34a" } }
+                            }],
+                            "branches": [
+                                {
+                                    "to": { "anchor": "t0", "side": "left" },
+                                    "labels": [{
+                                        "at": 0.5,
+                                        "node": { "type": "box", "id": "bus-branch-lbl", "width": 24.0, "height": 14.0, "fill": { "type": "solid", "color": "#16a34a" } }
+                                    }]
+                                },
+                                { "to": { "anchor": "t1", "side": "left" } }
+                            ]
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "diag-matched-label",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "diagram",
+                    "id": "diag-behind",
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "inset": { "top": 45.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                                "node": { "type": "box", "anchor": "a", "width": 40.0, "height": 50.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 45.0, "right": 0.0, "bottom": 0.0, "left": 270.0 },
+                                "node": { "type": "box", "anchor": "b", "width": 40.0, "height": 50.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                                "node": { "type": "box", "id": "hero", "width": 40.0, "height": 60.0, "fill": { "type": "solid", "color": "#2563eb" } }
+                            }
+                        ]
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "right" },
+                        "to": { "anchor": "b", "side": "left" },
+                        "stroke": { "weight": 8.0, "color": "#dc2626", "style": "solid" },
+                        "labels": [
+                            {
+                                "at": 0.5,
+                                "node": { "type": "box", "id": "matched-pill", "width": 44.0, "height": 26.0, "fill": { "type": "solid", "color": "#16a34a" } }
+                            },
+                            {
+                                "at": 0.85,
+                                "node": { "type": "box", "id": "other-lbl", "width": 24.0, "height": 20.0, "fill": { "type": "solid", "color": "#f59e0b" } }
+                            }
+                        ]
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "target-page",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                            "node": { "type": "box", "id": "hero", "width": 40.0, "height": 60.0, "fill": { "type": "solid", "color": "#2563eb" } }
+                        },
+                        {
+                            "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 138.0 },
+                            "node": { "type": "box", "id": "matched-pill", "width": 44.0, "height": 26.0, "fill": { "type": "solid", "color": "#16a34a" } }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+
+    // Case 1: Unmatched Diagram (`diag-fg`) with matched child `hero` and ONLY unmatched labels
+    // promotes both connectors and all Edge/Bus unmatched labels into Foreground.
+    let topo_fg = MorphTopology::build(doc, 0, 2);
+    let res_fg = resolve_morph_frame_for_test(doc, layout, &topo_fg, 0, 2, None, None).unwrap();
+    let diag_fg_id = *doc.pages[0].node_by_element_id.get("diag-fg").unwrap();
+    let edge_lbl_id = *doc.pages[0].node_by_element_id.get("edge-lbl").unwrap();
+    let bus_trunk_id = *doc.pages[0]
+        .node_by_element_id
+        .get("bus-trunk-lbl")
+        .unwrap();
+    let bus_branch_id = *doc.pages[0]
+        .node_by_element_id
+        .get("bus-branch-lbl")
+        .unwrap();
+    assert!(
+        res_fg
+            .plan_from
+            .foreground_diagram_connectors
+            .contains(&diag_fg_id),
+        "unmatched diagram with matched child and no matched labels must promote connectors to Foreground"
+    );
+    assert!(res_fg.plan_from.foreground_ancestors.contains(&diag_fg_id));
+    assert!(res_fg.plan_from.foreground_roots.contains(&edge_lbl_id));
+    assert!(res_fg.plan_from.foreground_roots.contains(&bus_trunk_id));
+    assert!(res_fg.plan_from.foreground_roots.contains(&bus_branch_id));
+
+    // Case 2: Unmatched Diagram (`diag-behind`) with matched child `hero` AND matched connector
+    // label `matched-pill` keeps connectors in Behind (`any_label_matched`), excludes `matched-pill`,
+    // and still promotes sibling unmatched label `other-lbl` to Foreground.
+    let topo_behind = MorphTopology::build(doc, 1, 2);
+    let res_behind =
+        resolve_morph_frame_for_test(doc, layout, &topo_behind, 1, 2, None, None).unwrap();
+    let diag_behind_id = *doc.pages[1].node_by_element_id.get("diag-behind").unwrap();
+    let matched_pill_id = *doc.pages[1].node_by_element_id.get("matched-pill").unwrap();
+    let other_lbl_id = *doc.pages[1].node_by_element_id.get("other-lbl").unwrap();
+    assert!(
+        !res_behind
+            .plan_from
+            .foreground_diagram_connectors
+            .contains(&diag_behind_id),
+        "any_label_matched must keep diagram connectors in Behind so they never strike through matched labels"
+    );
+    assert!(res_behind.active_excluded_from.contains(&matched_pill_id));
+    assert!(
+        !res_behind
+            .plan_from
+            .foreground_roots
+            .contains(&matched_pill_id)
+    );
+    assert!(
+        res_behind
+            .plan_from
+            .foreground_roots
+            .contains(&other_lbl_id)
+    );
+}

@@ -805,6 +805,28 @@ mod tests {
             };
             assert_eq!(wasm_tr_png, core_tr_png);
 
+            let morph_json = format!(
+                r#"{{"kind":{{"type":"morph"}},"progress":0.5,"fromState":{anim_state_json}}}"#
+            );
+            let Ok(morph_spec) = serde_json::from_str::<TransitionSpec>(&morph_json) else {
+                panic!("morph transition spec should parse");
+            };
+            let Ok(wasm_morph_rgba) = wasm_sess.render_transition("1", "1", &morph_json) else {
+                panic!("wasm morph render_transition should succeed");
+            };
+            let Ok(core_morph_frame) = core_sess.render_transition(&sel, &sel, &morph_spec) else {
+                panic!("core morph render_transition should succeed");
+            };
+            assert_eq!(wasm_morph_rgba, core_morph_frame.pixels());
+            let Ok(wasm_morph_png) = wasm_sess.render_transition_png("1", "1", &morph_json) else {
+                panic!("wasm morph render_transition_png should succeed");
+            };
+            let Ok(core_morph_png) = core_sess.render_transition_png(&sel, &sel, &morph_spec)
+            else {
+                panic!("core morph render_transition_png should succeed");
+            };
+            assert_eq!(wasm_morph_png, core_morph_png);
+
             let canvas_opts_json = r#"{"size":{"type":"canvas","width":640,"height":360}}"#;
             let Ok(mut wasm_canvas) = wasm_doc.raster_session(Some(canvas_opts_json.to_owned()))
             else {

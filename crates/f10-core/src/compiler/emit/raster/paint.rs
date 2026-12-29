@@ -91,7 +91,7 @@ pub(super) fn premultiply_u8(c: u8, a: u8) -> u8 {
 
 /// Pre-blends `color` over opaque `#FFFFFF` using `tiny-skia`'s exact `SourceOver` rounding.
 #[inline]
-fn preblend_rgba_over_white(color: Rgba) -> Rgba {
+pub(super) fn preblend_rgba_over_white(color: Rgba) -> Rgba {
     if color.a == 255 {
         return color;
     }

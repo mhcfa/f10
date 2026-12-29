@@ -107,6 +107,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     write_raster_fixture(&fixtures_dir.join("raster"), &fonts, &raster_images)?;
     write_animation_fixture(&fixtures_dir.join("animation"), &fonts)?;
+    write_morph_fixture(&fixtures_dir.join("morph"), &fonts)?;
     write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
     write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
 
@@ -711,6 +712,353 @@ fn write_animation_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Er
             cam_fade_frame.pixels(),
         )?;
         fs::write(dir.join("transition_camera_fade.png"), &cam_fade_png)?;
+    }
+
+    Ok(())
+}
+
+fn write_morph_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": standard_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "morph-a",
+                "fill": { "type": "solid", "color": "#f8fafc" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 140.0,
+                                "height": 28.0,
+                                "fill": { "type": "solid", "color": "#cbd5e1" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "frame",
+                                "width": 180.0,
+                                "height": 120.0,
+                                "radius": 8.0,
+                                "fill": { "type": "solid", "color": "#dbeafe" },
+                                "stroke": {
+                                    "top": { "weight": 8.0, "color": "#dc2626" },
+                                    "right": { "weight": 8.0, "color": "#dc2626" },
+                                    "bottom": { "weight": 8.0, "color": "#dc2626" },
+                                    "left": { "weight": 8.0, "color": "#dc2626" }
+                                },
+                                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                                "child": {
+                                    "type": "box",
+                                    "id": "chip",
+                                    "width": 64.0,
+                                    "height": 40.0,
+                                    "radius": 4.0,
+                                    "fill": { "type": "solid", "color": "#2563eb" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 210.0, "right": 0.0, "bottom": 0.0, "left": 40.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hero",
+                                "width": 180.0,
+                                "height": 84.0,
+                                "radius": 6.0,
+                                "fill": { "type": "solid", "color": "#16a34a" },
+                                "padding": { "top": 12.0, "right": 14.0, "bottom": 12.0, "left": 14.0 },
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "heading",
+                                    "runs": [{ "type": "text", "text": "Phase A" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 230.0, "right": 0.0, "bottom": 0.0, "left": 260.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 44.0,
+                                "radius": 6.0,
+                                "fill": { "type": "solid", "color": "#f59e0b" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "morph-b",
+                "fill": { "type": "solid", "color": "#0f172a" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 380.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "frame",
+                                "width": 220.0,
+                                "height": 140.0,
+                                "radius": 8.0,
+                                "fill": { "type": "solid", "color": "#1e293b" },
+                                "stroke": {
+                                    "top": { "weight": 8.0, "color": "#f97316" },
+                                    "right": { "weight": 8.0, "color": "#f97316" },
+                                    "bottom": { "weight": 8.0, "color": "#f97316" },
+                                    "left": { "weight": 8.0, "color": "#f97316" }
+                                },
+                                "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                                "child": {
+                                    "type": "box",
+                                    "id": "chip",
+                                    "width": 84.0,
+                                    "height": 48.0,
+                                    "radius": 4.0,
+                                    "fill": { "type": "solid", "color": "#38bdf8" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 210.0, "right": 0.0, "bottom": 0.0, "left": 400.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hero",
+                                "width": 200.0,
+                                "height": 92.0,
+                                "radius": 6.0,
+                                "fill": { "type": "solid", "color": "#10b981" },
+                                "padding": { "top": 12.0, "right": 14.0, "bottom": 12.0, "left": 14.0 },
+                                "child": {
+                                    "type": "text",
+                                    "textStyle": "heading",
+                                    "runs": [{ "type": "text", "text": "Phase B" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 230.0, "right": 0.0, "bottom": 0.0, "left": 260.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 44.0,
+                                "radius": 6.0,
+                                "fill": { "type": "solid", "color": "#eab308" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "no-match-a",
+                "fill": { "type": "solid", "color": "#f1f5f9" },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 40.0, "right": 40.0, "bottom": 40.0, "left": 40.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 220.0,
+                        "height": 140.0,
+                        "fill": { "type": "solid", "color": "#dc2626" }
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "no-match-b",
+                "fill": { "type": "solid", "color": "#e2e8f0" },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 80.0, "right": 40.0, "bottom": 40.0, "left": 240.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 220.0,
+                        "height": 140.0,
+                        "fill": { "type": "solid", "color": "#2563eb" }
+                    }
+                }
+            }
+        ]
+    });
+
+    let spec_json = serde_json::to_string(&spec)?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+    if !compiled.diagnostics().is_empty() {
+        return Err(format!(
+            "morph fixture produced diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+    fs::write(dir.join("spec.json"), &spec_json)?;
+
+    #[cfg(feature = "raster")]
+    {
+        let p_a = PageSelector::Id("morph-a".to_owned());
+        let p_b = PageSelector::Id("morph-b".to_owned());
+        let p_nm_a = PageSelector::Id("no-match-a".to_owned());
+        let p_nm_b = PageSelector::Id("no-match-b".to_owned());
+        let mut session = compiled.raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 640,
+                height: 360,
+            },
+        })?;
+
+        let basic_spec = TransitionSpec {
+            kind: TransitionKind::Morph {},
+            progress: 0.5,
+            from_state: Some(FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "chip".to_owned(),
+                    },
+                    opacity: None,
+                    transform: Some(Transform2D {
+                        translate_x: -24.0,
+                        translate_y: -16.0,
+                        ..Default::default()
+                    }),
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                emphasis_boxes: Vec::new(),
+                spotlight: None,
+                camera: None,
+            }),
+            to_state: Some(FrameState {
+                overrides: vec![TargetOverride {
+                    target: FrameTarget::Node {
+                        id: "chip".to_owned(),
+                    },
+                    opacity: None,
+                    transform: Some(Transform2D {
+                        translate_x: -24.0,
+                        translate_y: -16.0,
+                        ..Default::default()
+                    }),
+                    wipe: None,
+                    stroke_reveal: None,
+                }],
+                emphasis_boxes: Vec::new(),
+                spotlight: None,
+                camera: None,
+            }),
+        };
+        let basic_json = serde_json::to_string(&basic_spec)?;
+        let basic_frame = session.render_transition(&p_a, &p_b, &basic_spec)?;
+        let basic_png = session.render_transition_png(&p_a, &p_b, &basic_spec)?;
+        fs::write(dir.join("morph_basic.json"), &basic_json)?;
+        fs::write(dir.join("morph_basic.rgba"), basic_frame.pixels())?;
+        fs::write(dir.join("morph_basic.png"), &basic_png)?;
+
+        let cam_spec = TransitionSpec {
+            kind: TransitionKind::Morph {},
+            progress: 0.4,
+            from_state: Some(FrameState {
+                overrides: Vec::new(),
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Node {
+                            id: "hero".to_owned(),
+                        },
+                    },
+                    style: EmphasisStyle::Wash,
+                    stroke_color: None,
+                    stroke_width: 0.0,
+                    fill_color: Some("#f59e0b80".to_owned()),
+                    fill_blend: EmphasisFillBlend::Auto,
+                    padding: 4.0,
+                    radius: 4.0,
+                    progress: 1.0,
+                    opacity: 1.0,
+                }],
+                spotlight: Some(SpotlightSpec {
+                    cutouts: vec![SpotlightCutout {
+                        region: EmphasisBoxRegion::Target {
+                            target: FrameTarget::Node {
+                                id: "frame".to_owned(),
+                            },
+                        },
+                        padding: 6.0,
+                        radius: 8.0,
+                        weight: 1.0,
+                    }],
+                    dim_opacity: 0.3,
+                    opacity: 1.0,
+                }),
+                camera: Some(CameraSpec {
+                    rect: CameraRect {
+                        x: 20.0,
+                        y: 40.0,
+                        width: 320.0,
+                        height: 180.0,
+                    },
+                }),
+            }),
+            to_state: Some(FrameState {
+                overrides: Vec::new(),
+                emphasis_boxes: vec![EmphasisBox {
+                    region: EmphasisBoxRegion::Target {
+                        target: FrameTarget::Node {
+                            id: "hero".to_owned(),
+                        },
+                    },
+                    style: EmphasisStyle::Wash,
+                    stroke_color: None,
+                    stroke_width: 0.0,
+                    fill_color: Some("#f59e0b80".to_owned()),
+                    fill_blend: EmphasisFillBlend::Auto,
+                    padding: 4.0,
+                    radius: 4.0,
+                    progress: 1.0,
+                    opacity: 1.0,
+                }],
+                spotlight: None,
+                camera: None,
+            }),
+        };
+        let cam_json = serde_json::to_string(&cam_spec)?;
+        let cam_frame = session.render_transition(&p_a, &p_b, &cam_spec)?;
+        let cam_png = session.render_transition_png(&p_a, &p_b, &cam_spec)?;
+        fs::write(dir.join("morph_camera.json"), &cam_json)?;
+        fs::write(dir.join("morph_camera.rgba"), cam_frame.pixels())?;
+        fs::write(dir.join("morph_camera.png"), &cam_png)?;
+
+        let zero_match_spec = TransitionSpec {
+            kind: TransitionKind::Morph {},
+            progress: 0.5,
+            from_state: None,
+            to_state: None,
+        };
+        let fade_ref_spec = TransitionSpec {
+            kind: TransitionKind::Fade {},
+            progress: 0.5,
+            from_state: None,
+            to_state: None,
+        };
+        let zero_match_frame = session.render_transition(&p_nm_a, &p_nm_b, &zero_match_spec)?;
+        let fade_ref_frame = session.render_transition(&p_nm_a, &p_nm_b, &fade_ref_spec)?;
+        if zero_match_frame != fade_ref_frame {
+            return Err("morph fixture zero-match fallback must match Fade byte-for-byte".into());
+        }
+        let zero_match_json = serde_json::to_string(&zero_match_spec)?;
+        let zero_match_png = session.render_transition_png(&p_nm_a, &p_nm_b, &zero_match_spec)?;
+        fs::write(dir.join("morph_zero_match.json"), &zero_match_json)?;
+        fs::write(dir.join("morph_zero_match.rgba"), zero_match_frame.pixels())?;
+        fs::write(dir.join("morph_zero_match.png"), &zero_match_png)?;
     }
 
     Ok(())

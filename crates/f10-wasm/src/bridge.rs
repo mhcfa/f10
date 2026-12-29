@@ -634,12 +634,21 @@ mod tests {
             }
         );
         assert_eq!(parsed_tr.progress, 0.5);
+
+        let Ok(parsed_morph) = parse_transition_spec(r#"{"kind":{"type":"morph"},"progress":0.5}"#)
+        else {
+            panic!("valid morph transition spec JSON should parse");
+        };
+        assert_eq!(parsed_morph.kind, TransitionKind::Morph {});
+        assert_eq!(parsed_morph.progress, 0.5);
+
         for bad in [
             "",
             "{bad",
             "null",
             "{}",
             r#"{"kind":{"type":"fade","extra":1},"progress":0.5}"#,
+            r#"{"kind":{"type":"morph","extra":1},"progress":0.5}"#,
             r#"{"kind":{"type":"wipe"},"progress":0.5}"#,
         ] {
             let Err(err) = parse_transition_spec(bad) else {

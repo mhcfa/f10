@@ -1989,4 +1989,136 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "RASTER_EMIT_FAILED",
     );
   });
+
+  test("Scenario 12: Slide-to-slide Morph transition native-vs-WASM SIMD128 byte parity and error contracts", () => {
+    using fonts = defaultMod.FontSet.withBundledLatin();
+    using images = new defaultMod.ImageAssets();
+    const morphSpec = readOracleUtf8("fixtures", "morph", "spec.json");
+    const basicJson = readOracleUtf8("fixtures", "morph", "morph_basic.json");
+    const expectedBasicRgba = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_basic.rgba",
+    );
+    const expectedBasicPng = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_basic.png",
+    );
+    const camJson = readOracleUtf8("fixtures", "morph", "morph_camera.json");
+    const expectedCamRgba = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_camera.rgba",
+    );
+    const expectedCamPng = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_camera.png",
+    );
+    const zeroMatchJson = readOracleUtf8(
+      "fixtures",
+      "morph",
+      "morph_zero_match.json",
+    );
+    const expectedZeroMatchRgba = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_zero_match.rgba",
+    );
+    const expectedZeroMatchPng = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_zero_match.png",
+    );
+
+    using doc = defaultMod.compile(morphSpec, fonts, images);
+    using sess = doc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+
+    // 1. Matched actors + foreground Layer badge + split stroked Box parity.
+    const actualBasicRgba = sess.renderTransition(
+      '"morph-a"',
+      '"morph-b"',
+      basicJson,
+    );
+    assert.strictEqual(sess.lastFrameWidth(), 640);
+    assert.strictEqual(sess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualBasicRgba,
+      expectedBasicRgba,
+      "morph basic RGBA8 parity",
+    );
+    assertBytesEqual(
+      sess.renderTransitionPng('"morph-a"', '"morph-b"', basicJson),
+      expectedBasicPng,
+      "morph basic PNG parity",
+    );
+
+    // 2. Active CameraSpec + SpotlightSpec + EmphasisBox (Auto blend) parity.
+    const actualCamRgba = sess.renderTransition(
+      '"morph-a"',
+      '"morph-b"',
+      camJson,
+    );
+    assertBytesEqual(
+      actualCamRgba,
+      expectedCamRgba,
+      "morph camera + overlays RGBA8 parity",
+    );
+    assertBytesEqual(
+      sess.renderTransitionPng('"morph-a"', '"morph-b"', camJson),
+      expectedCamPng,
+      "morph camera + overlays PNG parity",
+    );
+
+    // 3. Zero-match Fade fallback parity.
+    const actualZeroMatchRgba = sess.renderTransition(
+      '"no-match-a"',
+      '"no-match-b"',
+      zeroMatchJson,
+    );
+    assertBytesEqual(
+      actualZeroMatchRgba,
+      expectedZeroMatchRgba,
+      "morph zero-match fallback RGBA8 parity",
+    );
+    assertBytesEqual(
+      sess.renderTransitionPng('"no-match-a"', '"no-match-b"', zeroMatchJson),
+      expectedZeroMatchPng,
+      "morph zero-match fallback PNG parity",
+    );
+
+    // 4. Reject unknown fields on morph TransitionKind with INVALID_JSON.
+    assertF10Error(
+      () =>
+        sess.renderTransition(
+          '"morph-a"',
+          '"morph-b"',
+          '{"kind":{"type":"morph","extra":1},"progress":0.5}',
+        ),
+      "INVALID_JSON",
+    );
+    assertF10Error(
+      () =>
+        sess.renderTransitionPng(
+          '"morph-a"',
+          '"morph-b"',
+          '{"kind":{"type":"morph","extra":1},"progress":0.5}',
+        ),
+      "INVALID_JSON",
+    );
+
+    // 5. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
+    assert.strictEqual(minimalMod.hasRasterSupport(), false);
+    using minFonts = new minimalMod.FontSet();
+    using minImages = new minimalMod.ImageAssets();
+    const manifest = JSON.parse(readOracleUtf8("fonts", "manifest.json"));
+    for (const file of manifest) {
+      minFonts.register(readOracleBytes("fonts", file));
+    }
+    using minDoc = minimalMod.compile(morphSpec, minFonts, minImages);
+    assertF10Error(() => minDoc.rasterSession(), "RASTER_EMIT_FAILED");
+  });
 });
