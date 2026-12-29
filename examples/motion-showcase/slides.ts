@@ -84,7 +84,7 @@ function slideChrome(opts: {
                 text("slideTitle", opts.title),
               ]),
             ),
-            text("footer", `${opts.slideNum} / 07`),
+            text("footer", `${opts.slideNum} / 09`),
           ]),
           hRule({ weight: 0.75, color: "border" }),
         ],
@@ -1242,12 +1242,207 @@ const entrancesAndEmphasisPage = page(
   }),
 );
 
+// ── Slide 8: Slide-to-Slide Vector Morph Overview (Paper Light) ───────────────
+const morphOverviewPage = page(
+  {
+    id: "morph-overview",
+    theme: "paperLight",
+    fill: "canvas",
+    bookmark: "08 — Slide-to-Slide Morph (Overview)",
+  },
+  slideChrome({
+    kicker: "08 · SLIDE-TO-SLIDE VECTOR MORPH",
+    title: "Automatic 1:1 NodeId Continuity Across Light & Dark Themes",
+    slideNum: "08",
+    body: row({ gap: 20, valign: "stretch" }, [
+      flex(
+        1.15,
+        stack({ gap: 12, align: "stretch" }, [
+          text("slideTitle", "Vector Morph Continuity", { id: "morph-headline" }),
+          hRule({ id: "morph-rule", weight: 2.0, color: "teal", endArrow: "triangle" }),
+          flex(
+            1,
+            box(
+              {
+                id: "morph-card",
+                clip: true,
+                padding: [16, 18],
+                fill: "card",
+                stroke: { weight: 1.2, color: "teal" },
+                radius: 10,
+                align: "stretch",
+                valign: "stretch",
+              },
+              stack({ gap: 10, align: "stretch" }, [
+                text("monoTag", "MATCHED ACTOR · box(clip: true) + FILL / STROKE / RADIUS"),
+                text("cardTitle", "Overview Surface (Paper Light)"),
+                text(
+                  "body",
+                  'Assign the same page-unique NodeSpec.id on consecutive slides and set transition: "morph". Rust morphs box geometry, rounded clip continuity, whole-SVG emblems, vector text ink, and arrowed rules directly in page-point space.',
+                ),
+                row({ gap: 10, valign: "stretch" }, [
+                  flex(
+                    1,
+                    stepChip({
+                      label: "4 Matched IDs",
+                      detail: "box · SVG image · text · hRule",
+                    }),
+                  ),
+                  flex(
+                    1,
+                    stepChip({
+                      label: "Chrome Cross-Fade",
+                      detail: "Unmatched headers fade cleanly",
+                    }),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+          stepChip({
+            id: "s8-overview-note",
+            label: 'transition: { type: "morph", durationSec: 0.7 }',
+            detail: "Matches 1:1 NodeSpec.ids; default shorthand duration is 0.6s",
+          }),
+        ]),
+      ),
+      flex(
+        0.85,
+        box(
+          {
+            padding: [16, 18],
+            fill: "tint",
+            stroke: { weight: 0.9, color: "border" },
+            radius: 10,
+            align: "stretch",
+            valign: "stretch",
+          },
+          stack({ gap: 10, align: "stretch" }, [
+            text("monoTag", "WHOLE-SVG IMAGE ACTOR"),
+            text("cardTitle", "Compact Emblem -> Hero Scale"),
+            flex(
+              1,
+              box(
+                { align: "center", valign: "center" },
+                box(
+                  { width: 118, height: 118 },
+                  image("emblem", { id: "morph-emblem", fit: "contain" }),
+                ),
+              ),
+            ),
+            text(
+              "bodyMuted",
+              "Unmatched sidebar frame dissolves while #morph-emblem glides left and scales up into Slide 09.",
+            ),
+          ]),
+        ),
+      ),
+    ]),
+  }),
+);
+
+// ── Slide 9: Slide-to-Slide Vector Morph Detail (Obsidian) ────────────────────
+const morphDetailPage = page(
+  {
+    id: "morph-detail",
+    theme: "obsidian",
+    fill: "canvas",
+    bookmark: "09 — Slide-to-Slide Morph (Detail)",
+  },
+  slideChrome({
+    kicker: "09 · SLIDE-TO-SLIDE VECTOR MORPH",
+    title: "Expanded Dark-Theme Detail with Attention-Only Post-Landing Focus",
+    slideNum: "09",
+    body: row({ gap: 20, valign: "stretch" }, [
+      flex(
+        0.82,
+        box(
+          {
+            padding: [16, 18],
+            fill: "card",
+            stroke: { weight: 1, color: "border" },
+            radius: 10,
+            align: "stretch",
+            valign: "stretch",
+          },
+          stack({ gap: 10, align: "stretch" }, [
+            text("monoTag", "HERO SVG ACTOR · #morph-emblem"),
+            flex(
+              1,
+              box(
+                { align: "center", valign: "center" },
+                box(
+                  { width: 184, height: 184 },
+                  image("emblem", { id: "morph-emblem", fit: "contain" }),
+                ),
+              ),
+            ),
+            text(
+              "bodyMuted",
+              "No beat actions target #morph-emblem, #morph-headline, or #morph-rule: morph matching marks them referenced on both pages.",
+            ),
+          ]),
+        ),
+      ),
+      flex(
+        1.28,
+        stack({ gap: 12, align: "stretch" }, [
+          text("slideTitle", "Vector Morph Continuity", { id: "morph-headline" }),
+          hRule({ id: "morph-rule", weight: 2.2, color: "cyan", endArrow: "triangle" }),
+          flex(
+            1,
+            box(
+              {
+                id: "morph-card",
+                clip: true,
+                padding: [18, 22],
+                fill: "cardRaised",
+                stroke: { weight: 1.6, color: "cyan" },
+                radius: 14,
+                align: "stretch",
+                valign: "stretch",
+              },
+              stack({ gap: 12, align: "stretch" }, [
+                text("monoTag", "EXPANDED DETAIL SURFACE · OBSIDIAN"),
+                text("cardTitle", "Attention-Only Post-Landing Highlight & Emphasis Box"),
+                text(
+                  "body",
+                  "Because #morph-card uses attention-only actions (highlight and emphasisBox) on arrival rather than a hiding entrance, it stays visible at scene entry and emits zero MORPH_TARGET_HIDDEN_ON_ENTRY warnings.",
+                ),
+                row({ gap: 12, valign: "stretch" }, [
+                  flex(
+                    1,
+                    stepChip({
+                      dark: true,
+                      label: "Theme Ink Flip",
+                      detail: "Headline morphs #111827 -> #F1F5F9 directly",
+                    }),
+                  ),
+                  flex(
+                    1,
+                    stepChip({
+                      dark: true,
+                      label: "Clipped Card Morph",
+                      detail: "Radius 10 -> 14pt, teal -> cyan stroke & fill",
+                    }),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    ]),
+  }),
+);
+
 export const motionShowcaseDoc: BuiltDocument = builtDocument({
   spec: document({
     metadata: {
       title: "f10 Motion Showcase — Silent Animation & Choreography Catalog",
       author: "f10",
-      subject: "Silent showcase of Sankey, diagram, SVG, chart, camera, and targets[] choreography",
+      subject:
+        "Silent showcase of Sankey, diagram, SVG, chart, camera, targets[], and slide-to-slide morph choreography",
     },
     defaultPageSize: { width: PAGE_W, height: PAGE_H },
     themes: {
@@ -1263,6 +1458,8 @@ export const motionShowcaseDoc: BuiltDocument = builtDocument({
       svgMatrixPage,
       chartChoreographyPage,
       entrancesAndEmphasisPage,
+      morphOverviewPage,
+      morphDetailPage,
     ],
   }),
   assets: {

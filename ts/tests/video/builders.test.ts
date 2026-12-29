@@ -1555,4 +1555,166 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       expect(err.astPath, JSON.stringify(tc.video)).toBe(tc.expectedPath);
     }
   });
+
+  it("normalizes morph transition shorthand/object forms and rejects unknown keys or invalid durationSec with exact astPath (Scenario 1)", () => {
+    // Shorthand "morph", { type: "morph" }, and { type: "morph", durationSec }
+    const scShort = scene({
+      pageId: "p1",
+      transition: "morph",
+      beats: [{ durationSec: 1.0 }],
+    });
+    expect(scShort.transition).toEqual({ type: "morph" });
+    expect(Object.isFrozen(scShort.transition)).toBe(true);
+
+    const scObj = scene({
+      pageId: "p1",
+      transition: { type: "morph" },
+      beats: [{ durationSec: 1.0 }],
+    });
+    expect(scObj.transition).toEqual({ type: "morph" });
+    expect(Object.isFrozen(scObj.transition)).toBe(true);
+
+    const scDur = scene({
+      pageId: "p1",
+      transition: { type: "morph", durationSec: 0.8 },
+      beats: [{ durationSec: 1.0 }],
+    });
+    expect(scDur.transition).toEqual({ type: "morph", durationSec: 0.8 });
+    expect(Object.isFrozen(scDur.transition)).toBe(true);
+
+    const sb = storyboard({
+      scenes: [
+        { pageId: "p1", transition: "morph", beats: [{ durationSec: 1.0 }] },
+        {
+          pageId: "p2",
+          transition: { type: "morph", durationSec: 0.8 },
+          beats: [{ durationSec: 1.0 }],
+        },
+        { pageId: "p3", beats: [{ durationSec: 1.0 }] },
+      ],
+    });
+    expect(sb.scenes[0]?.transition).toEqual({ type: "morph" });
+    expect(sb.scenes[1]?.transition).toEqual({ type: "morph", durationSec: 0.8 });
+    expect(Object.isFrozen(sb.scenes[0]?.transition)).toBe(true);
+    expect(Object.isFrozen(sb.scenes[1]?.transition)).toBe(true);
+
+    // Raw unbuilt StoryboardSpec passes through normalizeStoryboardSpec identically
+    const rawNorm = builders.normalizeStoryboardSpec({
+      scenes: [
+        { pageId: "p1", transition: "morph", beats: [{ durationSec: 1.0 }] },
+        {
+          pageId: "p2",
+          transition: { type: "morph", durationSec: 0.8 },
+          beats: [{ durationSec: 1.0 }],
+        },
+      ],
+    });
+    expect(rawNorm.scenes[0]?.transition).toEqual({ type: "morph" });
+    expect(rawNorm.scenes[1]?.transition).toEqual({ type: "morph", durationSec: 0.8 });
+
+    // Unknown keys on morph transition (e.g., `direction`) & unknown `defaults.morphDurationSec`
+    const sceneDirErr = expectInvalidValue(() =>
+      Reflect.apply(scene, undefined, [
+        {
+          pageId: "p1",
+          transition: { type: "morph", direction: "left" },
+          beats: [{ durationSec: 1.0 }],
+        },
+      ]),
+    );
+    expect(sceneDirErr.astPath).toBe("scene.transition.direction");
+
+    const sbDirErr = expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        {
+          scenes: [
+            {
+              pageId: "p1",
+              transition: { type: "morph", direction: "left" },
+              beats: [{ durationSec: 1.0 }],
+            },
+          ],
+        },
+      ]),
+    );
+    expect(sbDirErr.astPath).toBe("scenes[0].transition.direction");
+
+    const rawDirErr = expectInvalidValue(() =>
+      builders.normalizeStoryboardSpec({
+        scenes: [
+          {
+            pageId: "p1",
+            transition: { type: "morph", extra: undefined },
+            beats: [{ durationSec: 1.0 }],
+          },
+        ],
+      }),
+    );
+    expect(rawDirErr.astPath).toBe("scenes[0].transition.extra");
+
+    const defaultsErr = expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        {
+          defaults: { morphDurationSec: 0.6 },
+          scenes: [{ pageId: "p1", beats: [{ durationSec: 1.0 }] }],
+        },
+      ]),
+    );
+    expect(defaultsErr.astPath).toBe("defaults.morphDurationSec");
+
+    const rawDefaultsErr = expectInvalidValue(() =>
+      builders.normalizeStoryboardSpec({
+        defaults: { morphDurationSec: 0.6 },
+        scenes: [{ pageId: "p1", beats: [{ durationSec: 1.0 }] }],
+      }),
+    );
+    expect(rawDefaultsErr.astPath).toBe("defaults.morphDurationSec");
+
+    // Non-positive, non-finite, and f32-underflow durationSec rejected with exact astPath
+    for (const badDur of [
+      0,
+      -0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1e-46,
+    ]) {
+      const scErr = expectInvalidValue(() =>
+        scene({
+          pageId: "p1",
+          transition: { type: "morph", durationSec: badDur },
+          beats: [{ durationSec: 1.0 }],
+        }),
+      );
+      expect(scErr.astPath, `scene badDur=${String(badDur)}`).toBe("scene.transition.durationSec");
+
+      const sbErr = expectInvalidValue(() =>
+        storyboard({
+          scenes: [
+            {
+              pageId: "p1",
+              transition: { type: "morph", durationSec: badDur },
+              beats: [{ durationSec: 1.0 }],
+            },
+          ],
+        }),
+      );
+      expect(sbErr.astPath, `sb badDur=${String(badDur)}`).toBe("scenes[0].transition.durationSec");
+
+      const rawErr = expectInvalidValue(() =>
+        builders.normalizeStoryboardSpec({
+          scenes: [
+            {
+              pageId: "p1",
+              transition: { type: "morph", durationSec: badDur },
+              beats: [{ durationSec: 1.0 }],
+            },
+          ],
+        }),
+      );
+      expect(rawErr.astPath, `raw badDur=${String(badDur)}`).toBe(
+        "scenes[0].transition.durationSec",
+      );
+    }
+  });
 });

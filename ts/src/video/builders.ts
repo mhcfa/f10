@@ -65,7 +65,7 @@ import { beatKey } from "./text.js";
 // Public builder input types
 // ---------------------------------------------------------------------------
 
-export type SceneTransitionInput = "cut" | "fade" | SceneTransitionSpec;
+export type SceneTransitionInput = "cut" | "fade" | "morph" | SceneTransitionSpec;
 
 export type BeatInput = BeatSpec;
 
@@ -196,6 +196,10 @@ const TRANSITION_FADE_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "fade" 
 const TRANSITION_SLIDE_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "slide" }>>({
   type: true,
   direction: true,
+  durationSec: true,
+});
+const TRANSITION_MORPH_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "morph" }>>({
+  type: true,
   durationSec: true,
 });
 
@@ -1377,6 +1381,9 @@ function normalizeTransition(
   if (raw === "fade") {
     return { type: "fade" };
   }
+  if (raw === "morph") {
+    return { type: "morph" };
+  }
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
     const type = getOwnProperty(raw, "type");
@@ -1409,6 +1416,16 @@ function normalizeTransition(
               durationSec: assertPositiveF32(rawDur, joinAstPath(astPath, "durationSec")),
             }
           : { type: "slide", direction };
+      }
+      case "morph": {
+        assertAllowedKeys(raw, TRANSITION_MORPH_KEYS, "SceneTransitionSpec", astPath);
+        const rawDur = getOwnProperty(raw, "durationSec");
+        return rawDur !== undefined
+          ? {
+              type: "morph",
+              durationSec: assertPositiveF32(rawDur, joinAstPath(astPath, "durationSec")),
+            }
+          : { type: "morph" };
       }
       default:
         return fail(

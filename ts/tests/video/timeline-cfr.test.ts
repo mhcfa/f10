@@ -1447,4 +1447,212 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
     expect(codes.has("INCOMPATIBLE_ACTION_TARGET")).toBe(true);
     expect(codes.has("EMPTY_SCENE")).toBe(true);
   });
+
+  it("solves morph transition duration precedence (0.6s default, defaults.transitionDurationSec, explicit durationSec), pause validation, uncoalesced FrameRuns, and final-scene cut (Scenario 2)", () => {
+    const fps = 30;
+    const video = { widthPx: 1280, heightPx: 720, fps };
+    const morphTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "shared-card",
+              kind: "box",
+              astPath: "pages[0].root",
+              rect: { x: 40, y: 40, width: 200, height: 100 },
+            },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "shared-card",
+              kind: "box",
+              astPath: "pages[1].root",
+              rect: { x: 400, y: 180, width: 320, height: 180 },
+            },
+            {
+              id: "p2-extra",
+              kind: "box",
+              astPath: "pages[1].root.child",
+              rect: { x: 420, y: 200, width: 100, height: 40 },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    // 1. Omitted defaults.transitionDurationSec & omitted pauseAfter:
+    //    - "morph" shorthand resolves to 0.6s (matching DEFAULT_SCENE_END_PAUSE_SEC = 0.6s -> 0 errors!)
+    //    - "fade" and "slide" shorthands still resolve to 0.35s!
+    const defaultMorphSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: "morph",
+          beats: [
+            {
+              id: "m0",
+              durationSec: 1.0,
+              actions: [
+                { effect: "highlight", target: target.node("shared-card"), until: "sceneEnd" },
+              ],
+            },
+          ],
+        }),
+        scene({
+          pageId: "p2",
+          transition: "morph", // final scene -> resolves to cut!
+          beats: [
+            {
+              id: "m1",
+              durationSec: 1.0,
+              pauseAfter: 0.1, // < 0.6s, must NOT fail because final scene resolves to cut!
+              actions: [{ effect: "reveal", target: target.node("p2-extra"), durationSec: 0.4 }],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const defaultAudit = auditVideoTimeline({
+      storyboard: defaultMorphSb,
+      targets: morphTargets,
+      video,
+    });
+    expect(defaultAudit.hasErrors).toBe(false);
+    expect(defaultAudit.errorCount).toBe(0);
+    expect(defaultAudit.warningCount).toBe(0);
+
+    const tl = solveVideoTimeline({ storyboard: defaultMorphSb, targets: morphTargets, video });
+    const sc0 = tl.scenes[0];
+    const sc1 = tl.scenes[1];
+    expect(sc0?.transition).toEqual({ type: "morph" });
+    expect(sc0?.transitionFrames).toBe(Math.round(0.6 * fps));
+    expect(sc1?.transition).toEqual({ type: "cut" });
+    expect(sc1?.transitionFrames).toBe(0);
+
+    // Every morph transition FrameRun is uncoalesced (repeatCount === 1, isStaticHold === false),
+    // carries kind: { type: "morph" }, monotonically increasing easeInOutCubic progress in (0, 1),
+    // fromState at sc0.transitionStartSec (preserving until: "sceneEnd" spotlight), and
+    // toState at sc1.startSec (hiding beat-0 reveal on p2-extra)!
+    const morphRuns = tl.renderPlan.filter((r) => r.unit.type === "transition");
+    expect(morphRuns).toHaveLength(Math.round(0.6 * fps));
+    let prevProgress = 0;
+    for (let k = 0; k < morphRuns.length; k += 1) {
+      const run = morphRuns[k];
+      expect(run).toBeDefined();
+      if (run === undefined || run.unit.type !== "transition") {
+        continue;
+      }
+      expect(run.repeatCount).toBe(1);
+      expect(run.isStaticHold).toBe(false);
+      expect(run.unit.transition.kind).toEqual({ type: "morph" });
+      expect(run.unit.transition.progress).toBeGreaterThan(prevProgress);
+      expect(run.unit.transition.progress).toBeLessThan(1);
+      prevProgress = run.unit.transition.progress;
+      expect(run.unit.transition.fromState?.spotlight).toBeDefined();
+      expect(
+        run.unit.transition.toState?.overrides?.some(
+          (ov) => ov.target.type === "node" && ov.target.id === "p2-extra" && ov.opacity === 0,
+        ),
+      ).toBe(true);
+    }
+
+    // Verify omitted-default fade & slide still resolve to 0.35s
+    for (const nonMorphTr of [
+      "fade" as const,
+      { type: "slide" as const, direction: "left" as const },
+    ]) {
+      const nonMorphTl = solveVideoTimeline({
+        storyboard: storyboard({
+          scenes: [
+            scene({ pageId: "p1", transition: nonMorphTr, beats: [{ durationSec: 1.0 }] }),
+            scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+          ],
+        }),
+        targets: morphTargets,
+        video,
+      });
+      expect(nonMorphTl.scenes[0]?.transitionFrames).toBe(Math.round(0.35 * fps));
+    }
+
+    // 2. Explicit defaults.transitionDurationSec overrides 0.6s for "morph" shorthand
+    const defaultOverrideTl = solveVideoTimeline({
+      storyboard: storyboard({
+        defaults: { sceneEndPauseSec: 0.45, transitionDurationSec: 0.45 },
+        scenes: [
+          scene({ pageId: "p1", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      targets: morphTargets,
+      video,
+    });
+    expect(defaultOverrideTl.scenes[0]?.transitionFrames).toBe(Math.round(0.45 * fps));
+
+    // 3. Explicit transition.durationSec overrides defaults.transitionDurationSec
+    const explicitOverrideTl = solveVideoTimeline({
+      storyboard: storyboard({
+        defaults: { sceneEndPauseSec: 0.9, transitionDurationSec: 0.45 },
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", durationSec: 0.8 },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      targets: morphTargets,
+      video,
+    });
+    expect(explicitOverrideTl.scenes[0]?.transitionFrames).toBe(Math.round(0.8 * fps));
+
+    // 4. pauseAfter < transitionDurationSec (pauseAfter: 0, shortened defaults.sceneEndPauseSec, or explicit > pauseAfter)
+    //    emits hard error INVALID_TRANSITION_DURATION
+    for (const badSb of [
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: "morph",
+            beats: [{ durationSec: 1.0, pauseAfter: 0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      storyboard({
+        defaults: { sceneEndPauseSec: 0.4 },
+        scenes: [
+          scene({ pageId: "p1", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", durationSec: 0.8 },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+    ]) {
+      const badReport = auditVideoTimeline({ storyboard: badSb, targets: morphTargets, video });
+      expect(badReport.hasErrors).toBe(true);
+      const trErrs = badReport.diagnostics.filter((d) => d.code === "INVALID_TRANSITION_DURATION");
+      expect(trErrs).toHaveLength(1);
+      expect(trErrs[0]?.message).toContain("morph");
+    }
+  });
 });

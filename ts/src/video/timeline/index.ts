@@ -28,6 +28,7 @@ import {
   DEFAULT_EMPHASIS_RADIUS,
   DEFAULT_EMPHASIS_STROKE_WIDTH,
   DEFAULT_EMPHASIS_WASH_COLOR,
+  DEFAULT_MORPH_DURATION_SEC,
   DEFAULT_RELEASE_DURATION_SEC,
   DEFAULT_REVEAL_CHART_TIMING,
   DEFAULT_REVEAL_DURATION_SEC,
@@ -66,6 +67,7 @@ import { compileCameraSegments, computeZoomTargetPose, createCameraViewport } fr
 import { evaluateSceneFrameState, isEmptyFrameState } from "./evaluate.js";
 import {
   TIMING_EPS_SEC,
+  assertExhaustive,
   computeUnionRect,
   createWholeSankeyTiming,
   isAutoChartMarkOwned,
@@ -141,8 +143,7 @@ export function analyzeResolvedVideoTimeline(
 
   const defaultBeatPause = storyboard.defaults?.beatPauseSec ?? DEFAULT_BEAT_PAUSE_SEC;
   const defaultSceneEndPause = storyboard.defaults?.sceneEndPauseSec ?? DEFAULT_SCENE_END_PAUSE_SEC;
-  const defaultTransitionDur =
-    storyboard.defaults?.transitionDurationSec ?? DEFAULT_TRANSITION_DURATION_SEC;
+  const explicitDefaultTransitionDur = storyboard.defaults?.transitionDurationSec;
   const defaultDimOpacity = storyboard.defaults?.dimOpacity ?? DEFAULT_DIM_OPACITY;
   const defaultReleaseDur = storyboard.defaults?.releaseDurationSec ?? DEFAULT_RELEASE_DURATION_SEC;
   const defaultEmphasisColor = storyboard.defaults?.emphasisColor ?? DEFAULT_EMPHASIS_COLOR;
@@ -168,9 +169,26 @@ export function analyzeResolvedVideoTimeline(
 
     let transitionDurationSec = 0;
     let transitionFrames = 0;
-    if (activeTransition.type !== "cut") {
-      transitionDurationSec = activeTransition.durationSec ?? defaultTransitionDur;
-      transitionFrames = Math.max(1, Math.round(transitionDurationSec * fps));
+    switch (activeTransition.type) {
+      case "cut":
+        break;
+      case "fade":
+      case "slide":
+        transitionDurationSec =
+          activeTransition.durationSec ??
+          explicitDefaultTransitionDur ??
+          DEFAULT_TRANSITION_DURATION_SEC;
+        transitionFrames = Math.max(1, Math.round(transitionDurationSec * fps));
+        break;
+      case "morph":
+        transitionDurationSec =
+          activeTransition.durationSec ??
+          explicitDefaultTransitionDur ??
+          DEFAULT_MORPH_DURATION_SEC;
+        transitionFrames = Math.max(1, Math.round(transitionDurationSec * fps));
+        break;
+      default:
+        assertExhaustive(activeTransition, "SceneTransitionSpec");
     }
 
     const solvedBeats: SolvedBeat[] = [];
@@ -254,7 +272,7 @@ export function analyzeResolvedVideoTimeline(
         continue;
       }
 
-      if (isFinalBeat && activeTransition.type !== "cut" && transitionDurationSec > 0) {
+      if (isFinalBeat && transitionDurationSec > 0) {
         if (pauseAfterSec + TIMING_EPS_SEC < transitionDurationSec) {
           diagnostics.push({
             code: "INVALID_TRANSITION_DURATION",
@@ -272,9 +290,7 @@ export function analyzeResolvedVideoTimeline(
         activeDurationSec === 0 ? 0 : Math.max(1, Math.ceil(activeDurationSec * fps - 1e-9));
       const targetFrames = Math.max(1, Math.round((activeDurationSec + pauseAfterSec) * fps));
       const minEndFrames =
-        isFinalBeat && activeTransition.type !== "cut" && transitionFrames > 0
-          ? activeFrames + transitionFrames
-          : activeFrames;
+        isFinalBeat && transitionFrames > 0 ? activeFrames + transitionFrames : activeFrames;
       const beatFrames = Math.max(minEndFrames, targetFrames);
 
       const startFrame = cursorFrame;
@@ -1138,20 +1154,32 @@ export function analyzeResolvedVideoTimeline(
     // Cross-page transition frame
     if (sc.transitionFrames > 0 && frame >= sc.transitionStartFrame) {
       const nextData = compiledScenes[sceneIdx + 1];
-      if (nextData === undefined || sc.transition.type === "cut") {
+      if (nextData === undefined) {
         throw new F10Error("INVALID_VALUE", `invalid transition state at frame ${frame}`);
       }
+      let kind: TransitionSpec["kind"];
+      switch (sc.transition.type) {
+        case "cut":
+          throw new F10Error("INVALID_VALUE", `invalid transition state at frame ${frame}`);
+        case "fade":
+          kind = { type: "fade" };
+          break;
+        case "slide":
+          kind = { type: "slide", direction: sc.transition.direction };
+          break;
+        case "morph":
+          kind = { type: "morph" };
+          break;
+        default:
+          return assertExhaustive(sc.transition, "SceneTransitionSpec");
+      }
+
       const k = frame - sc.transitionStartFrame;
       const u = (k + 1) / (sc.transitionFrames + 1);
       const progress = easeInOutCubic(u);
 
       const fromState = evaluateSceneFrameState(scData, sc.transitionStartSec);
       const toState = evaluateSceneFrameState(nextData, nextData.solvedScene.startSec);
-
-      const kind: TransitionSpec["kind"] =
-        sc.transition.type === "fade"
-          ? { type: "fade" }
-          : { type: "slide", direction: sc.transition.direction };
 
       const transition: TransitionSpec = {
         kind,

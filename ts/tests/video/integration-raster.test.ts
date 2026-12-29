@@ -4715,4 +4715,374 @@ describe("xyLines end-to-end compile, PDF/PPTX/PNG emit, and full video choreogr
       expect(f24.data).toEqual(resting.data);
     }
   });
+
+  it("solves and renders slide-to-slide morph transitions end-to-end through WASM RasterSession (matched vector morph, zero-match fade fallback, hidden exit, and composite revealChart chrome continuity) (Scenario 7)", () => {
+    const svgEmblem = new TextEncoder().encode(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle id="ring" cx="32" cy="32" r="24" fill="#0F766E" stroke="#111827" stroke-width="4"/></svg>`,
+    );
+
+    const morphLight = theme({
+      colors: {
+        bg: "#F8FAFC",
+        card: "#FFFFFF",
+        ink: "#0F172A",
+        accent: "#0F766E",
+        border: "#CBD5E1",
+        muted: "#64748B",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        title: { fontRole: "sans", size: 20, weight: 700, leading: 24, color: "ink" },
+        body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+      },
+      tableStyles: {},
+      chart: {
+        fontRole: "sans",
+        series: ["accent", "border"],
+        actualColor: "accent",
+        forecastColor: "border",
+        positiveColor: "accent",
+        negativeColor: "border",
+        mutedBarColor: "muted",
+        axisColor: "ink",
+        gridColor: "border",
+        labelColor: "ink",
+        mutedLabelColor: "muted",
+        forecastZoneFill: "card",
+        legendCardFill: "card",
+        legendCardBorder: "border",
+        calloutFill: "card",
+        referenceLineColor: "muted",
+        markerHaloColor: "card",
+        compactThresholds: { narrowWidth: 200, shortHeight: 120 },
+        minPlotSize: { width: 80, height: 50 },
+        typography: {
+          regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 8, legendSize: 8 },
+          compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+        },
+      },
+    });
+
+    const morphDark = theme({
+      colors: {
+        bg: "#0B1120",
+        card: "#1E293B",
+        ink: "#F8FAFC",
+        accent: "#38BDF8",
+        border: "#334155",
+        muted: "#94A3B8",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        title: { fontRole: "sans", size: 20, weight: 700, leading: 24, color: "ink" },
+        body: { fontRole: "sans", size: 11, weight: 400, leading: 15, color: "ink" },
+      },
+      tableStyles: {},
+      chart: {
+        fontRole: "sans",
+        series: ["accent", "border"],
+        actualColor: "accent",
+        forecastColor: "border",
+        positiveColor: "accent",
+        negativeColor: "border",
+        mutedBarColor: "muted",
+        axisColor: "ink",
+        gridColor: "border",
+        labelColor: "ink",
+        mutedLabelColor: "muted",
+        forecastZoneFill: "card",
+        legendCardFill: "card",
+        legendCardBorder: "border",
+        calloutFill: "card",
+        referenceLineColor: "muted",
+        markerHaloColor: "card",
+        compactThresholds: { narrowWidth: 200, shortHeight: 120 },
+        minPlotSize: { width: 80, height: 50 },
+        typography: {
+          regular: { tickSize: 8, axisLabelSize: 8.5, valueSize: 8, legendSize: 8 },
+          compact: { tickSize: 7, axisLabelSize: 7.5, valueSize: 7, legendSize: 7 },
+        },
+      },
+    });
+
+    const doc = builtDocument({
+      spec: document({
+        defaultPageSize: { width: 480, height: 270 },
+        themes: { light: morphLight, dark: morphDark },
+        defaultTheme: "light",
+        pages: [
+          // Page 1: Vector morph source (light theme)
+          page(
+            { id: "vec-a", theme: "light", fill: "bg" },
+            box(
+              { padding: 20 },
+              stack({ gap: 10 }, [
+                text("title", "Morph Headline", { id: "m-title" }),
+                hRule({ id: "m-rule", weight: 2, color: "accent", endArrow: "triangle" }),
+                row({ gap: 16, valign: "center" }, [
+                  box(
+                    {
+                      id: "m-card",
+                      clip: true,
+                      width: 180,
+                      height: 110,
+                      padding: 12,
+                      fill: "card",
+                      stroke: { weight: 1.5, color: "accent" },
+                      radius: 8,
+                    },
+                    text("body", "Source card"),
+                  ),
+                  box({ width: 56, height: 56 }, image("badge", { id: "m-svg", fit: "contain" })),
+                ]),
+              ]),
+            ),
+          ),
+          // Page 2: Vector morph destination (dark theme, moved & resized actors)
+          page(
+            { id: "vec-b", theme: "dark", fill: "bg" },
+            box(
+              { padding: 20 },
+              stack({ gap: 12 }, [
+                row({ gap: 16, valign: "center" }, [
+                  box({ width: 92, height: 92 }, image("badge", { id: "m-svg", fit: "contain" })),
+                  flex(
+                    1,
+                    stack({ gap: 8 }, [
+                      text("title", "Morph Headline", { id: "m-title" }),
+                      hRule({ id: "m-rule", weight: 2.5, color: "accent", endArrow: "triangle" }),
+                    ]),
+                  ),
+                ]),
+                box(
+                  {
+                    id: "m-card",
+                    clip: true,
+                    width: 320,
+                    height: 96,
+                    padding: 14,
+                    fill: "card",
+                    stroke: { weight: 2, color: "accent" },
+                    radius: 14,
+                  },
+                  text("body", "Expanded target card"),
+                ),
+              ]),
+            ),
+          ),
+          // Page 3: Disjoint IDs (for zero-match fade fallback)
+          page(
+            { id: "disjoint", theme: "light", fill: "bg" },
+            box(
+              { padding: 24 },
+              box({ id: "only-disjoint", width: 200, height: 80, fill: "accent", radius: 6 }),
+            ),
+          ),
+          // Page 4 & 5: Composite chart morph with revealChart on destination
+          page(
+            { id: "chart-a", theme: "light", fill: "bg" },
+            box(
+              { padding: 20 },
+              box(
+                { width: 240, height: 150 },
+                chart(timelineBars({ categories: ["Q1", "Q2", "Q3"], values: [40, 70, 95] }), {
+                  id: "shared-chart",
+                }),
+              ),
+            ),
+          ),
+          page(
+            { id: "chart-b", theme: "light", fill: "bg" },
+            box(
+              { padding: 20, align: "end" },
+              box(
+                { width: 320, height: 180 },
+                chart(timelineBars({ categories: ["Q1", "Q2", "Q3"], values: [50, 80, 110] }), {
+                  id: "shared-chart",
+                }),
+              ),
+            ),
+          ),
+        ],
+      }),
+      assets: { badge: assetBytes(svgEmblem) },
+    });
+
+    using compiled = compile(doc);
+    expect(compiled.diagnostics()).toEqual([]);
+    const targets = compiled.targets();
+    const video = { widthPx: 320, heightPx: 180, fps: 10 };
+
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: video.widthPx, height: video.heightPx },
+    });
+
+    // 1. Matched vector morph (`vec-a` -> `vec-b`): clean audit, midpoint differs from both endpoints
+    const vecSb = storyboard({
+      scenes: [
+        scene({ pageId: "vec-a", transition: "morph", beats: [{ durationSec: 0.4 }] }),
+        scene({
+          pageId: "vec-b",
+          beats: [
+            {
+              durationSec: 0.5,
+              actions: [{ effect: "emphasisBox", target: target.node("m-card"), delaySec: 0.2 }],
+            },
+          ],
+        }),
+      ],
+    });
+    const vecAudit = auditVideoTimeline({
+      storyboard: vecSb,
+      targets,
+      video,
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(vecAudit.hasErrors).toBe(false);
+    expect(vecAudit.warningCount).toBe(0);
+    expect(vecAudit.unreferencedTargets).toEqual([]);
+
+    const vecTl = solveVideoTimeline({ storyboard: vecSb, targets, video });
+    const vecTrRuns = vecTl.renderPlan.filter((r) => r.unit.type === "transition");
+    expect(vecTrRuns).toHaveLength(6); // 0.6s @ 10fps
+    const vecFromRest = session.renderFrame("vec-a");
+    const vecToRest = session.renderFrame("vec-b");
+    const midVecRun = vecTrRuns[Math.floor(vecTrRuns.length / 2)];
+    expect(midVecRun?.unit.type).toBe("transition");
+    if (midVecRun?.unit.type === "transition") {
+      expect(midVecRun.unit.transition.kind).toEqual({ type: "morph" });
+      const midFrame = session.renderTransition(
+        midVecRun.unit.fromPage,
+        midVecRun.unit.toPage,
+        midVecRun.unit.transition,
+      );
+      expect(Buffer.from(midFrame.data).equals(Buffer.from(vecFromRest.data))).toBe(false);
+      expect(Buffer.from(midFrame.data).equals(Buffer.from(vecToRest.data))).toBe(false);
+    }
+
+    // 2. Zero-match fade fallback (`vec-a` -> `disjoint`): advisory warning + byte-identical to Fade!
+    const zeroMatchSb = storyboard({
+      scenes: [
+        scene({ pageId: "vec-a", transition: "morph", beats: [{ durationSec: 0.4 }] }),
+        scene({ pageId: "disjoint", beats: [{ durationSec: 0.4 }] }),
+      ],
+    });
+    const zeroAudit = auditVideoTimeline({ storyboard: zeroMatchSb, targets, video });
+    expect(zeroAudit.hasErrors).toBe(false);
+    expect(zeroAudit.diagnostics.map((d) => d.code)).toContain("MORPH_NO_MATCHED_TARGETS");
+    const zeroTl = solveVideoTimeline({ storyboard: zeroMatchSb, targets, video });
+    const zeroMid = zeroTl.renderPlan.filter((r) => r.unit.type === "transition")[2];
+    expect(zeroMid?.unit.type).toBe("transition");
+    if (zeroMid?.unit.type === "transition") {
+      const morphFallback = session.renderTransition(
+        zeroMid.unit.fromPage,
+        zeroMid.unit.toPage,
+        zeroMid.unit.transition,
+      );
+      const explicitFade = session.renderTransition(zeroMid.unit.fromPage, zeroMid.unit.toPage, {
+        ...zeroMid.unit.transition,
+        kind: { type: "fade" },
+      });
+      expect(Buffer.from(morphFallback.data).equals(Buffer.from(explicitFade.data))).toBe(true);
+    }
+
+    // 3. Whole-node hidden exit (`vec-a` -> `vec-b` with reveal on `m-card`):
+    //    emits MORPH_TARGET_HIDDEN_ON_ENTRY, sets m-card opacity=0 in toState, and renders cleanly
+    //    with visible difference from the unhidden morph midpoint!
+    const hiddenExitSb = storyboard({
+      scenes: [
+        scene({ pageId: "vec-a", transition: "morph", beats: [{ durationSec: 0.4 }] }),
+        scene({
+          pageId: "vec-b",
+          beats: [
+            {
+              durationSec: 0.6,
+              actions: [{ effect: "reveal", target: target.node("m-card"), durationSec: 0.4 }],
+            },
+          ],
+        }),
+      ],
+    });
+    const hiddenAudit = auditVideoTimeline({ storyboard: hiddenExitSb, targets, video });
+    expect(hiddenAudit.hasErrors).toBe(false);
+    expect(
+      hiddenAudit.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY"),
+    ).toEqual([expect.objectContaining({ target: "m-card", sceneIndex: 1, beatIndex: 0 })]);
+    const hiddenTl = solveVideoTimeline({ storyboard: hiddenExitSb, targets, video });
+    const hiddenMid = hiddenTl.renderPlan.filter((r) => r.unit.type === "transition")[3];
+    expect(hiddenMid?.unit.type).toBe("transition");
+    if (hiddenMid?.unit.type === "transition" && midVecRun?.unit.type === "transition") {
+      expect(
+        hiddenMid.unit.transition.toState?.overrides?.some(
+          (ov) => ov.target.type === "node" && ov.target.id === "m-card" && ov.opacity === 0,
+        ),
+      ).toBe(true);
+      const hiddenMidFrame = session.renderTransition(
+        hiddenMid.unit.fromPage,
+        hiddenMid.unit.toPage,
+        hiddenMid.unit.transition,
+      );
+      const unhiddenMidFrame = session.renderTransition(
+        midVecRun.unit.fromPage,
+        midVecRun.unit.toPage,
+        midVecRun.unit.transition,
+      );
+      expect(Buffer.from(hiddenMidFrame.data).equals(Buffer.from(unhiddenMidFrame.data))).toBe(
+        false,
+      );
+    }
+
+    // 4. Composite `revealChart` chrome continuity (`chart-a` -> `chart-b` with revealChart on `shared-chart`):
+    //    emits MORPH_TARGET_HIDDEN_ON_ENTRY, keeps chrome visible while hiding data bars in toState,
+    //    and renders cleanly through WASM with visual delta from both resting endpoints!
+    const chartMorphSb = storyboard({
+      scenes: [
+        scene({ pageId: "chart-a", transition: "morph", beats: [{ durationSec: 0.4 }] }),
+        scene({
+          pageId: "chart-b",
+          beats: [
+            {
+              durationSec: 0.8,
+              actions: [
+                { effect: "revealChart", target: target.node("shared-chart"), durationSec: 0.4 },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const chartAudit = auditVideoTimeline({ storyboard: chartMorphSb, targets, video });
+    expect(chartAudit.hasErrors).toBe(false);
+    expect(chartAudit.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY")).toEqual(
+      [expect.objectContaining({ target: "shared-chart", sceneIndex: 1, beatIndex: 0 })],
+    );
+    const chartTl = solveVideoTimeline({ storyboard: chartMorphSb, targets, video });
+    const chartMid = chartTl.renderPlan.filter((r) => r.unit.type === "transition")[3];
+    expect(chartMid?.unit.type).toBe("transition");
+    if (chartMid?.unit.type === "transition") {
+      // Bar data items are hidden at toState, while chart node itself is NOT hidden (chrome stays visible)
+      const toOvs = chartMid.unit.transition.toState?.overrides ?? [];
+      expect(toOvs.some((ov) => ov.target.type === "node" && ov.target.id === "shared-chart")).toBe(
+        false,
+      );
+      expect(
+        toOvs.some(
+          (ov) =>
+            ov.target.type === "chart" &&
+            ov.target.id === "shared-chart" &&
+            ov.target.target.kind === "bar" &&
+            ov.opacity === 0,
+        ),
+      ).toBe(true);
+      const chartFromRest = session.renderFrame("chart-a");
+      const chartToRest = session.renderFrame("chart-b");
+      const chartMidFrame = session.renderTransition(
+        chartMid.unit.fromPage,
+        chartMid.unit.toPage,
+        chartMid.unit.transition,
+      );
+      expect(Buffer.from(chartMidFrame.data).equals(Buffer.from(chartFromRest.data))).toBe(false);
+      expect(Buffer.from(chartMidFrame.data).equals(Buffer.from(chartToRest.data))).toBe(false);
+    }
+  });
 });

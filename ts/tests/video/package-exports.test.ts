@@ -200,6 +200,7 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  assert.strictEqual(removedExport in pkgRoot, false, \`leaked root \${removedExport}\`);`,
         `}`,
         `for (const trimmedOrInternal of [`,
+        `  "DEFAULT_MORPH_DURATION_SEC",`,
         `  "DEFAULT_REVEAL_STAGGER_SEC",`,
         `  "DEFAULT_REVEAL_CHART_TIMING",`,
         `  "DEFAULT_ZOOM_PADDING_PT",`,
@@ -546,6 +547,28 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
           {
             pageId: "slide1",
             beats: [{ id: "b0", audioFile: "a.wav", durationSec: 1.0 }],
+          },
+        ],
+      },
+      {
+        defaults: { morphDurationSec: 0.6 },
+        scenes: sb.scenes,
+      },
+      {
+        scenes: [
+          {
+            pageId: "slide1",
+            transition: { type: "morph", direction: "left" },
+            beats: [{ id: "b0", durationSec: 1.0 }],
+          },
+        ],
+      },
+      {
+        scenes: [
+          {
+            pageId: "slide1",
+            transition: { type: "morph", durationSec: 0 },
+            beats: [{ id: "b0", durationSec: 1.0 }],
           },
         ],
       },

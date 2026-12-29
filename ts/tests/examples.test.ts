@@ -1908,7 +1908,7 @@ describe("examples/orbital-keynote E2E showcase", () => {
       return;
     }
 
-    expect(storyboard.scenes).toHaveLength(7);
+    expect(storyboard.scenes).toHaveLength(9);
 
     using compiled = compile(doc, { baseDir });
     expect(compiled.hasErrors()).toBe(false);
@@ -1941,9 +1941,13 @@ describe("examples/orbital-keynote E2E showcase", () => {
     const scene0 = tl.scenes[0];
     const scene3 = tl.scenes[3];
     const scene5 = tl.scenes[5];
+    const scene7 = tl.scenes[7];
+    const scene8 = tl.scenes[8];
     expect(scene0).toBeDefined();
     expect(scene3).toBeDefined();
     expect(scene5).toBeDefined();
+    expect(scene7).toBeDefined();
+    expect(scene8).toBeDefined();
     using session = openRasterSession(compiled, {
       size: { type: "canvas", width: 320, height: 180 },
     });
@@ -1991,6 +1995,30 @@ describe("examples/orbital-keynote E2E showcase", () => {
           expect(u.state.camera?.rect.y).toBeGreaterThan(150);
           session.renderFrame(u.page, u.state);
         }
+      }
+    }
+
+    if (scene7 !== undefined && scene8 !== undefined) {
+      expect(scene7.pageId).toBe("morph-overview");
+      expect(scene8.pageId).toBe("morph-detail");
+      expect(scene7.transition).toEqual({ type: "morph", durationSec: 0.7 });
+      expect(scene7.transitionFrames).toBe(Math.round(0.7 * 30));
+      const midFrameIdx = scene7.transitionStartFrame + Math.floor(scene7.transitionFrames / 2);
+      const midUnit = tl.stateAt(midFrameIdx);
+      expect(midUnit.type).toBe("transition");
+      if (midUnit.type === "transition") {
+        expect(midUnit.transition.kind).toEqual({ type: "morph" });
+        expect(midUnit.transition.progress).toBeGreaterThan(0);
+        expect(midUnit.transition.progress).toBeLessThan(1);
+        const fromRest = session.renderFrame(midUnit.fromPage);
+        const toRest = session.renderFrame(midUnit.toPage);
+        const midMorph = session.renderTransition(
+          midUnit.fromPage,
+          midUnit.toPage,
+          midUnit.transition,
+        );
+        expect(Buffer.from(midMorph.data).equals(Buffer.from(fromRest.data))).toBe(false);
+        expect(Buffer.from(midMorph.data).equals(Buffer.from(toRest.data))).toBe(false);
       }
     }
 

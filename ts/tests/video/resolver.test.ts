@@ -3915,4 +3915,751 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
     );
     expect(rawResolved.diagnostics.some((d) => d.code === "INVALID_BEAT_TIMING")).toBe(true);
   });
+
+  it("validates raw morph transitions and emits MORPH_NO_MATCHED_TARGETS across unmatched, repeated-page, EMPTY_SCENE, and skip boundaries (Scenarios 1 & 3)", () => {
+    const morphDocTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "empty-a",
+          size: { width: 960, height: 540 },
+          nodes: [],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "named-a",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "only-a", kind: "box", astPath: "pages[1].root", rect: RECT }],
+          spans: [],
+        },
+        {
+          page: 3,
+          pageId: "named-b",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "only-b", kind: "box", astPath: "pages[2].root", rect: RECT }],
+          spans: [],
+        },
+      ],
+    };
+
+    // Raw unbuilt StoryboardSpec with invalid morph keys/durations fails fast in resolveStoryboard
+    for (const tc of [
+      {
+        sb: {
+          scenes: [
+            {
+              pageId: "named-a",
+              transition: { type: "morph", direction: "left" },
+              beats: [{ durationSec: 1 }],
+            },
+          ],
+        },
+        expectedPath: "scenes[0].transition.direction",
+      },
+      {
+        sb: {
+          scenes: [
+            {
+              pageId: "named-a",
+              transition: { type: "morph", durationSec: -0.2 },
+              beats: [{ durationSec: 1 }],
+            },
+          ],
+        },
+        expectedPath: "scenes[0].transition.durationSec",
+      },
+      {
+        sb: {
+          defaults: { morphDurationSec: 0.6 },
+          scenes: [{ pageId: "named-a", beats: [{ durationSec: 1 }] }],
+        },
+        expectedPath: "defaults.morphDurationSec",
+      },
+    ]) {
+      let caught: unknown;
+      try {
+        Reflect.apply(resolveStoryboard, undefined, [
+          tc.sb,
+          morphDocTargets,
+          VIDEO_PRESETS["1080p"],
+        ]);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+        expect(caught.astPath).toBe(tc.expectedPath);
+      }
+    }
+
+    // 1. Disjoint named nodes -> MORPH_NO_MATCHED_TARGETS (severity: "warning", sceneIndex: 0, pageId: "named-a")
+    //    Fires even when beat durations are omitted and when timing fails!
+    const disjointAudit = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "named-a",
+            transition: "morph",
+            beats: [{ id: "cap-no-dur", caption: "Missing duration", pauseAfter: 0.1 }],
+          }),
+          scene({
+            pageId: "named-b",
+            transition: "morph", // final scene -> ignored, must NOT emit MORPH_NO_MATCHED_TARGETS
+            beats: [{ id: "b-end", durationSec: 1.0 }],
+          }),
+        ],
+      }),
+      targets: morphDocTargets,
+      video: VIDEO_PRESETS["1080p"],
+    });
+    const noMatchDisjoint = disjointAudit.diagnostics.filter(
+      (d) => d.code === "MORPH_NO_MATCHED_TARGETS",
+    );
+    expect(noMatchDisjoint).toHaveLength(1);
+    expect(noMatchDisjoint[0]).toMatchObject({
+      code: "MORPH_NO_MATCHED_TARGETS",
+      severity: "warning",
+      sceneIndex: 0,
+      pageId: "named-a",
+    });
+    expect(disjointAudit.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION")).toBe(true);
+
+    // 2. Repeated-page morph on page with ZERO named nodes + EMPTY_SCENE -> emits MORPH_NO_MATCHED_TARGETS
+    const repeatedEmpty = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "empty-a", transition: "morph", beats: [] }),
+          scene({ pageId: "empty-a", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      morphDocTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(repeatedEmpty.diagnostics.some((d) => d.code === "EMPTY_SCENE")).toBe(true);
+    expect(repeatedEmpty.diagnostics.filter((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toEqual([
+      expect.objectContaining({
+        code: "MORPH_NO_MATCHED_TARGETS",
+        severity: "warning",
+        sceneIndex: 0,
+        pageId: "empty-a",
+      }),
+    ]);
+
+    // 3. Repeated-page morph on page WITH named nodes -> NO MORPH_NO_MATCHED_TARGETS
+    const repeatedNamed = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "named-a", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "named-a", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      morphDocTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(repeatedNamed.diagnostics.filter((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toEqual(
+      [],
+    );
+
+    // 4. UNKNOWN_PAGE_ID on either endpoint skips MORPH_NO_MATCHED_TARGETS
+    const unknownFrom = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "missing-from", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "named-a", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      morphDocTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(unknownFrom.diagnostics.some((d) => d.code === "UNKNOWN_PAGE_ID")).toBe(true);
+    expect(unknownFrom.diagnostics.some((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toBe(false);
+
+    const unknownTo = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "named-a", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "missing-to", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      morphDocTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(unknownTo.diagnostics.some((d) => d.code === "UNKNOWN_PAGE_ID")).toBe(true);
+    expect(unknownTo.diagnostics.some((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toBe(false);
+  });
+
+  it("emits MORPH_TARGET_HIDDEN_ON_ENTRY across all entrance ownership paths, respects AST pre-order & earliest beat, and ignores attention-only or unmatched-child entrances (Scenario 4)", () => {
+    // Rich 2-page fixture exercising every FrameTarget ownership path, AST prefix guard,
+    // unnamed connector labels (edge + bus branch), unnamed diagramAnchor parentAnchor chain + cycle,
+    // composite chart/sankey/table/list/diagram/svg sub-targets, attention-only actions, and unmatched children.
+    const makePageNodes = (pageIdx: number): NodeTargetInfo[] => {
+      const p = `pages[${pageIdx}].root`;
+      return [
+        // Direct entrance targets
+        { id: "direct-b0", kind: "box", astPath: `${p}.children[0].node`, rect: RECT },
+        { id: "direct-b1", kind: "rule", astPath: `${p}.children[1].node`, rect: RECT },
+
+        // Ancestor container + matched child + unmatched child + numeric sibling prefix trap (children[2] vs children[20])
+        { id: "outer-container", kind: "box", astPath: `${p}.children[2].node`, rect: RECT },
+        {
+          id: "child-in-outer",
+          kind: "text",
+          astPath: `${p}.children[2].node.children[0].node`,
+          rect: RECT,
+        },
+        {
+          id: "sibling-20",
+          kind: "box",
+          astPath: `${p}.children[20].node`,
+          rect: RECT,
+        },
+        // Matched container holding an unmatched child that has an entrance -> MUST NOT warn on matched-parent!
+        { id: "matched-parent", kind: "box", astPath: `${p}.children[3].node`, rect: RECT },
+        ...(pageIdx === 1
+          ? [
+              {
+                id: "unmatched-child",
+                kind: "text" as const,
+                astPath: `${p}.children[3].node.child`,
+                rect: RECT,
+              },
+            ]
+          : []),
+
+        // Attention-only matched node -> MUST NOT warn!
+        { id: "attention-only", kind: "box", astPath: `${p}.children[4].node`, rect: RECT },
+
+        // Diagram with named anchor, unnamed anchor hierarchy (+ cycle guard), named edge label,
+        // auto-named edge label, explicit-override named label, unnamed edge label subtree, unnamed bus branch label subtree
+        {
+          id: "diag-direct",
+          kind: "diagram",
+          astPath: `${p}.children[5].node`,
+          rect: RECT,
+          detail: {
+            type: "diagram",
+            anchors: [
+              { name: "named-anc", rect: RECT, elementId: "anchor-alias-box" },
+              { name: "unnamed-outer", rect: RECT },
+              { name: "unnamed-mid", rect: RECT, parentAnchor: "unnamed-outer" },
+              {
+                name: "nested-named-anc",
+                rect: RECT,
+                elementId: "desc-anchor-node",
+                parentAnchor: "unnamed-mid",
+              },
+              // Synthetic cycle between two anchors to verify cycle guard terminates cleanly
+              { name: "cyc-a", rect: RECT, parentAnchor: "cyc-b" },
+              { name: "cyc-b", rect: RECT, parentAnchor: "cyc-a", elementId: "cyc-node" },
+              { name: "dst", rect: RECT },
+            ],
+            connectors: [
+              {
+                kind: "edge",
+                index: 0,
+                fromAnchor: "named-anc",
+                toAnchor: "dst",
+                labels: [
+                  { index: 0, elementId: "lbl-named-explicit", rect: RECT },
+                  { index: 1, elementId: "lbl-auto-named", rect: RECT },
+                  { index: 2, rect: RECT },
+                ],
+              },
+              {
+                kind: "bus",
+                index: 1,
+                fromAnchor: "named-anc",
+                labels: [],
+                branches: [
+                  {
+                    index: 0,
+                    toAnchor: "dst",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          id: "anchor-alias-box",
+          kind: "box",
+          astPath: `${p}.children[5].node.child.children[0].node`,
+          rect: RECT,
+        },
+        {
+          id: "child-in-anchor-alias",
+          kind: "text",
+          astPath: `${p}.children[5].node.child.children[0].node.child`,
+          rect: RECT,
+        },
+        {
+          id: "desc-anchor-node",
+          kind: "box",
+          astPath: `${p}.children[5].node.child.children[1].node`,
+          rect: RECT,
+        },
+        {
+          id: "desc-anchor-grandchild",
+          kind: "text",
+          astPath: `${p}.children[5].node.child.children[1].node.child`,
+          rect: RECT,
+        },
+        {
+          id: "cyc-node",
+          kind: "box",
+          astPath: `${p}.children[5].node.child.children[2].node`,
+          rect: RECT,
+        },
+        {
+          id: "lbl-named-explicit",
+          kind: "box",
+          astPath: `${p}.children[5].node.connectors[0].labels[0].node`,
+          rect: RECT,
+        },
+        {
+          id: "lbl-auto-named",
+          kind: "box",
+          astPath: `${p}.children[5].node.connectors[0].labels[1].node`,
+          rect: RECT,
+        },
+        {
+          id: "inner-of-unnamed-edge-lbl",
+          kind: "text",
+          astPath: `${p}.children[5].node.connectors[0].labels[2].node.child`,
+          rect: RECT,
+        },
+        {
+          id: "inner-of-unnamed-bus-lbl",
+          kind: "text",
+          astPath: `${p}.children[5].node.connectors[1].branches[0].labels[0].node.child`,
+          rect: RECT,
+        },
+
+        // Composite nodes: bar chart, sankey chart, table, list, SVG image
+        {
+          id: "comp-bars",
+          kind: "chart",
+          astPath: `${p}.children[6].node`,
+          rect: RECT,
+          detail: {
+            type: "chart",
+            preset: "timelineBars",
+            categories: ["Q1", "Q2"],
+            series: [],
+            marks: [],
+            targets: [
+              {
+                target: { kind: "bar", categoryIndex: 0 },
+                label: "Q1",
+                hasShape: true,
+                hasLabel: true,
+                rect: RECT,
+              },
+              {
+                target: { kind: "bar", categoryIndex: 1 },
+                label: "Q2",
+                hasShape: true,
+                hasLabel: true,
+                rect: RECT,
+              },
+            ],
+          },
+        },
+        {
+          id: "comp-sankey",
+          kind: "chart",
+          astPath: `${p}.children[7].node`,
+          rect: RECT,
+          detail: {
+            type: "chart",
+            preset: "sankey",
+            categories: [],
+            series: [],
+            marks: [],
+            sankeyStages: [
+              { stageIndex: 0, nodeIds: ["a"] },
+              { stageIndex: 1, nodeIds: ["b"] },
+            ],
+            targets: [
+              {
+                target: { kind: "sankeyNode", nodeId: "a" },
+                label: "A",
+                hasShape: true,
+                hasLabel: true,
+                rect: RECT,
+              },
+              {
+                target: { kind: "sankeyNode", nodeId: "b" },
+                label: "B",
+                hasShape: true,
+                hasLabel: true,
+                rect: RECT,
+              },
+              {
+                target: { kind: "sankeyLink", sourceId: "a", targetId: "b" },
+                hasShape: true,
+                hasLabel: false,
+                rect: RECT,
+              },
+            ],
+          },
+        },
+        {
+          id: "comp-table",
+          kind: "table",
+          astPath: `${p}.children[8].node`,
+          rect: RECT,
+          detail: {
+            type: "table",
+            headerRows: [
+              {
+                index: 0,
+                firstCellText: "Col",
+                rect: RECT,
+                cells: [{ colStart: 0, colSpan: 1, rect: RECT }],
+              },
+            ],
+            bodyRows: [
+              {
+                index: 0,
+                kind: "data",
+                firstCellText: "Row0",
+                rect: RECT,
+                cells: [{ colStart: 0, colSpan: 1, rect: RECT }],
+              },
+            ],
+            columns: [{ index: 0, headerText: "Col", rect: RECT }],
+          },
+        },
+        {
+          id: "comp-list",
+          kind: "list",
+          astPath: `${p}.children[9].node`,
+          rect: RECT,
+          detail: {
+            type: "list",
+            items: [{ index: 0, depth: 0, text: "Item 0", rect: RECT }],
+          },
+        },
+        {
+          id: "comp-svg",
+          kind: "image",
+          astPath: `${p}.children[10].node`,
+          rect: RECT,
+          detail: {
+            type: "image",
+            format: "svg",
+            svgElements: [{ id: "ring", kind: "path", rect: RECT }],
+          },
+        },
+      ];
+    };
+
+    const twoPageTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "from-p",
+          size: { width: 960, height: 540 },
+          nodes: makePageNodes(0),
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "to-p",
+          size: { width: 960, height: 540 },
+          nodes: makePageNodes(1),
+          spans: [],
+        },
+      ],
+    };
+
+    // Omit beat durations (caption-only beats) to verify static morph audit fires before timing!
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "from-p",
+            transition: "morph",
+            beats: [{ id: "from-b0", caption: "Outgoing" }],
+          }),
+          scene({
+            pageId: "to-p",
+            beats: [
+              {
+                id: "to-b0",
+                caption: "Beat 0 entrances",
+                actions: [
+                  // (a) Direct reveal in beat 0
+                  { effect: "reveal", target: target.node("direct-b0") },
+                  // (d) Direct container ancestor reveal (hides outer-container + child-in-outer, NOT sibling-20)
+                  { effect: "reveal", target: target.node("outer-container") },
+                  // Unmatched child inside matched-parent -> must NOT warn on matched-parent
+                  { effect: "reveal", target: target.node("unmatched-child") },
+                  // Attention-only on attention-only -> must NOT warn
+                  { effect: "highlight", target: target.node("attention-only") },
+                  { effect: "emphasisBox", target: target.node("attention-only") },
+                  { effect: "zoom", target: target.node("attention-only") },
+                  // (b) aliasNode from named diagramAnchor -> hides anchor-alias-box + child-in-anchor-alias
+                  { effect: "reveal", target: target.diagramAnchor("diag-direct", "named-anc") },
+                  // (d) unnamed diagramAnchor -> hides desc-anchor-node + desc-anchor-grandchild + composite diag-direct
+                  {
+                    effect: "reveal",
+                    target: target.diagramAnchor("diag-direct", "unnamed-outer"),
+                  },
+                  // (c) draw on edge 0 -> autoConnectorLabels hides lbl-auto-named & inner-of-unnamed-edge-lbl
+                  //     while lbl-named-explicit is explicitly owned in beat 1 so beat 1 wins for it!
+                  { effect: "draw", target: target.diagramConnector("diag-direct", 0) },
+                  // (c) explicit reveal on unnamed bus branch label -> hides inner-of-unnamed-bus-lbl
+                  {
+                    effect: "reveal",
+                    target: target.diagramConnectorLabel("diag-direct", {
+                      connector: 1,
+                      branch: 0,
+                      label: 0,
+                    }),
+                  },
+                  // (e) composite sub-target entrances
+                  { effect: "revealChart", target: target.node("comp-bars") },
+                  { effect: "revealChart", target: target.sankeyPath("comp-sankey", ["a", "b"]) },
+                  { effect: "revealRows", target: target.node("comp-table") },
+                  { effect: "reveal", target: target.listItem("comp-list", 0) },
+                  { effect: "draw", target: target.svgElement("comp-svg", "ring") },
+                ],
+              },
+              {
+                id: "to-b1",
+                caption: "Beat 1 later entrances",
+                actions: [
+                  // (a) Direct draw on beat 1
+                  { effect: "draw", target: target.node("direct-b1") },
+                  // (b) Explicit aliasNode entrance on named connector label in beat 1 (overrides beat 0 autoConnectorLabel)
+                  {
+                    effect: "reveal",
+                    target: target.diagramConnectorLabel("diag-direct", {
+                      connector: 0,
+                      label: { elementId: "lbl-named-explicit" },
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: twoPageTargets,
+      video: VIDEO_PRESETS["1080p"],
+    });
+
+    const hiddenDiags = report.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY");
+
+    // Must preserve exact `to_page` AST pre-order and emit at most ONE warning per matched node
+    expect(hiddenDiags.map((d) => ({ target: d.target, beatIndex: d.beatIndex }))).toEqual([
+      { target: "direct-b0", beatIndex: 0 },
+      { target: "direct-b1", beatIndex: 1 },
+      { target: "outer-container", beatIndex: 0 },
+      { target: "child-in-outer", beatIndex: 0 },
+      { target: "diag-direct", beatIndex: 0 },
+      { target: "anchor-alias-box", beatIndex: 0 },
+      { target: "child-in-anchor-alias", beatIndex: 0 },
+      { target: "desc-anchor-node", beatIndex: 0 },
+      { target: "desc-anchor-grandchild", beatIndex: 0 },
+      { target: "lbl-named-explicit", beatIndex: 1 },
+      { target: "lbl-auto-named", beatIndex: 0 },
+      { target: "inner-of-unnamed-edge-lbl", beatIndex: 0 },
+      { target: "inner-of-unnamed-bus-lbl", beatIndex: 0 },
+      { target: "comp-bars", beatIndex: 0 },
+      { target: "comp-sankey", beatIndex: 0 },
+      { target: "comp-table", beatIndex: 0 },
+      { target: "comp-list", beatIndex: 0 },
+      { target: "comp-svg", beatIndex: 0 },
+    ]);
+
+    for (const d of hiddenDiags) {
+      expect(d.severity).toBe("warning");
+      expect(d.sceneIndex).toBe(1);
+      expect(d.pageId).toBe("to-p");
+      expect(d.message).toContain('scene 0 (pageId "from-p")');
+      expect(d.message).toContain('scene 1 (pageId "to-p")');
+    }
+
+    // Verify specific cause wording (direct, ancestor/subtree, composite sub-targets)
+    expect(hiddenDiags.find((d) => d.target === "direct-b0")?.message).toContain("direct");
+    expect(hiddenDiags.find((d) => d.target === "child-in-outer")?.message).toContain("ancestor");
+    expect(hiddenDiags.find((d) => d.target === "inner-of-unnamed-edge-lbl")?.message).toContain(
+      "ancestor subtree",
+    );
+    expect(hiddenDiags.find((d) => d.target === "comp-bars")?.message).toContain(
+      "composite sub-targets",
+    );
+
+    // Negative assertions: sibling-20 (numeric prefix trap), matched-parent (unmatched child entrance),
+    // attention-only (highlight/emphasisBox/zoom), and cyc-node (not under unnamed-outer) MUST NOT warn!
+    const warnedTargets = new Set(hiddenDiags.map((d) => d.target));
+    expect(warnedTargets.has("sibling-20")).toBe(false);
+    expect(warnedTargets.has("matched-parent")).toBe(false);
+    expect(warnedTargets.has("attention-only")).toBe(false);
+    expect(warnedTargets.has("cyc-node")).toBe(false);
+
+    // Repeated-page morph (`from_page === to_page`) with entrance on destination scene warns too
+    const repeatedHidden = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "from-p", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({
+            pageId: "from-p",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("direct-b0") }],
+              },
+            ],
+          }),
+        ],
+      }),
+      twoPageTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      repeatedHidden.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY"),
+    ).toEqual([
+      expect.objectContaining({
+        code: "MORPH_TARGET_HIDDEN_ON_ENTRY",
+        severity: "warning",
+        sceneIndex: 1,
+        beatIndex: 0,
+        pageId: "from-p",
+        target: "direct-b0",
+      }),
+    ]);
+
+    // Earliest-beat tie-breaking when two ancestor containers hide a matched leaf across beats 0 and 1
+    const tieTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "t1",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "leaf", kind: "text", astPath: "pages[0].root.child", rect: RECT }],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "t2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "outer", kind: "box", astPath: "pages[1].root", rect: RECT },
+            { id: "inner", kind: "box", astPath: "pages[1].root.child", rect: RECT },
+            { id: "leaf", kind: "text", astPath: "pages[1].root.child.child", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+    const tieResolved = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "t1", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({
+            pageId: "t2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("inner") }],
+              },
+              {
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("outer") }],
+              },
+            ],
+          }),
+        ],
+      }),
+      tieTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    const leafWarn = tieResolved.diagnostics.filter(
+      (d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY",
+    );
+    expect(leafWarn).toHaveLength(1);
+    expect(leafWarn[0]).toMatchObject({
+      sceneIndex: 1,
+      beatIndex: 0,
+      target: "leaf",
+    });
+  });
+
+  it("counts non-final morph-matched NodeSpec.ids as referenced on both pages while keeping unmatched and final-scene nodes unreferenced (Scenario 5)", () => {
+    const refTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "m1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "shared-1", kind: "box", astPath: "pages[0].root.children[0].node", rect: RECT },
+            { id: "shared-2", kind: "text", astPath: "pages[0].root.children[1].node", rect: RECT },
+            { id: "only-m1", kind: "box", astPath: "pages[0].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "m2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "shared-1", kind: "box", astPath: "pages[1].root.children[0].node", rect: RECT },
+            { id: "shared-2", kind: "text", astPath: "pages[1].root.children[1].node", rect: RECT },
+            { id: "only-m2", kind: "box", astPath: "pages[1].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    // 1. Non-final morph marks `shared-1` and `shared-2` as referenced on BOTH `m1` and `m2`
+    //    even with ZERO beat actions; `only-m1` and `only-m2` remain unreferenced!
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({ pageId: "m1", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "m2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      targets: refTargets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(report.hasErrors).toBe(false);
+    expect(report.unreferencedTargets).toEqual([
+      { pageId: "m1", nodeId: "only-m1" },
+      { pageId: "m2", nodeId: "only-m2" },
+    ]);
+    expect(
+      report.diagnostics
+        .filter((d) => d.code === "UNREFERENCED_TARGET")
+        .map((d) => `${d.pageId}#${d.target}`),
+    ).toEqual(["m1#only-m1", "m2#only-m2"]);
+
+    // 2. Final-scene morph resolves to cut and does NOT suppress UNREFERENCED_TARGET
+    const finalMorphReport = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [scene({ pageId: "m1", transition: "morph", beats: [{ durationSec: 1.0 }] })],
+      }),
+      targets: refTargets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(finalMorphReport.unreferencedTargets).toEqual([
+      { pageId: "m1", nodeId: "shared-1" },
+      { pageId: "m1", nodeId: "shared-2" },
+      { pageId: "m1", nodeId: "only-m1" },
+    ]);
+    expect(
+      finalMorphReport.diagnostics.filter((d) => d.code === "UNREFERENCED_TARGET"),
+    ).toHaveLength(3);
+  });
 });

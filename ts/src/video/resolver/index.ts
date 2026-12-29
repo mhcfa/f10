@@ -51,6 +51,7 @@ export {
   LINE_DRAW_PRESETS,
   STACKED_BAR_PRESETS,
   actionResolvedTargets,
+  assertExhaustive,
   chartTargetKey,
   computeRectsUnion,
   describeAction,
@@ -830,6 +831,275 @@ export function resolveNormalizedStoryboard(
       explicitEntranceKeys,
       explicitEntranceTargets,
     });
+  }
+
+  // Post-scene-loop morph pair audit & UNREFERENCED_TARGET accounting.
+  // Runs statically after per-scene plans resolve so advisory morph warnings fire even when
+  // beat durations are omitted, timing fails, or EMPTY_SCENE occurs, and before collecting
+  // unreferencedTargets.
+  interface MorphEntranceCause {
+    readonly beatIndex: number;
+    readonly effect: ActionSpec["effect"];
+    readonly label: string;
+  }
+
+  interface MorphAncestorCause extends MorphEntranceCause {
+    readonly exactNodeId?: string;
+    readonly astPathPrefix: string;
+  }
+
+  for (let s = 0; s < resolvedScenes.length - 1; s += 1) {
+    const fromPlan = resolvedScenes[s];
+    const toPlan = resolvedScenes[s + 1];
+    if (
+      fromPlan === undefined ||
+      toPlan === undefined ||
+      fromPlan.pageTargets === undefined ||
+      toPlan.pageTargets === undefined
+    ) {
+      continue;
+    }
+    const outgoingTransition = fromPlan.scene.transition;
+    if (outgoingTransition === undefined) {
+      continue;
+    }
+    switch (outgoingTransition.type) {
+      case "cut":
+      case "fade":
+      case "slide":
+        continue;
+      case "morph":
+        break;
+      default:
+        assertExhaustive(outgoingTransition, "SceneTransitionSpec");
+    }
+
+    // Intersect matched NodeSpec.ids in deterministic `to_page` AST pre-order.
+    const matchedNodes: NodeTargetInfo[] = [];
+    for (const toNode of toPlan.pageTargets.nodes) {
+      if (fromPlan.nodeById.has(toNode.id)) {
+        matchedNodes.push(toNode);
+      }
+    }
+
+    if (matchedNodes.length === 0) {
+      diagnostics.push({
+        code: "MORPH_NO_MATCHED_TARGETS",
+        severity: "warning",
+        sceneIndex: s,
+        pageId: fromPlan.scene.pageId,
+        message: `morph transition from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") has no matching NodeSpec.id targets and will fall back to fade`,
+      });
+      continue;
+    }
+
+    // Mark morph-matched NodeSpec.ids as referenced on both outgoing and incoming pages.
+    const fromRefs = referencedNodesByPage.get(fromPlan.scene.pageId);
+    const toRefs = referencedNodesByPage.get(toPlan.scene.pageId);
+    for (const matched of matchedNodes) {
+      fromRefs?.add(matched.id);
+      toRefs?.add(matched.id);
+    }
+
+    // Collect destination-scene entrance ownership in ascending (beatIndex, actionIndex) order.
+    const wholeNodeEntranceById = new Map<string, MorphEntranceCause>();
+    const ancestorCauses: MorphAncestorCause[] = [];
+    const seenAncestorKeys = new Set<string>();
+    const compositeSubTargetEntranceByNodeId = new Map<string, MorphEntranceCause>();
+
+    const recordCompositeSubTarget = (
+      nodeId: string,
+      beatIndex: number,
+      effect: ActionSpec["effect"],
+    ): void => {
+      if (!compositeSubTargetEntranceByNodeId.has(nodeId)) {
+        compositeSubTargetEntranceByNodeId.set(nodeId, {
+          beatIndex,
+          effect,
+          label: effect,
+        });
+      }
+    };
+
+    const recordEntranceTarget = (
+      ft: FrameTarget,
+      beatIndex: number,
+      effect: ActionSpec["effect"],
+      isAutoLabel: boolean,
+    ): void => {
+      switch (ft.type) {
+        case "node": {
+          if (!wholeNodeEntranceById.has(ft.id)) {
+            wholeNodeEntranceById.set(ft.id, {
+              beatIndex,
+              effect,
+              label: isAutoLabel ? `${effect} (auto connector label)` : effect,
+            });
+            const ancestorNode = toPlan.nodeById.get(ft.id);
+            if (ancestorNode !== undefined) {
+              const key = `node:${JSON.stringify(ft.id)}`;
+              if (!seenAncestorKeys.has(key)) {
+                seenAncestorKeys.add(key);
+                ancestorCauses.push({
+                  beatIndex,
+                  effect,
+                  astPathPrefix: `${ancestorNode.astPath}.`,
+                  label: isAutoLabel
+                    ? `ancestor "${ft.id}" (${effect}, auto connector label)`
+                    : `ancestor "${ft.id}" (${effect})`,
+                });
+              }
+            }
+          }
+          break;
+        }
+        case "diagramConnectorLabel": {
+          const diagNode = toPlan.nodeById.get(ft.id);
+          if (diagNode !== undefined) {
+            const labelRootAstPath =
+              ft.branchIndex !== undefined
+                ? `${diagNode.astPath}.connectors[${ft.connectorIndex}].branches[${ft.branchIndex}].labels[${ft.labelIndex}].node`
+                : `${diagNode.astPath}.connectors[${ft.connectorIndex}].labels[${ft.labelIndex}].node`;
+            const key = `diagLabel:${labelRootAstPath}`;
+            if (!seenAncestorKeys.has(key)) {
+              seenAncestorKeys.add(key);
+              const labelLoc =
+                ft.branchIndex !== undefined
+                  ? `diagram "${ft.id}" connector ${ft.connectorIndex} branch ${ft.branchIndex} label ${ft.labelIndex}`
+                  : `diagram "${ft.id}" connector ${ft.connectorIndex} label ${ft.labelIndex}`;
+              ancestorCauses.push({
+                beatIndex,
+                effect,
+                astPathPrefix: `${labelRootAstPath}.`,
+                label: isAutoLabel
+                  ? `ancestor subtree ${labelLoc} (${effect}, auto connector label)`
+                  : `ancestor subtree ${labelLoc} (${effect})`,
+              });
+            }
+          }
+          recordCompositeSubTarget(ft.id, beatIndex, effect);
+          break;
+        }
+        case "diagramAnchor": {
+          const diagNode = toPlan.nodeById.get(ft.id);
+          if (diagNode?.detail?.type === "diagram") {
+            const parentByAnchor = new Map<string, string | undefined>();
+            for (const anchor of diagNode.detail.anchors) {
+              parentByAnchor.set(anchor.name, anchor.parentAnchor);
+            }
+            for (const anchor of diagNode.detail.anchors) {
+              if (anchor.name === ft.anchor || anchor.elementId === undefined) {
+                continue;
+              }
+              let cur = anchor.parentAnchor;
+              const visited = new Set<string>([anchor.name]);
+              let isDescendant = false;
+              while (cur !== undefined && !visited.has(cur)) {
+                if (cur === ft.anchor) {
+                  isDescendant = true;
+                  break;
+                }
+                visited.add(cur);
+                cur = parentByAnchor.get(cur);
+              }
+              if (!isDescendant) {
+                continue;
+              }
+              const descNode = toPlan.nodeById.get(anchor.elementId);
+              if (descNode === undefined) {
+                continue;
+              }
+              const key = `diagAnchorDesc:${JSON.stringify(ft.id)}:${JSON.stringify(ft.anchor)}:${JSON.stringify(descNode.id)}`;
+              if (!seenAncestorKeys.has(key)) {
+                seenAncestorKeys.add(key);
+                ancestorCauses.push({
+                  beatIndex,
+                  effect,
+                  exactNodeId: descNode.id,
+                  astPathPrefix: `${descNode.astPath}.`,
+                  label: `ancestor diagram anchor "${ft.anchor}" on "${ft.id}" (${effect})`,
+                });
+              }
+            }
+          }
+          recordCompositeSubTarget(ft.id, beatIndex, effect);
+          break;
+        }
+        case "chartRole":
+        case "chart":
+        case "tableHeaderRow":
+        case "tableBodyRow":
+        case "tableColumn":
+        case "tableCell":
+        case "listItem":
+        case "diagramConnector":
+        case "diagramBusBranch":
+        case "svgElement": {
+          recordCompositeSubTarget(ft.id, beatIndex, effect);
+          break;
+        }
+        case "span":
+          break;
+        default:
+          assertExhaustive(ft, "FrameTarget");
+      }
+    };
+
+    for (const entry of toPlan.actions) {
+      for (const item of entry.entranceItems) {
+        recordEntranceTarget(item.frameTarget, entry.beatIndex, entry.action.effect, false);
+      }
+      for (const autoLbl of entry.autoConnectorLabels) {
+        if (!toPlan.explicitEntranceKeys.has(autoLbl.targetKey)) {
+          recordEntranceTarget(autoLbl.frameTarget, entry.beatIndex, entry.action.effect, true);
+        }
+      }
+    }
+
+    for (const matched of matchedNodes) {
+      const directCause = wholeNodeEntranceById.get(matched.id);
+      if (directCause !== undefined) {
+        diagnostics.push({
+          code: "MORPH_TARGET_HIDDEN_ON_ENTRY",
+          severity: "warning",
+          sceneIndex: s + 1,
+          beatIndex: directCause.beatIndex,
+          pageId: toPlan.scene.pageId,
+          target: matched.id,
+          message: `morph target "${matched.id}" from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") is hidden on entry by direct ${directCause.label} in beat ${directCause.beatIndex}`,
+        });
+        continue;
+      }
+
+      const ancestorCause = ancestorCauses.find(
+        (c) => c.exactNodeId === matched.id || matched.astPath.startsWith(c.astPathPrefix),
+      );
+      if (ancestorCause !== undefined) {
+        diagnostics.push({
+          code: "MORPH_TARGET_HIDDEN_ON_ENTRY",
+          severity: "warning",
+          sceneIndex: s + 1,
+          beatIndex: ancestorCause.beatIndex,
+          pageId: toPlan.scene.pageId,
+          target: matched.id,
+          message: `morph target "${matched.id}" from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") is hidden on entry by ${ancestorCause.label} in beat ${ancestorCause.beatIndex}`,
+        });
+        continue;
+      }
+
+      const compositeCause = compositeSubTargetEntranceByNodeId.get(matched.id);
+      if (compositeCause !== undefined) {
+        diagnostics.push({
+          code: "MORPH_TARGET_HIDDEN_ON_ENTRY",
+          severity: "warning",
+          sceneIndex: s + 1,
+          beatIndex: compositeCause.beatIndex,
+          pageId: toPlan.scene.pageId,
+          target: matched.id,
+          message: `morph target "${matched.id}" from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") has composite sub-targets hidden on entry by ${compositeCause.label} in beat ${compositeCause.beatIndex}`,
+        });
+      }
+    }
   }
 
   // Collect unreferenced targets strictly for pages referenced by >= 1 scene.

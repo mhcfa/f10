@@ -47,6 +47,7 @@ export const DEFAULT_MUSIC_DUCK_HOLD_SEC = 1.0;
 export const DEFAULT_BEAT_PAUSE_SEC = 0.35;
 export const DEFAULT_SCENE_END_PAUSE_SEC = 0.6;
 export const DEFAULT_TRANSITION_DURATION_SEC = 0.35;
+export const DEFAULT_MORPH_DURATION_SEC = 0.6;
 export const DEFAULT_DIM_OPACITY = 0.25;
 export const DEFAULT_RELEASE_DURATION_SEC = 0.25;
 export const DEFAULT_EMPHASIS_COLOR = "#0F766E";
@@ -143,7 +144,8 @@ export interface StoryboardDefaultsSpec {
 export type SceneTransitionSpec =
   | { readonly type: "cut" }
   | { readonly type: "fade"; readonly durationSec?: number }
-  | { readonly type: "slide"; readonly direction: SlideDirection; readonly durationSec?: number };
+  | { readonly type: "slide"; readonly direction: SlideDirection; readonly durationSec?: number }
+  | { readonly type: "morph"; readonly durationSec?: number };
 
 export interface VideoConfig {
   readonly widthPx: number;
@@ -490,6 +492,8 @@ export const VIDEO_AUDIT_DIAGNOSTIC_CODES = Object.freeze([
   "DURATION_BUDGET_EXCEEDED",
   "ACTION_EXCEEDS_BEAT",
   "ATTENTION_BEFORE_ENTRANCE",
+  "MORPH_NO_MATCHED_TARGETS",
+  "MORPH_TARGET_HIDDEN_ON_ENTRY",
 ] as const);
 
 export type VideoAuditDiagnosticCode = (typeof VIDEO_AUDIT_DIAGNOSTIC_CODES)[number];

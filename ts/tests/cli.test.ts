@@ -3005,7 +3005,10 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     const videoGuide = topicOutputs.get("video") ?? "";
     expect(videoGuide).toContain('"f10-engine/video"');
     expect(videoGuide).toContain("VIDEO_PRESETS");
-    expect(videoGuide).toContain("18 `VIDEO_AUDIT_DIAGNOSTIC_CODES`");
+    expect(videoGuide).toContain("20 `VIDEO_AUDIT_DIAGNOSTIC_CODES`");
+    expect(videoGuide).toContain('"morph"');
+    expect(videoGuide).toContain("MORPH_NO_MATCHED_TARGETS");
+    expect(videoGuide).toContain("MORPH_TARGET_HIDDEN_ON_ENTRY");
     expect(videoGuide).toContain("7 `VIDEO_ERROR_CODES`");
     expect(videoGuide).toContain("VIDEO_ERROR_CODES");
     expect(videoGuide).toContain("VIDEO_ABORTED");

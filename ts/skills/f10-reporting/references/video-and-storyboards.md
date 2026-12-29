@@ -15,14 +15,14 @@ Author audio-driven narrated MP4 videos and `.srt`/`.vtt` sidecars from `f10` do
 
 - Assign a unique `PageSpec.id` to every animated page and match each `scene.pageId` to that ID (`UNKNOWN_PAGE_ID` if missing).
 - Attach page-unique `NodeSpec.id` and inline `span({ id })` values (`references/primitives-and-layout.md`) to targetable elements. Adding `id` values does not alter PDF or PPTX output bytes.
-- Unused named nodes on referenced pages populate `videoReport.unreferencedTargets`; advisory `UNREFERENCED_TARGET` warnings stay off unless `thresholds: { warnUnreferencedTargets: true }` is set.
+- Unused named nodes on referenced pages populate `videoReport.unreferencedTargets`; advisory `UNREFERENCED_TARGET` warnings stay off unless `thresholds: { warnUnreferencedTargets: true }` is set. Named nodes matched by a non-final `transition: "morph"` pair are counted as referenced on both outgoing and incoming pages (omitted from `unreferencedTargets`).
 - When targeting a `chart()` or `image()` leaf by `id`, pass `{ id }` alone and wrap externally (`box({ height }, chart(spec, { id }))`). Never combine `BoxWrapperOptions` with `id` on `chart()` or `image()`, because that places `id` on the outer `box` and hides leaf sub-targets.
 
 ## 2. Storyboard DSL, Canvas & Defaults
 
 Builders `storyboard(input)`, `scene(input)`, and `beat(input)` validate plain objects, allowed own keys, and finite numbers upfront, throwing `F10Error("INVALID_VALUE", ..., { astPath? })` and returning deep-frozen specs.
 
-- **Scene & beat fields:** `scene` accepts `{ id?, pageId, transition?, beats }`; `beat` accepts `{ id?, caption?, audioFile?, durationSec?, pauseAfter?, actions? }`. `audioFile` and `durationSec` are mutually exclusive (`F10Error("INVALID_VALUE")` upfront in both `beat()` and raw specs). `SceneTransitionInput` accepts `"cut"`, `"fade"`, `{ type: "cut" }`, `{ type: "fade", durationSec? }`, or `{ type: "slide", direction: "left" | "right" | "up" | "down", durationSec? }`.
+- **Scene & beat fields:** `scene` accepts `{ id?, pageId, transition?, beats }`; `beat` accepts `{ id?, caption?, audioFile?, durationSec?, pauseAfter?, actions? }`. `audioFile` and `durationSec` are mutually exclusive (`F10Error("INVALID_VALUE")` upfront in both `beat()` and raw specs). `SceneTransitionInput` accepts `"cut"`, `"fade"`, `"morph"`, `{ type: "cut" }`, `{ type: "fade", durationSec? }`, `{ type: "slide", direction: "left" | "right" | "up" | "down", durationSec? }`, or `{ type: "morph", durationSec? }`.
 - **Beat timing & `activeDurationSec`:** Each beat's active window (`activeDurationSec`) comes from either its local `.wav` duration (`beat.audioFile`, resolved relative to `baseDir`) or explicit `beat.durationSec` (silent/music-backed beats). A pure pause beat (no `audioFile`, no `durationSec`, no non-empty `caption`, `pauseAfter > 0`) resolves to `activeDurationSec: 0`; a beat with non-empty `caption` lacking both `audioFile` and `durationSec` emits `MISSING_BEAT_DURATION`. Total beat duration (`activeDurationSec + pauseAfterSec`) must be `> 0` (`INVALID_BEAT_TIMING`).
 - **Duplicate `beat.id` & `beatKey`:** Duplicate `beat.id` and implicit-vs-explicit computed `beatKey` collisions (`scene-<si>.beat-<bi>`) throw `F10Error("INVALID_VALUE")` in `storyboard()` and emit `INVALID_BEAT_TIMING` on raw unbuilt specs in `checkVideo()` and `renderVideo()` before external audio I/O.
 - **Whole-video budget:** Optional `targetDurationSec` emits advisory `DURATION_BUDGET_EXCEEDED` when total duration exceeds it.
@@ -204,8 +204,10 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 
 ### Cross-Page Transitions
 
-- `fade` and `slide` consume the final beat's `pauseAfter`; `pauseAfter < transitionDurationSec` fails with `INVALID_TRANSITION_DURATION`.
-- The final scene always resolves to `cut`. `until: "sceneEnd"` states (`zoom`, `highlight`, `emphasisBox`) persist across outgoing `fade`/`slide` transitions, while `until: "nextBeat"` and `untilAt` releases finish before transition start.
+- `fade`, `slide`, and `morph` consume the final beat's `pauseAfter`; `pauseAfter < transitionDurationSec` fails with `INVALID_TRANSITION_DURATION`.
+- **Duration defaults:** When `transition.durationSec` is omitted, `fade` and `slide` resolve to `defaults.transitionDurationSec ?? 0.35s`, while `morph` resolves to `defaults.transitionDurationSec ?? 0.6s` (aligned with `defaults.sceneEndPauseSec: 0.6s` so `transition: "morph"` shorthand works out of the box).
+- **`morph` matching & audit semantics:** Matches 1:1 page-unique `NodeSpec.id` targets across consecutive slides (animating `box`, `image`, `text`, and `rule` directly in page-point space with View-Transition fallback on remaining shapes, and falling back to `fade` when zero painted matched nodes are active). Static audit emits advisory `MORPH_NO_MATCHED_TARGETS` when consecutive slides share zero `NodeSpec.id`s and advisory `MORPH_TARGET_HIDDEN_ON_ENTRY` when the destination slide places an entrance on a matched node, ancestor/subtree, or composite sub-targets (attention-only actions like `highlight`, `emphasisBox`, and `zoom` remain warning-free).
+- The final scene always resolves to `cut` (so a final-scene `morph` produces zero transition frames and does not suppress `UNREFERENCED_TARGET`). `until: "sceneEnd"` states (`zoom`, `highlight`, `emphasisBox`) persist across outgoing `fade`/`slide`/`morph` transitions, while `until: "nextBeat"` and `untilAt` releases finish before transition start.
 
 ## 5. Beat Audio, External WAV Prep & Mastering
 
@@ -250,15 +252,16 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
   - Accept `.json`, `-` (stdin on at most one input), or `.js`/`.mjs`/`.cjs`/`.ts`/`.mts` modules; repeatable `--font <path>` composes additively after `BuiltDocument.fonts`.
   - `render` rejects `-` on `-o`/`--srt`/`--vtt` and colliding output paths, resolves `F10_FFMPEG_PATH` from `cwd` when containing `/` or `\` (else `PATH`), and writes status to `stdout` with throttled progress (`200ms` TTY / `2000ms` non-TTY) to `stderr`.
 
-### 18 `VIDEO_AUDIT_DIAGNOSTIC_CODES` (`isVideoAuditDiagnosticCode`)
+### 20 `VIDEO_AUDIT_DIAGNOSTIC_CODES` (`isVideoAuditDiagnosticCode`)
 
 - **Hard errors (12, block render, CLI exit `1`):**
   - Structure & config: `EMPTY_STORYBOARD`, `EMPTY_SCENE`, `INVALID_VIDEO_CONFIG`, `UNKNOWN_PAGE_ID`.
   - Targets & actions: `UNKNOWN_TARGET`, `AMBIGUOUS_TARGET`, `INCOMPATIBLE_ACTION_TARGET`, `DUPLICATE_ENTRANCE`, `CONFLICTING_ACTION`.
   - Timing: `INVALID_TRANSITION_DURATION`, `INVALID_BEAT_TIMING`, `MISSING_BEAT_DURATION`.
-- **Advisory warnings (6, non-blocking, CLI exit `0`):**
+- **Advisory warnings (8, non-blocking, CLI exit `0`):**
   - `UNREFERENCED_TARGET` (opt-in via `thresholds: { warnUnreferencedTargets: true }`; `report.unreferencedTargets` is always populated).
   - `HIGH_SPEECH_PACE` (measures `captionText` against `activeDurationSec`; default `> 190` WPM / `> 320` CJK CPM), `LONG_STATIC_HOLD` (default `> 8.0s`), `DURATION_BUDGET_EXCEEDED`, `ACTION_EXCEEDS_BEAT`, `ATTENTION_BEFORE_ENTRANCE`.
+  - `MORPH_NO_MATCHED_TARGETS` (non-final `morph` transition shares zero `NodeSpec.id` targets and falls back to `fade`), `MORPH_TARGET_HIDDEN_ON_ENTRY` (destination slide owns an entrance on a morph-matched node, ancestor/subtree, or composite sub-targets).
 
 ### 7 `VIDEO_ERROR_CODES` (`VideoError`, `isVideoError`, `isVideoErrorCode`)
 

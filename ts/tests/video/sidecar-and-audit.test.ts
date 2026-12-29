@@ -255,8 +255,10 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
 describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
   const targets = makeAuditTargets();
 
-  it("enumerates all 18 VIDEO_AUDIT_DIAGNOSTIC_CODES and rejects removed caption-slot codes", () => {
-    expect(VIDEO_AUDIT_DIAGNOSTIC_CODES).toHaveLength(18);
+  it("enumerates all 20 VIDEO_AUDIT_DIAGNOSTIC_CODES and rejects removed caption-slot codes", () => {
+    expect(VIDEO_AUDIT_DIAGNOSTIC_CODES).toHaveLength(20);
+    expect(isVideoAuditDiagnosticCode("MORPH_NO_MATCHED_TARGETS")).toBe(true);
+    expect(isVideoAuditDiagnosticCode("MORPH_TARGET_HIDDEN_ON_ENTRY")).toBe(true);
     for (const code of VIDEO_AUDIT_DIAGNOSTIC_CODES) {
       expect(isVideoAuditDiagnosticCode(code)).toBe(true);
     }
@@ -829,5 +831,81 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
     expect(Object.isFrozen(VIDEO_PRESETS)).toBe(true);
     expect(Object.isFrozen(VIDEO_PRESETS["1080p"])).toBe(true);
     expect(Object.isFrozen(VIDEO_AUDIT_DIAGNOSTIC_CODES)).toBe(true);
+  });
+
+  it("formats morph transition labels (shorthand and explicit duration) and both advisory morph warnings in formatVideoAuditText (Scenario 6)", () => {
+    const morphTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "only-p1", kind: "box", astPath: "pages[0].root", rect: RECT }],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "shared-card", kind: "box", astPath: "pages[1].root", rect: RECT }],
+          spans: [],
+        },
+        {
+          page: 3,
+          pageId: "p3",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "shared-card", kind: "box", astPath: "pages[2].root", rect: RECT }],
+          spans: [],
+        },
+      ],
+    };
+
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: "morph",
+            beats: [{ id: "m0", durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "p2",
+            transition: { type: "morph", durationSec: 0.8 },
+            beats: [{ id: "m1", durationSec: 1.0, pauseAfter: 0.8 }],
+          }),
+          scene({
+            pageId: "p3",
+            beats: [
+              {
+                id: "m2",
+                durationSec: 1.0,
+                pauseAfter: 0.6,
+                actions: [{ effect: "reveal", target: target.node("shared-card") }],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: morphTargets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+
+    expect(report.hasErrors).toBe(false);
+    expect(report.errorCount).toBe(0);
+    expect(report.warningCount).toBe(2);
+    expect(report.diagnostics.map((d) => d.code)).toEqual([
+      "MORPH_NO_MATCHED_TARGETS",
+      "MORPH_TARGET_HIDDEN_ON_ENTRY",
+    ]);
+
+    const formatted = formatVideoAuditText(report);
+    expect(formatted).toContain("Video Audit [OK] 1280x720 @ 30fps | errors=0 warnings=2");
+    expect(formatted).toContain('Scene 0 (page 1 pageId="p1", transition=morph)');
+    expect(formatted).toContain('Scene 1 (page 2 pageId="p2", transition=morph(0.8s))');
+    expect(formatted).toContain('Scene 2 (page 3 pageId="p3", transition=cut)');
+    expect(formatted).toContain('WARN [MORPH_NO_MATCHED_TARGETS] (scene 0, pageId="p1")');
+    expect(formatted).toContain(
+      'WARN [MORPH_TARGET_HIDDEN_ON_ENTRY] (scene 2, beat 0, pageId="p3", target="shared-card")',
+    );
   });
 });

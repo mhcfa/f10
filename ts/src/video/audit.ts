@@ -3,7 +3,7 @@
  */
 
 import { F10Error, formatUnknownValue } from "../errors.js";
-import { describeAction, resolveStoryboard } from "./resolver/index.js";
+import { assertExhaustive, describeAction, resolveStoryboard } from "./resolver/index.js";
 import type { ResolvedStoryboardResult } from "./resolver/index.js";
 import {
   DEFAULT_MAX_CJK_CHARS_PER_MIN,
@@ -283,15 +283,20 @@ function formatClock(sec: number): string {
 }
 
 function formatTransitionLabel(tr: VideoAuditSceneEntry["transition"]): string {
-  if (tr.type === "cut") {
-    return "cut";
+  switch (tr.type) {
+    case "cut":
+      return "cut";
+    case "fade":
+      return tr.durationSec !== undefined ? `fade(${tr.durationSec}s)` : "fade";
+    case "slide":
+      return tr.durationSec !== undefined
+        ? `slide(${tr.direction}, ${tr.durationSec}s)`
+        : `slide(${tr.direction})`;
+    case "morph":
+      return tr.durationSec !== undefined ? `morph(${tr.durationSec}s)` : "morph";
+    default:
+      return assertExhaustive(tr, "SceneTransitionSpec");
   }
-  if (tr.type === "fade") {
-    return tr.durationSec !== undefined ? `fade(${tr.durationSec}s)` : "fade";
-  }
-  return tr.durationSec !== undefined
-    ? `slide(${tr.direction}, ${tr.durationSec}s)`
-    : `slide(${tr.direction})`;
 }
 
 /** Formats a `VideoAuditReport` into a concise, deterministic plain-text audit view. */
