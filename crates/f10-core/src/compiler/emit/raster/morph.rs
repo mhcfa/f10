@@ -13,8 +13,8 @@ use tiny_skia::{
 
 use crate::compiler::CompiledInner;
 use crate::compiler::bind::{
-    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundDocument, BoundFill, BoundNode, BoundRule,
-    BoundStrokeSide, BoundText, ImageAssetId,
+    BoundBox, BoundBoxStroke, BoundBoxStrokeSides, BoundConnector, BoundDocument, BoundFill,
+    BoundNode, BoundRule, BoundStrokeSide, BoundText, ImageAssetId,
 };
 use crate::compiler::emit::common::{
     ClassifiedFill, clamp_radius, classify_fill, is_degenerate_uniform_stroke,
@@ -36,13 +36,13 @@ use crate::compiler::emit::raster::{
     ActorRenderFilter, BoxPaintPart, FullCanvasTransition, FullCanvasTransitionParams,
     MorphPaintMode, RasterCaches, RasterContext, ResolvedCameraProjection, ResolvedPageViewport,
     UnmatchedPass, UnmatchedPassFilter, camera_viewport_px_for_page,
-    compute_subtree_bounds_excluding, ensure_pixmap_size, paint_full_canvas_transition,
-    paint_page_shell, paragraph_paint_bounds, rect_to_bbox, resolve_camera_projection,
-    resolve_page_viewport,
+    compute_subtree_bounds_excluding, ensure_pixmap_size, expand_bbox_by_transform,
+    paint_full_canvas_transition, paint_page_shell, paragraph_paint_bounds, rect_to_bbox,
+    resolve_camera_projection, resolve_page_viewport,
 };
 use crate::compiler::emit::{MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX, RasterSize};
 use crate::compiler::ingest::ValidatedGridItems;
-use crate::compiler::layout::{LaidOutConnector, LaidOutDocument, LaidOutNodeKind};
+use crate::compiler::layout::{LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutNodeKind};
 use crate::error::F10Error;
 use crate::geometry::{Pt, Rect, Size};
 use crate::id::NodeId;
@@ -55,11 +55,22 @@ use crate::text::{
 /// Maximum cached `(from_idx, to_idx)` static topologies retained per `RasterSession`.
 pub(super) const MAX_MORPH_TOPOLOGY_CACHE_ENTRIES: usize = 256;
 
+/// Origin of a 1:1 `MorphPair` recorded in `MorphTopology`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MorphPairOrigin {
+    ExplicitId,
+    DiagramScoped {
+        from_diagram: NodeId,
+        to_diagram: NodeId,
+    },
+}
+
 /// Single strict 1:1 matched node pair between `from_page` and `to_page`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MorphPair {
     pub from_node: NodeId,
     pub to_node: NodeId,
+    pub origin: MorphPairOrigin,
 }
 
 /// Static `(from_idx, to_idx)` node pairing cached once per `RasterSession`.
@@ -71,8 +82,11 @@ pub(super) struct MorphTopology {
 }
 
 impl MorphTopology {
-    /// Builds a strict 1:1 `(NodeId, NodeId)` bijection on `NodeSpec.id` ordered in `to_page`
-    /// AST pre-order.
+    /// Builds a strict 1:1 `(NodeId, NodeId)` bijection ordered in `to_page` AST pre-order:
+    /// - Phase 1: page-wide `NodeSpec.id` (`MorphPairOrigin::ExplicitId`).
+    /// - Phase 2 (strictly when `from_page.size == to_page.size`): lexical `box.anchor` and
+    ///   matched connector label roots scoped inside each Phase 1 matched `Diagram` pair
+    ///   (`MorphPairOrigin::DiagramScoped`), strictly respecting `ExplicitId` 1:1 precedence.
     pub(super) fn build(doc: &BoundDocument, from_idx: usize, to_idx: usize) -> Self {
         let (Some(from_page), Some(to_page)) = (doc.pages.get(from_idx), doc.pages.get(to_idx))
         else {
@@ -87,6 +101,7 @@ impl MorphTopology {
         let mut from_matched = IndexSet::new();
         let mut to_matched = IndexSet::new();
 
+        // Phase 1: page-wide `NodeSpec.id` matching.
         for (elem_id, &to_node) in &to_page.node_by_element_id {
             let Some(&from_node) = from_page.node_by_element_id.get(elem_id) else {
                 continue;
@@ -96,10 +111,94 @@ impl MorphTopology {
             }
             from_matched.insert(from_node);
             to_matched.insert(to_node);
-            pairs.push(MorphPair { from_node, to_node });
+            pairs.push(MorphPair {
+                from_node,
+                to_node,
+                origin: MorphPairOrigin::ExplicitId,
+            });
         }
 
         pairs.sort_by_key(|pair| pair.to_node);
+
+        // Phase 2: diagram-scoped lexical `box.anchor` and connector-label pairing on same-size pages.
+        if from_page.size == to_page.size {
+            let phase1_len = pairs.len();
+            let mut diagram_scoped_pairs: Vec<MorphPair> = Vec::new();
+            for idx in 0..phase1_len {
+                let Some(&pair) = pairs.get(idx) else {
+                    continue;
+                };
+                let (Some(bn_a), Some(bn_b)) = (doc.node(pair.from_node), doc.node(pair.to_node))
+                else {
+                    continue;
+                };
+                let (BoundNode::Diagram(diag_a), BoundNode::Diagram(diag_b)) =
+                    (&bn_a.kind, &bn_b.kind)
+                else {
+                    continue;
+                };
+                let origin = MorphPairOrigin::DiagramScoped {
+                    from_diagram: pair.from_node,
+                    to_diagram: pair.to_node,
+                };
+
+                let mut try_insert = |fn_id: NodeId, tn_id: NodeId| {
+                    if !from_matched.contains(&fn_id) && !to_matched.contains(&tn_id) {
+                        from_matched.insert(fn_id);
+                        to_matched.insert(tn_id);
+                        diagram_scoped_pairs.push(MorphPair {
+                            from_node: fn_id,
+                            to_node: tn_id,
+                            origin,
+                        });
+                    }
+                };
+
+                for (anchor_id, &to_anchor_node) in &diag_b.anchors {
+                    if let Some(&from_anchor_node) = diag_a.anchors.get(anchor_id) {
+                        try_insert(from_anchor_node, to_anchor_node);
+                    }
+                }
+
+                let same_node = pair.from_node == pair.to_node;
+                let matching =
+                    super::morph_diagram::match_diagram_connectors(diag_a, diag_b, same_node);
+                for ep in &matching.matched_edges {
+                    if let (Some(BoundConnector::Edge(ea)), Some(BoundConnector::Edge(eb))) = (
+                        diag_a.connectors.get(ep.from_conn_idx),
+                        diag_b.connectors.get(ep.to_conn_idx),
+                    ) {
+                        for (la, lb) in ea.labels.iter().zip(&eb.labels) {
+                            try_insert(la.node, lb.node);
+                        }
+                    }
+                }
+                for bp in &matching.matched_buses {
+                    if let (Some(BoundConnector::Bus(ba)), Some(BoundConnector::Bus(bb))) = (
+                        diag_a.connectors.get(bp.from_conn_idx),
+                        diag_b.connectors.get(bp.to_conn_idx),
+                    ) {
+                        for (la, lb) in ba.labels.iter().zip(&bb.labels) {
+                            try_insert(la.node, lb.node);
+                        }
+                        for br in &bp.matched_branches {
+                            if let (Some(bra), Some(brb)) = (
+                                ba.branches.get(br.from_branch_idx),
+                                bb.branches.get(br.to_branch_idx),
+                            ) {
+                                for (la, lb) in bra.labels.iter().zip(&brb.labels) {
+                                    try_insert(la.node, lb.node);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !diagram_scoped_pairs.is_empty() {
+                pairs.extend(diagram_scoped_pairs);
+                pairs.sort_by_key(|pair| pair.to_node);
+            }
+        }
 
         Self {
             pairs,
@@ -187,6 +286,7 @@ pub(super) enum MorphActorMode {
     VectorTextCrossFade,
     VectorRule,
     Chart,
+    Diagram,
     ViewTransition,
 }
 
@@ -229,6 +329,15 @@ pub(super) struct UnmatchedLayerPlan {
     pub(super) has_foreground_content: bool,
 }
 
+pub(super) struct DiagramActorPlan {
+    pub(super) child_plan_from: UnmatchedLayerPlan,
+    pub(super) child_plan_to: UnmatchedLayerPlan,
+    pub(super) child_has_unmatched_ov: bool,
+    pub(super) label_plans_from: IndexMap<NodeId, UnmatchedLayerPlan>,
+    pub(super) label_plans_to: IndexMap<NodeId, UnmatchedLayerPlan>,
+    pub(super) labels_have_unmatched_ov: bool,
+}
+
 pub(super) struct ResolvedMorphFrame {
     pub(super) actors_by_to_node: IndexMap<NodeId, ResolvedMorphActor>,
     pub(super) active_excluded_from: IndexSet<NodeId>,
@@ -237,6 +346,7 @@ pub(super) struct ResolvedMorphFrame {
     pub(super) to_clip_arena: ClipAncestorArena,
     pub(super) plan_from: UnmatchedLayerPlan,
     pub(super) plan_to: UnmatchedLayerPlan,
+    pub(super) diagram_plans: IndexMap<NodeId, DiagramActorPlan>,
 }
 
 struct MorphActorDrawEnv<'a> {
@@ -248,6 +358,7 @@ struct MorphActorDrawEnv<'a> {
     dashed_paths: &'a mut super::stroke::DashedPathCache,
     from_idx: usize,
     to_idx: usize,
+    same_page_idx: bool,
     same_page_size: bool,
     active_from: Option<&'a ValidatedFrameState>,
     active_to: Option<&'a ValidatedFrameState>,
@@ -256,11 +367,14 @@ struct MorphActorDrawEnv<'a> {
     endpoint_ts_a: Transform,
     endpoint_ts_b: Transform,
     resting_snap_baseline_y: bool,
+    alpha_a: f32,
+    alpha_b: f32,
     active_excluded_from: &'a IndexSet<NodeId>,
     active_excluded_to: &'a IndexSet<NodeId>,
     actors_by_to_node: &'a IndexMap<NodeId, ResolvedMorphActor>,
     from_clip_arena: &'a ClipAncestorArena,
     to_clip_arena: &'a ClipAncestorArena,
+    diagram_plans: &'a IndexMap<NodeId, DiagramActorPlan>,
     progress: f32,
 }
 
@@ -1591,11 +1705,31 @@ fn classify_vector_actor_mode(
             | BoundNode::Image(_)
             | BoundNode::Rule(_) => MorphActorMode::ViewTransition,
         },
+        BoundNode::Diagram(_) => match &to_node.kind {
+            BoundNode::Diagram(_) => {
+                let (LaidOutNodeKind::Diagram(_), LaidOutNodeKind::Diagram(_)) =
+                    (&from_lo.kind, &to_lo.kind)
+                else {
+                    return MorphActorMode::ViewTransition;
+                };
+                MorphActorMode::Diagram
+            }
+            BoundNode::Box(_)
+            | BoundNode::Stack(_)
+            | BoundNode::Row(_)
+            | BoundNode::Grid(_)
+            | BoundNode::Layer(_)
+            | BoundNode::Text(_)
+            | BoundNode::List(_)
+            | BoundNode::Table(_)
+            | BoundNode::Image(_)
+            | BoundNode::Chart(_)
+            | BoundNode::Rule(_) => MorphActorMode::ViewTransition,
+        },
         BoundNode::Stack(_)
         | BoundNode::Row(_)
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
-        | BoundNode::Diagram(_)
         | BoundNode::List(_)
         | BoundNode::Table(_) => MorphActorMode::ViewTransition,
     }
@@ -1622,6 +1756,97 @@ pub(super) fn resolve_morph_frame_for_test(
     )
 }
 
+fn collect_diagram_label_roots(laid_out_diagram: &LaidOutDiagram) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    for conn in &laid_out_diagram.connectors {
+        match conn {
+            LaidOutConnector::Edge { label_nodes, .. } => {
+                out.extend_from_slice(label_nodes);
+            }
+            LaidOutConnector::Bus {
+                trunk_label_nodes,
+                branch_label_nodes,
+                ..
+            } => {
+                out.extend_from_slice(trunk_label_nodes);
+                for branch_labels in branch_label_nodes {
+                    out.extend_from_slice(branch_labels);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn node_has_active_override(fs: &ValidatedFrameState, nid: NodeId) -> bool {
+    if fs
+        .node_overrides
+        .get(&nid)
+        .is_some_and(|ov| !ov.is_resting_identity())
+    {
+        return true;
+    }
+    if fs.chart_overrides.get(&nid).is_some_and(|ov| ov.has_active) {
+        return true;
+    }
+    if fs.table_overrides.get(&nid).is_some_and(|ov| ov.has_active) {
+        return true;
+    }
+    if fs
+        .list_overrides
+        .get(&nid)
+        .is_some_and(|items| items.values().any(|ov| !ov.is_resting_identity()))
+    {
+        return true;
+    }
+    if fs
+        .diagram_overrides
+        .get(&nid)
+        .is_some_and(|ov| ov.has_active)
+    {
+        return true;
+    }
+    #[cfg(feature = "svg")]
+    if fs.svg_overrides.get(&nid).is_some_and(|ov| ov.has_active) {
+        return true;
+    }
+    false
+}
+
+fn subtree_has_unmatched_overrides(
+    doc: &BoundDocument,
+    layout: &LaidOutDocument,
+    root_id: NodeId,
+    frame: Option<&ValidatedFrameState>,
+    active_excluded: &IndexSet<NodeId>,
+) -> bool {
+    let Some(fs) = frame else {
+        return false;
+    };
+    fn walk(
+        doc: &BoundDocument,
+        layout: &LaidOutDocument,
+        node_id: NodeId,
+        fs: &ValidatedFrameState,
+        active_excluded: &IndexSet<NodeId>,
+    ) -> bool {
+        if active_excluded.contains(&node_id) {
+            return false;
+        }
+        if node_has_active_override(fs, node_id) {
+            return true;
+        }
+        let mut found = false;
+        for_each_child_node(doc, layout, node_id, |child_id| {
+            if !found && walk(doc, layout, child_id, fs, active_excluded) {
+                found = true;
+            }
+        });
+        found
+    }
+    walk(doc, layout, root_id, fs, active_excluded)
+}
+
 fn resolve_morph_frame(
     doc: &BoundDocument,
     layout: &LaidOutDocument,
@@ -1642,17 +1867,32 @@ fn resolve_morph_frame(
         return None;
     };
     let same_page_size = from_page.size == to_page.size;
+    let same_page_idx = from_idx == to_idx;
 
     let (from_states, from_clip_arena) =
         propagate_endpoint_states(doc, layout, from_page.root, active_from);
     let (to_states, to_clip_arena) =
         propagate_endpoint_states(doc, layout, to_page.root, active_to);
 
+    let classify_ctx = ClassifyActorCtx {
+        doc,
+        layout,
+        same_page_size,
+        active_from,
+        active_to,
+    };
+
     let mut candidate_from = IndexSet::new();
     let mut candidate_to = IndexSet::new();
     let mut candidate_pairs: Vec<(MorphPair, EndpointNodeState, EndpointNodeState)> = Vec::new();
+    let mut active_vector_diagrams: IndexSet<(NodeId, NodeId)> = IndexSet::new();
 
+    // Pass A: activate `ExplicitId` pairs and identify active `MorphActorMode::Diagram` scopes.
     for &pair in &topology.pairs {
+        match pair.origin {
+            MorphPairOrigin::ExplicitId => {}
+            MorphPairOrigin::DiagramScoped { .. } => continue,
+        }
         let (Some(&from_st), Some(&to_st)) = (
             from_states.get(&pair.from_node),
             to_states.get(&pair.to_node),
@@ -1665,6 +1905,41 @@ fn resolve_morph_frame(
         candidate_from.insert(pair.from_node);
         candidate_to.insert(pair.to_node);
         candidate_pairs.push((pair, from_st, to_st));
+        if classify_vector_actor_mode(&classify_ctx, pair, from_st, to_st)
+            == MorphActorMode::Diagram
+        {
+            active_vector_diagrams.insert((pair.from_node, pair.to_node));
+        }
+    }
+
+    // Pass B: activate `DiagramScoped` pairs strictly when their owning `Diagram` is an active
+    // `MorphActorMode::Diagram` and both endpoints are visible.
+    if !active_vector_diagrams.is_empty() {
+        for &pair in &topology.pairs {
+            let MorphPairOrigin::DiagramScoped {
+                from_diagram,
+                to_diagram,
+            } = pair.origin
+            else {
+                continue;
+            };
+            if !active_vector_diagrams.contains(&(from_diagram, to_diagram)) {
+                continue;
+            }
+            let (Some(&from_st), Some(&to_st)) = (
+                from_states.get(&pair.from_node),
+                to_states.get(&pair.to_node),
+            ) else {
+                continue;
+            };
+            if is_endpoint_hidden(from_st) || is_endpoint_hidden(to_st) {
+                continue;
+            }
+            candidate_from.insert(pair.from_node);
+            candidate_to.insert(pair.to_node);
+            candidate_pairs.push((pair, from_st, to_st));
+        }
+        candidate_pairs.sort_by_key(|(pair, _, _)| pair.to_node);
     }
 
     if candidate_pairs.is_empty() {
@@ -1679,14 +1954,6 @@ fn resolve_morph_frame(
     )> = Vec::with_capacity(candidate_pairs.len());
     let mut active_excluded_from = IndexSet::new();
     let mut active_excluded_to = IndexSet::new();
-
-    let classify_ctx = ClassifyActorCtx {
-        doc,
-        layout,
-        same_page_size,
-        active_from,
-        active_to,
-    };
 
     for (pair, from_st, to_st) in candidate_pairs {
         let mode = if is_layout_wrapper(doc, pair.from_node)
@@ -1722,6 +1989,7 @@ fn resolve_morph_frame(
     }
 
     let mut actors_by_to_node = IndexMap::with_capacity(preliminary.len());
+    let mut diagram_plans: IndexMap<NodeId, DiagramActorPlan> = IndexMap::new();
     for (pair, from_state, to_state, mode) in preliminary {
         let split_box_around_descendants = mode != MorphActorMode::ElidedWrapper
             && has_strict_descendant_in(doc, layout, pair.to_node, &active_excluded_to)
@@ -1747,6 +2015,122 @@ fn resolve_morph_frame(
             } else {
                 (false, false)
             };
+
+        if mode == MorphActorMode::Diagram
+            && let (Some(bn_a), Some(bn_b), Some(lo_a), Some(lo_b)) = (
+                doc.node(pair.from_node),
+                doc.node(pair.to_node),
+                layout.node(pair.from_node),
+                layout.node(pair.to_node),
+            )
+            && let (
+                BoundNode::Diagram(diag_a),
+                BoundNode::Diagram(diag_b),
+                LaidOutNodeKind::Diagram(laid_a),
+                LaidOutNodeKind::Diagram(laid_b),
+            ) = (&bn_a.kind, &bn_b.kind, &lo_a.kind, &lo_b.kind)
+        {
+            let child_plan_from = classify_unmatched_layers(
+                doc,
+                layout,
+                Some(diag_a.child),
+                &from_states,
+                &active_excluded_from,
+            );
+            let child_plan_to = classify_unmatched_layers(
+                doc,
+                layout,
+                Some(diag_b.child),
+                &to_states,
+                &active_excluded_to,
+            );
+            let child_has_unmatched_ov = same_page_idx
+                && (subtree_has_unmatched_overrides(
+                    doc,
+                    layout,
+                    diag_a.child,
+                    active_from,
+                    &active_excluded_from,
+                ) || subtree_has_unmatched_overrides(
+                    doc,
+                    layout,
+                    diag_b.child,
+                    active_to,
+                    &active_excluded_to,
+                ));
+
+            let mut label_plans_from = IndexMap::new();
+            let mut label_plans_to = IndexMap::new();
+            let mut labels_have_unmatched_ov = false;
+
+            for lbl_id in collect_diagram_label_roots(laid_a) {
+                if active_excluded_from.contains(&lbl_id) {
+                    continue;
+                }
+                if same_page_idx
+                    && !labels_have_unmatched_ov
+                    && subtree_has_unmatched_overrides(
+                        doc,
+                        layout,
+                        lbl_id,
+                        active_from,
+                        &active_excluded_from,
+                    )
+                {
+                    labels_have_unmatched_ov = true;
+                }
+                label_plans_from.insert(
+                    lbl_id,
+                    classify_unmatched_layers(
+                        doc,
+                        layout,
+                        Some(lbl_id),
+                        &from_states,
+                        &active_excluded_from,
+                    ),
+                );
+            }
+            for lbl_id in collect_diagram_label_roots(laid_b) {
+                if active_excluded_to.contains(&lbl_id) {
+                    continue;
+                }
+                if same_page_idx
+                    && !labels_have_unmatched_ov
+                    && subtree_has_unmatched_overrides(
+                        doc,
+                        layout,
+                        lbl_id,
+                        active_to,
+                        &active_excluded_to,
+                    )
+                {
+                    labels_have_unmatched_ov = true;
+                }
+                label_plans_to.insert(
+                    lbl_id,
+                    classify_unmatched_layers(
+                        doc,
+                        layout,
+                        Some(lbl_id),
+                        &to_states,
+                        &active_excluded_to,
+                    ),
+                );
+            }
+
+            diagram_plans.insert(
+                pair.to_node,
+                DiagramActorPlan {
+                    child_plan_from,
+                    child_plan_to,
+                    child_has_unmatched_ov,
+                    label_plans_from,
+                    label_plans_to,
+                    labels_have_unmatched_ov,
+                },
+            );
+        }
+
         actors_by_to_node.insert(
             pair.to_node,
             ResolvedMorphActor {
@@ -1780,6 +2164,7 @@ fn resolve_morph_frame(
         to_clip_arena,
         plan_from,
         plan_to,
+        diagram_plans,
     })
 }
 
@@ -2527,6 +2912,8 @@ fn actor_tight_endpoint_bbox(
     doc: &BoundDocument,
     layout: &LaidOutDocument,
     node_id: NodeId,
+    frame: Option<&ValidatedFrameState>,
+    excluded: &IndexSet<NodeId>,
     effective_ts: Transform,
 ) -> Option<[f32; 4]> {
     let (Some(bound_node), Some(laid_out)) = (doc.node(node_id), layout.node(node_id)) else {
@@ -2579,12 +2966,15 @@ fn actor_tight_endpoint_bbox(
                 | LaidOutNodeKind::Rule => rect_to_bbox(laid_out.rect),
             },
         },
+        BoundNode::Diagram(_) => {
+            compute_subtree_bounds_excluding(doc, layout, node_id, frame, Some(excluded))
+                .unwrap_or_else(|| rect_to_bbox(laid_out.rect))
+        }
         BoundNode::Box(_)
         | BoundNode::Stack(_)
         | BoundNode::Row(_)
         | BoundNode::Grid(_)
         | BoundNode::Layer(_)
-        | BoundNode::Diagram(_)
         | BoundNode::List(_)
         | BoundNode::Table(_)
         | BoundNode::Chart(_) => rect_to_bbox(laid_out.rect),
@@ -2727,6 +3117,8 @@ fn resolve_actor_clips_inner(
             ctx.doc,
             ctx.layout,
             actor.from_node,
+            ctx.active_from,
+            ctx.active_excluded_from,
             actor.from_state.effective_ts,
         )
     } else {
@@ -2737,6 +3129,8 @@ fn resolve_actor_clips_inner(
             ctx.doc,
             ctx.layout,
             actor.to_node,
+            ctx.active_to,
+            ctx.active_excluded_to,
             actor.to_state.effective_ts,
         )
     } else {
@@ -4792,6 +5186,534 @@ fn render_chart_actor_dispatch(
     )
 }
 
+fn unmatched_root_bounds(
+    doc: &BoundDocument,
+    layout: &LaidOutDocument,
+    root_id: NodeId,
+    frame: Option<&ValidatedFrameState>,
+    excluded: &IndexSet<NodeId>,
+) -> Option<[f32; 4]> {
+    if excluded.contains(&root_id) {
+        return None;
+    }
+    let mut bbox = compute_subtree_bounds_excluding(doc, layout, root_id, frame, Some(excluded))?;
+    if let Some(tr) = frame
+        .and_then(|fs| fs.node_overrides.get(&root_id))
+        .and_then(|ov| ov.transform)
+        .filter(|tr| !tr.is_identity() && !tr.is_singular())
+        && let Some(lo) = layout.node(root_id)
+    {
+        bbox = expand_bbox_by_transform(bbox, rect_to_bbox(lo.rect), tr);
+    }
+    Some(bbox)
+}
+
+fn plan_has_content_for_pass(plan: &UnmatchedLayerPlan, pass: UnmatchedPass) -> bool {
+    match pass {
+        UnmatchedPass::Behind => plan.has_behind_content,
+        UnmatchedPass::Foreground => plan.has_foreground_content,
+    }
+}
+
+fn paint_diagram_unmatched_root_list(
+    target: &mut RenderTarget<'_>,
+    env: &mut MorphActorDrawEnv<'_>,
+    page_idx: usize,
+    frame: Option<&ValidatedFrameState>,
+    excluded: &IndexSet<NodeId>,
+    pass: UnmatchedPass,
+    roots: &[(NodeId, &UnmatchedLayerPlan)],
+) -> Result<(), F10Error> {
+    for &(root_id, plan) in roots {
+        let mut ctx = RasterContext {
+            inner: env.inner,
+            page_idx,
+            glyph_cache: env.glyph_cache,
+            raster_images: env.raster_images,
+            chart_texts: env.chart_texts,
+            dashed_paths: env.dashed_paths,
+            frame,
+            morph_paint: Some(MorphPaintMode::Unmatched(UnmatchedPassFilter {
+                pass,
+                excluded,
+                foreground_roots: &plan.foreground_roots,
+                foreground_ancestors: &plan.foreground_ancestors,
+                foreground_diagram_connectors: &plan.foreground_diagram_connectors,
+            })),
+            morph_in_foreground: false,
+        };
+        ctx.paint_node(target, root_id)?;
+    }
+    Ok(())
+}
+
+struct DiagramUnmatchedPassArgs<'a> {
+    actor: ResolvedMorphActor,
+    pass: UnmatchedPass,
+    roots_a: &'a [(NodeId, &'a UnmatchedLayerPlan)],
+    roots_b: &'a [(NodeId, &'a UnmatchedLayerPlan)],
+    has_unmatched_ov: bool,
+}
+
+fn render_diagram_unmatched_roots(
+    target: &mut RenderTarget<'_>,
+    env: &mut MorphActorDrawEnv<'_>,
+    args: DiagramUnmatchedPassArgs<'_>,
+) -> Result<(), F10Error> {
+    let active_a: Vec<(NodeId, &UnmatchedLayerPlan)> = args
+        .roots_a
+        .iter()
+        .copied()
+        .filter(|&(root_id, plan)| {
+            !env.active_excluded_from.contains(&root_id)
+                && plan_has_content_for_pass(plan, args.pass)
+        })
+        .collect();
+    let active_b: Vec<(NodeId, &UnmatchedLayerPlan)> = args
+        .roots_b
+        .iter()
+        .copied()
+        .filter(|&(root_id, plan)| {
+            !env.active_excluded_to.contains(&root_id) && plan_has_content_for_pass(plan, args.pass)
+        })
+        .collect();
+
+    if active_a.is_empty() && active_b.is_empty() {
+        return Ok(());
+    }
+
+    let ts_a = args.actor.from_state.effective_ts;
+    let ts_b = args.actor.to_state.effective_ts;
+    let op_a = args.actor.from_state.effective_opacity;
+    let op_b = args.actor.to_state.effective_opacity;
+    let p = f64::from(env.progress);
+    let same_diag_node = env.same_page_idx && args.actor.from_node == args.actor.to_node;
+
+    let collect_union_bbox = |roots: &[(NodeId, &UnmatchedLayerPlan)],
+                              frame: Option<&ValidatedFrameState>,
+                              excluded: &IndexSet<NodeId>|
+     -> Option<[f32; 4]> {
+        let mut out: Option<[f32; 4]> = None;
+        for &(root_id, _) in roots {
+            if let Some(b) =
+                unmatched_root_bounds(&env.inner.doc, &env.inner.layout, root_id, frame, excluded)
+            {
+                out = Some(match out {
+                    Some(prev) => union_bbox(prev, b),
+                    None => b,
+                });
+            }
+        }
+        out
+    };
+
+    if same_diag_node {
+        let ts_p = Transform::from_translate(
+            lerp_f64(f64::from(ts_a.tx), f64::from(ts_b.tx), p) as f32,
+            lerp_f64(f64::from(ts_a.ty), f64::from(ts_b.ty), p) as f32,
+        );
+        if !args.has_unmatched_ov {
+            let op_p = lerp_f64(f64::from(op_a), f64::from(op_b), p).clamp(0.0, 1.0) as f32;
+            if op_p <= 0.0 || active_a.is_empty() {
+                return Ok(());
+            }
+            let union_bbox_a = collect_union_bbox(&active_a, None, env.active_excluded_from);
+            let stationary_snap = env.resting_snap_baseline_y && ts_a == ts_b && ts_p.ty == 0.0;
+            let prev_snap = target.snap_baseline_y;
+            target.snap_baseline_y = stationary_snap;
+            let res = target.with_page_transform(ts_p, !stationary_snap, |st| {
+                if op_p < 1.0 {
+                    if let Some(bbox) = union_bbox_a {
+                        st.with_opacity_layer(op_p, bbox, |lt| {
+                            paint_diagram_unmatched_root_list(
+                                lt,
+                                env,
+                                env.from_idx,
+                                None,
+                                env.active_excluded_from,
+                                args.pass,
+                                &active_a,
+                            )
+                        })
+                    } else {
+                        Ok(())
+                    }
+                } else {
+                    paint_diagram_unmatched_root_list(
+                        st,
+                        env,
+                        env.from_idx,
+                        None,
+                        env.active_excluded_from,
+                        args.pass,
+                        &active_a,
+                    )
+                }
+            });
+            target.snap_baseline_y = prev_snap;
+            return res;
+        }
+
+        // Same-page diagram with unmatched overrides inside this subtree: render A and B shifted
+        // by `ts_p` at `op_a`/`op_b` into tight-bbox pixmaps and `/ 256`-blend at `progress`.
+        let bbox_a = if op_a > 0.0 && !active_a.is_empty() {
+            collect_union_bbox(&active_a, env.active_from, env.active_excluded_from)
+        } else {
+            None
+        };
+        let bbox_b = if op_b > 0.0 && !active_b.is_empty() {
+            collect_union_bbox(&active_b, env.active_to, env.active_excluded_to)
+        } else {
+            None
+        };
+        let page_bbox = match (bbox_a, bbox_b) {
+            (Some(a), Some(b)) => union_bbox(a, b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => return Ok(()),
+        };
+        let shifted_page_ts = target.page_transform().pre_concat(ts_p);
+        let Some(px_bounds) = transform_bbox_corners(shifted_page_ts, page_bbox) else {
+            return Ok(());
+        };
+        let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
+            return Ok(());
+        };
+        let off_ts =
+            Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(shifted_page_ts);
+
+        let w_b = (p.clamp(0.0, 1.0) * 256.0).round() as u32;
+        let w_a = 256_u32.saturating_sub(w_b);
+        let blit_paint = PixmapPaint {
+            opacity: 1.0,
+            blend_mode: BlendMode::SourceOver,
+            quality: FilterQuality::Nearest,
+        };
+
+        let paint_ep = |pm: &mut Pixmap,
+                        mask_pool: &mut MaskPool,
+                        env: &mut MorphActorDrawEnv<'_>,
+                        page_idx: usize,
+                        frame: Option<&ValidatedFrameState>,
+                        excluded: &IndexSet<NodeId>,
+                        roots: &[(NodeId, &UnmatchedLayerPlan)],
+                        op: f32|
+         -> Result<(), F10Error> {
+            let mut t =
+                RenderTarget::with_transform(pm, mask_pool, env.vp_from.scale, off_ts, false);
+            let res = paint_diagram_unmatched_root_list(
+                &mut t, env, page_idx, frame, excluded, args.pass, roots,
+            );
+            t.finish();
+            res?;
+            if op < 1.0 {
+                scale_pixmap_premultiplied(pm, op);
+            }
+            Ok(())
+        };
+
+        match (bbox_a.is_some(), bbox_b.is_some()) {
+            (true, true) => {
+                let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                    reason: format!("failed to allocate diagram unmatched A ({lw}x{lh})"),
+                })?;
+                let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                    reason: format!("failed to allocate diagram unmatched B ({lw}x{lh})"),
+                })?;
+                paint_ep(
+                    &mut pm_a,
+                    target.mask_pool,
+                    env,
+                    env.from_idx,
+                    env.active_from,
+                    env.active_excluded_from,
+                    &active_a,
+                    op_a,
+                )?;
+                paint_ep(
+                    &mut pm_b,
+                    target.mask_pool,
+                    env,
+                    env.to_idx,
+                    env.active_to,
+                    env.active_excluded_to,
+                    &active_b,
+                    op_b,
+                )?;
+                blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, env.progress);
+                target.pixmap.draw_pixmap(
+                    lx0,
+                    ly0,
+                    pm_a.as_ref(),
+                    &blit_paint,
+                    Transform::identity(),
+                    target.clips.active(),
+                );
+            }
+            (true, false) => {
+                let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                    reason: format!("failed to allocate diagram unmatched A ({lw}x{lh})"),
+                })?;
+                paint_ep(
+                    &mut pm_a,
+                    target.mask_pool,
+                    env,
+                    env.from_idx,
+                    env.active_from,
+                    env.active_excluded_from,
+                    &active_a,
+                    op_a,
+                )?;
+                scale_pixmap_by_weight_u32(&mut pm_a, w_a);
+                target.pixmap.draw_pixmap(
+                    lx0,
+                    ly0,
+                    pm_a.as_ref(),
+                    &blit_paint,
+                    Transform::identity(),
+                    target.clips.active(),
+                );
+            }
+            (false, true) => {
+                let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                    reason: format!("failed to allocate diagram unmatched B ({lw}x{lh})"),
+                })?;
+                paint_ep(
+                    &mut pm_b,
+                    target.mask_pool,
+                    env,
+                    env.to_idx,
+                    env.active_to,
+                    env.active_excluded_to,
+                    &active_b,
+                    op_b,
+                )?;
+                scale_pixmap_by_weight_u32(&mut pm_b, w_b);
+                target.pixmap.draw_pixmap(
+                    lx0,
+                    ly0,
+                    pm_b.as_ref(),
+                    &blit_paint,
+                    Transform::identity(),
+                    target.clips.active(),
+                );
+            }
+            (false, false) => {}
+        }
+        return Ok(());
+    }
+
+    // Distinct pages: paint outgoing A shifted by `ts_a` at `op_a * alpha_a`, then incoming B
+    // shifted by `ts_b` at `op_b * alpha_b`.
+    let layer_op_a = (f64::from(op_a) * f64::from(env.alpha_a)).clamp(0.0, 1.0) as f32;
+    if layer_op_a > 0.0
+        && !active_a.is_empty()
+        && let Some(union_bbox_a) =
+            collect_union_bbox(&active_a, env.active_from, env.active_excluded_from)
+    {
+        target.with_page_transform(ts_a, true, |st| {
+            if layer_op_a < 1.0 {
+                st.with_opacity_layer(layer_op_a, union_bbox_a, |lt| {
+                    paint_diagram_unmatched_root_list(
+                        lt,
+                        env,
+                        env.from_idx,
+                        env.active_from,
+                        env.active_excluded_from,
+                        args.pass,
+                        &active_a,
+                    )
+                })
+            } else {
+                paint_diagram_unmatched_root_list(
+                    st,
+                    env,
+                    env.from_idx,
+                    env.active_from,
+                    env.active_excluded_from,
+                    args.pass,
+                    &active_a,
+                )
+            }
+        })?;
+    }
+
+    let layer_op_b = (f64::from(op_b) * f64::from(env.alpha_b)).clamp(0.0, 1.0) as f32;
+    if layer_op_b > 0.0
+        && !active_b.is_empty()
+        && let Some(union_bbox_b) =
+            collect_union_bbox(&active_b, env.active_to, env.active_excluded_to)
+    {
+        target.with_page_transform(ts_b, true, |st| {
+            if layer_op_b < 1.0 {
+                st.with_opacity_layer(layer_op_b, union_bbox_b, |lt| {
+                    paint_diagram_unmatched_root_list(
+                        lt,
+                        env,
+                        env.to_idx,
+                        env.active_to,
+                        env.active_excluded_to,
+                        args.pass,
+                        &active_b,
+                    )
+                })
+            } else {
+                paint_diagram_unmatched_root_list(
+                    st,
+                    env,
+                    env.to_idx,
+                    env.active_to,
+                    env.active_excluded_to,
+                    args.pass,
+                    &active_b,
+                )
+            }
+        })?;
+    }
+
+    Ok(())
+}
+
+fn render_diagram_actor_3stage(
+    dst_target: &mut RenderTarget<'_>,
+    env: &mut MorphActorDrawEnv<'_>,
+    actor: ResolvedMorphActor,
+) -> Result<(), F10Error> {
+    let (Some(bn_a), Some(bn_b), Some(lo_a), Some(lo_b), Some(plan)) = (
+        env.inner.doc.node(actor.from_node),
+        env.inner.doc.node(actor.to_node),
+        env.inner.layout.node(actor.from_node),
+        env.inner.layout.node(actor.to_node),
+        env.diagram_plans.get(&actor.to_node),
+    ) else {
+        return Ok(());
+    };
+    let (
+        BoundNode::Diagram(bound_a),
+        BoundNode::Diagram(bound_b),
+        LaidOutNodeKind::Diagram(laid_a),
+        LaidOutNodeKind::Diagram(laid_b),
+    ) = (&bn_a.kind, &bn_b.kind, &lo_a.kind, &lo_b.kind)
+    else {
+        return Ok(());
+    };
+
+    let clips = resolve_actor_clips(env, actor);
+
+    // Stage 1: `diagram.child` (unmatched Behind -> matched child actors -> unmatched Foreground).
+    let child_roots_a = [(bound_a.child, &plan.child_plan_from)];
+    let child_roots_b = [(bound_b.child, &plan.child_plan_to)];
+    with_actor_clips(dst_target, &clips, |t| {
+        render_diagram_unmatched_roots(
+            t,
+            env,
+            DiagramUnmatchedPassArgs {
+                actor,
+                pass: UnmatchedPass::Behind,
+                roots_a: &child_roots_a,
+                roots_b: &child_roots_b,
+                has_unmatched_ov: plan.child_has_unmatched_ov,
+            },
+        )
+    })?;
+
+    schedule_actors_in_subtree(dst_target, env, bound_b.child)?;
+
+    with_actor_clips(dst_target, &clips, |t| {
+        render_diagram_unmatched_roots(
+            t,
+            env,
+            DiagramUnmatchedPassArgs {
+                actor,
+                pass: UnmatchedPass::Foreground,
+                roots_a: &child_roots_a,
+                roots_b: &child_roots_b,
+                has_unmatched_ov: plan.child_has_unmatched_ov,
+            },
+        )
+    })?;
+
+    // Stage 2: `diagram.connectors` (strictly above Stage 1 and strictly below Stage 3).
+    let ov_a = env
+        .active_from
+        .and_then(|fs| fs.diagram_overrides.get(&actor.from_node))
+        .filter(|ov| ov.has_active);
+    let ov_b = env
+        .active_to
+        .and_then(|fs| fs.diagram_overrides.get(&actor.to_node))
+        .filter(|ov| ov.has_active);
+    with_actor_clips(dst_target, &clips, |t| {
+        super::morph_diagram::render_diagram_connectors(
+            t,
+            super::morph_diagram::DiagramConnectorsMorphArgs {
+                dashed_paths: env.dashed_paths,
+                base_scale: env.vp_from.scale,
+                from_node: actor.from_node,
+                to_node: actor.to_node,
+                bound_a,
+                bound_b,
+                laid_a,
+                laid_b,
+                ts_a: actor.from_state.effective_ts,
+                ts_b: actor.to_state.effective_ts,
+                op_a: actor.from_state.effective_opacity,
+                op_b: actor.to_state.effective_opacity,
+                alpha_a: env.alpha_a,
+                alpha_b: env.alpha_b,
+                ov_a,
+                ov_b,
+                progress: env.progress,
+            },
+        )
+    })?;
+
+    // Stage 3: connector `label_nodes` (unmatched Behind -> matched label actors -> unmatched Foreground).
+    let label_roots_a: Vec<(NodeId, &UnmatchedLayerPlan)> = plan
+        .label_plans_from
+        .iter()
+        .map(|(&lbl_id, lbl_plan)| (lbl_id, lbl_plan))
+        .collect();
+    let label_roots_b: Vec<(NodeId, &UnmatchedLayerPlan)> = plan
+        .label_plans_to
+        .iter()
+        .map(|(&lbl_id, lbl_plan)| (lbl_id, lbl_plan))
+        .collect();
+
+    with_actor_clips(dst_target, &clips, |t| {
+        render_diagram_unmatched_roots(
+            t,
+            env,
+            DiagramUnmatchedPassArgs {
+                actor,
+                pass: UnmatchedPass::Behind,
+                roots_a: &label_roots_a,
+                roots_b: &label_roots_b,
+                has_unmatched_ov: plan.labels_have_unmatched_ov,
+            },
+        )
+    })?;
+
+    for lbl_id in collect_diagram_label_roots(laid_b) {
+        schedule_actors_in_subtree(dst_target, env, lbl_id)?;
+    }
+
+    with_actor_clips(dst_target, &clips, |t| {
+        render_diagram_unmatched_roots(
+            t,
+            env,
+            DiagramUnmatchedPassArgs {
+                actor,
+                pass: UnmatchedPass::Foreground,
+                roots_a: &label_roots_a,
+                roots_b: &label_roots_b,
+                has_unmatched_ov: plan.labels_have_unmatched_ov,
+            },
+        )
+    })?;
+
+    Ok(())
+}
+
 fn schedule_actors_in_subtree(
     dst_target: &mut RenderTarget<'_>,
     env: &mut MorphActorDrawEnv<'_>,
@@ -4859,6 +5781,9 @@ fn schedule_actors_in_subtree(
                 with_actor_clips(dst_target, &clips, |t| {
                     render_chart_actor_dispatch(t, env, actor)
                 })?;
+            }
+            MorphActorMode::Diagram => {
+                render_diagram_actor_3stage(dst_target, env, actor)?;
             }
             MorphActorMode::ViewTransition => {
                 let clips = resolve_actor_clips(env, actor);
@@ -5178,6 +6103,7 @@ pub(super) fn paint_morph_transition(ctx: MorphTransitionCtx<'_>) -> Result<(), 
                 dashed_paths: &mut caches.dashed_paths,
                 from_idx,
                 to_idx,
+                same_page_idx,
                 same_page_size,
                 active_from,
                 active_to,
@@ -5186,11 +6112,14 @@ pub(super) fn paint_morph_transition(ctx: MorphTransitionCtx<'_>) -> Result<(), 
                 endpoint_ts_a: proj_a.pass1_ts,
                 endpoint_ts_b: proj_b.pass1_ts,
                 resting_snap_baseline_y: !proj_b.has_camera_zoom,
+                alpha_a,
+                alpha_b,
                 active_excluded_from: &resolved.active_excluded_from,
                 active_excluded_to: &resolved.active_excluded_to,
                 actors_by_to_node: &resolved.actors_by_to_node,
                 from_clip_arena: &resolved.from_clip_arena,
                 to_clip_arena: &resolved.to_clip_arena,
+                diagram_plans: &resolved.diagram_plans,
                 progress,
             };
 

@@ -5679,3 +5679,1178 @@ fn scenario8_labels_direct_vs_crossfade_and_anchor_enter_exit_with_subtarget_tra
         "entering None-anchored referenceLine must pure-fade at exact resting y=80 (got {faded_red} px)"
     );
 }
+
+// ============================================================================
+// Increment 5 — Scenario 2: Cross-family bar <-> pie, bar <-> donut,
+//               treemap <-> pie, treemap <-> horizontalBars contour morphing
+// ============================================================================
+
+#[test]
+fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. Rounded timelineBars (`Rect`, radius > 0) <-> multi-slice `pie` (`Path` + separator stroke)
+    //    using `#ff0000 -> #0000ff`: at p=0.5, Tier 2 closed-contour morph paints a single OPAQUE
+    //    solid purple (`[128, 0, 128, 255]`) contour with ZERO translucent double-ghosting!
+    let bar_rounded = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "bp",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Alpha", "Beta"],
+                "values": [85.0, 40.0],
+                "actualColor": "#ff0000",
+                "yLim": [0.0, 100.0],
+                "gridlines": "hidden",
+                "showValues": false
+            }
+        }
+    });
+    let pie_multi = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "bp",
+            "spec": {
+                "type": "pie",
+                "slices": [
+                    { "label": "Alpha", "value": 65.0, "color": "#0000ff" },
+                    { "label": "Beta", "value": 35.0, "color": "#16a34a" }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_bp = two_page_doc(320.0, 220.0, bar_rounded, pie_multi);
+    let comp_bp = compile(&doc_bp.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_bp.has_errors(), "{:?}", comp_bp.diagnostics());
+    assert_eq!(
+        morph_actor_mode_for(&comp_bp, 0, 1, None, None, "bp"),
+        MorphActorMode::Chart
+    );
+
+    let mut sess_bp = comp_bp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let f0 = sess_bp.render_frame(&page_id("p1"), None).unwrap();
+    let f1 = sess_bp.render_frame(&page_id("p2"), None).unwrap();
+    let t0 = sess_bp
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.0,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let t1 = sess_bp
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 1.0,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(t0.pixels(), f0.pixels(), "p=0.0 must be byte-identical");
+    assert_eq!(t1.pixels(), f1.pixels(), "p=1.0 must be byte-identical");
+
+    let mid_bp = sess_bp
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_all_opaque(&mid_bp);
+    // Count solid opaque purple pixels (`[128, 0, 128, 255]` within ±6):
+    // Cross-fade fallback over white would yield pale translucent `[191, 128, 191]` everywhere
+    // outside a tiny overlap and ZERO pure `[128, 0, 128]` where bar & wedge diverge!
+    let solid_purple = count_pixels_in_rect(&mid_bp, 0, 0, 320, 220, |px| {
+        (i32::from(px[0]) - 128).abs() <= 6 && px[1] <= 8 && (i32::from(px[2]) - 128).abs() <= 6
+    });
+    assert!(
+        solid_purple >= 1500,
+        "bar <-> multi-slice pie must render large solid purple morphed contour (>=1500px, got {solid_purple})"
+    );
+    // Also verify uncropped bar morphs out of plot_box cleanly (pie sits vertically/rightward beyond
+    // bar's plot_box top/bottom — check Beta/Alpha pixels outside bar's top/right plot_box margin if any,
+    // and specifically verify NO translucent pale-red `[255, 128, 128]` ghost bar!).
+    let ghost_pink = count_pixels_in_rect(&mid_bp, 0, 0, 320, 220, |px| {
+        px[0] > 235 && px[1] > 100 && px[1] < 160 && px[2] > 100 && px[2] < 160
+    });
+    assert!(
+        ghost_pink < 40,
+        "closed-contour bar <-> pie must not leave translucent ghost bar pixels (got {ghost_pink})"
+    );
+
+    // 2. timelineBars (`Rect`) <-> 1-slice `pie` (`Circle`) — tests `Rect <-> Circle` contour!
+    let bar_single = json!({
+        "type": "box",
+        "width": 280.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "bc",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Only"],
+                "values": [80.0],
+                "actualColor": "#ff0000",
+                "yLim": [0.0, 100.0],
+                "gridlines": "hidden",
+                "showValues": false
+            }
+        }
+    });
+    let pie_single = json!({
+        "type": "box",
+        "width": 280.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "bc",
+            "spec": {
+                "type": "pie",
+                "slices": [{ "label": "Only", "value": 100.0, "color": "#0000ff" }],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_bc = two_page_doc(280.0, 220.0, bar_single, pie_single);
+    let comp_bc = compile(&doc_bc.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_bc.has_errors(), "{:?}", comp_bc.diagnostics());
+    let mut sess_bc = comp_bc
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_bc = sess_bc
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let solid_purple_bc = count_pixels_in_rect(&mid_bc, 0, 0, 280, 220, |px| {
+        (i32::from(px[0]) - 128).abs() <= 6 && px[1] <= 8 && (i32::from(px[2]) - 128).abs() <= 6
+    });
+    assert!(
+        solid_purple_bc >= 2500,
+        "bar <-> 1-slice pie (Rect <-> Circle) must morph as solid purple contour (got {solid_purple_bc})"
+    );
+
+    // 3. yLim-cropped bar <-> multi-slice pie: cropped bar smoothly expands its one-sided ClipRect
+    //    without popping at p -> 0+!
+    let bar_cropped = json!({
+        "type": "box",
+        "width": 280.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "crop",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Big", "Small"],
+                "values": [160.0, 40.0],
+                "actualColor": "#ff0000",
+                "yLim": [0.0, 100.0],
+                "gridlines": "hidden",
+                "showValues": false
+            }
+        }
+    });
+    let pie_crop_target = json!({
+        "type": "box",
+        "width": 280.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "crop",
+            "spec": {
+                "type": "pie",
+                "slices": [
+                    { "label": "Big", "value": 80.0, "color": "#0000ff" },
+                    { "label": "Small", "value": 20.0, "color": "#16a34a" }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_crop = two_page_doc(280.0, 220.0, bar_cropped, pie_crop_target);
+    let comp_crop = compile(&doc_crop.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_crop.has_errors(), "{:?}", comp_crop.diagnostics());
+    let mut sess_crop = comp_crop
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let crop_0 = sess_crop.render_frame(&page_id("p1"), None).unwrap();
+    let crop_near0 = sess_crop
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.01,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let node_crop = *comp_crop.doc().pages[0]
+        .node_by_element_id
+        .get("crop")
+        .unwrap();
+    let lo_crop = comp_crop.layout().node(node_crop).unwrap();
+    let LaidOutNodeKind::Chart(sc_crop) = &lo_crop.kind else {
+        panic!("expected chart");
+    };
+    let top_margin_y = (lo_crop.rect.y().get() + sc_crop.plot_box.y().get()).floor() as u32;
+    assert!(top_margin_y >= 4, "expected top margin above plot_box");
+    // Just above plot_box at p=0.01, cropped bar MUST NOT pop out above top_margin_y!
+    let popped_red_above = count_pixels_in_rect(
+        &crop_near0,
+        0,
+        0,
+        280,
+        top_margin_y.saturating_sub(2),
+        |px| px[0] > 180 && px[1] < 100 && px[2] < 100,
+    );
+    assert_eq!(
+        popped_red_above, 0,
+        "yLim-cropped bar must not pop out above plot_box at p=0.01 (got {popped_red_above} px)"
+    );
+    assert!(
+        mean_abs_diff(&crop_0, &crop_near0) < 3.0,
+        "yLim-cropped bar <-> pie must converge smoothly near p=0 (mean={})",
+        mean_abs_diff(&crop_0, &crop_near0)
+    );
+
+    // 4. horizontalBars <-> multi-slice donut (`Rect <-> Path`) AND treemap <-> pie (`Rect <-> Path`)
+    //    AND treemap <-> horizontalBars (Tier 1 `Rect <-> Rect` retained).
+    let hbar = json!({
+        "type": "box",
+        "width": 300.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "hb-dn",
+            "spec": {
+                "type": "horizontalBars",
+                "categories": ["North", "South"],
+                "values": [70.0, 30.0],
+                "barColor": "#ff0000",
+                "xLim": [0.0, 100.0],
+                "gridlines": "hidden",
+                "showValues": false
+            }
+        }
+    });
+    let donut_multi = json!({
+        "type": "box",
+        "width": 300.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "hb-dn",
+            "spec": {
+                "type": "donut",
+                "innerRadiusRatio": 0.55,
+                "slices": [
+                    { "label": "North", "value": 70.0, "color": "#0000ff" },
+                    { "label": "South", "value": 30.0, "color": "#16a34a" }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_hd = two_page_doc(300.0, 220.0, hbar.clone(), donut_multi);
+    let comp_hd = compile(&doc_hd.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_hd.has_errors(), "{:?}", comp_hd.diagnostics());
+    let mut sess_hd = comp_hd
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_hd = sess_hd
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let solid_purple_hd = count_pixels_in_rect(&mid_hd, 0, 0, 300, 220, |px| {
+        (i32::from(px[0]) - 128).abs() <= 6 && px[1] <= 8 && (i32::from(px[2]) - 128).abs() <= 6
+    });
+    assert!(
+        solid_purple_hd >= 1000,
+        "horizontalBars <-> multi-slice donut must morph as solid purple contour (got {solid_purple_hd})"
+    );
+
+    // treemap <-> pie (`Rect <-> Path`)
+    let tm = json!({
+        "type": "box",
+        "width": 300.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "tm-p",
+            "spec": {
+                "type": "treemap",
+                "items": [
+                    { "label": "North", "value": 70.0, "color": "#ff0000" },
+                    { "label": "South", "value": 30.0, "color": "#16a34a" }
+                ]
+            }
+        }
+    });
+    let pie_tm = json!({
+        "type": "box",
+        "width": 300.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "tm-p",
+            "spec": {
+                "type": "pie",
+                "slices": [
+                    { "label": "North", "value": 70.0, "color": "#0000ff" },
+                    { "label": "South", "value": 30.0, "color": "#16a34a" }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_tp = two_page_doc(300.0, 220.0, tm.clone(), pie_tm);
+    let comp_tp = compile(&doc_tp.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_tp.has_errors(), "{:?}", comp_tp.diagnostics());
+    let mut sess_tp = comp_tp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_tp = sess_tp
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let solid_purple_tp = count_pixels_in_rect(&mid_tp, 0, 0, 300, 220, |px| {
+        (i32::from(px[0]) - 128).abs() <= 6 && px[1] <= 8 && (i32::from(px[2]) - 128).abs() <= 6
+    });
+    assert!(
+        solid_purple_tp >= 2000,
+        "treemap <-> pie must morph as solid purple contour (got {solid_purple_tp})"
+    );
+
+    // treemap <-> horizontalBars (retains Tier 1 `Rect <-> Rect`)
+    let mut hbar_tm = hbar;
+    hbar_tm["child"]["id"] = json!("tm-p");
+    let doc_th = two_page_doc(300.0, 220.0, tm, hbar_tm);
+    let comp_th = compile(&doc_th.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_th.has_errors(), "{:?}", comp_th.diagnostics());
+    let ra_tile = find_chart_target_rect(
+        &comp_th,
+        0,
+        "tm-p",
+        &ChartTarget::Tile {
+            group_index: None,
+            item_index: 0,
+        },
+    );
+    let rb_bar =
+        find_chart_target_rect(&comp_th, 1, "tm-p", &ChartTarget::Bar { category_index: 0 });
+    let mut sess_th = comp_th
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_th = sess_th
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Exact Tier 1 Rect midpoint corner interior must be solid red (`#ff0000 -> #ff0000`)!
+    let mx0 = (0.5 * (ra_tile.x().get() + rb_bar.x().get())).round() as u32;
+    let my0 = (0.5 * (ra_tile.y().get() + rb_bar.y().get())).round() as u32;
+    let mx1 = (0.5
+        * ((ra_tile.x().get() + ra_tile.width().get()) + (rb_bar.x().get() + rb_bar.width().get())))
+    .round() as u32;
+    let my1 = (0.5
+        * ((ra_tile.y().get() + ra_tile.height().get())
+            + (rb_bar.y().get() + rb_bar.height().get())))
+    .round() as u32;
+    // Sample near bottom-left corner (away from any tile label at top-left)
+    let corner_px = pixel_at(&mid_th, mx0 + 3, my1.saturating_sub(3));
+    let opposite_corner_px = pixel_at(&mid_th, mx1.saturating_sub(3), my0 + 3);
+    assert!(
+        corner_px[0] > 240 && corner_px[1] < 15 && corner_px[2] < 15,
+        "treemap <-> horizontalBars must retain sharp Tier 1 Rect corner at ({},{}), got {corner_px:?}",
+        mx0 + 3,
+        my1.saturating_sub(3)
+    );
+    assert!(
+        opposite_corner_px[0] > 240 && opposite_corner_px[1] < 15 && opposite_corner_px[2] < 15,
+        "treemap <-> horizontalBars must retain sharp Tier 1 Rect opposite corner, got {opposite_corner_px:?}"
+    );
+
+    // 5. Direct pixel verification of rounded `Rect { radius: 12.0 }` <-> single-subpath closed
+    //    `Path` via `render_chart_actor`: proves rounded-rect Bezier contour sampling renders a
+    //    solid purple (`[128, 0, 128, 255]`) morphed interior while rounding corners cleanly!
+    let dummy_doc = two_page_doc(
+        160.0,
+        160.0,
+        json!({
+            "type": "box",
+            "width": 160.0,
+            "height": 160.0,
+            "child": {
+                "type": "chart",
+                "id": "rc",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Only"],
+                    "values": [50.0],
+                    "yLim": [0.0, 100.0]
+                }
+            }
+        }),
+        json!({
+            "type": "box",
+            "width": 160.0,
+            "height": 160.0,
+            "child": {
+                "type": "chart",
+                "id": "rc",
+                "spec": {
+                    "type": "pie",
+                    "slices": [{ "label": "Only", "value": 100.0 }],
+                    "sliceLabels": "none",
+                    "legendLoc": "none"
+                }
+            }
+        }),
+    );
+    let comp_rc = compile(&dummy_doc.to_string(), &fonts, &images).unwrap();
+    let n_rc_a = *comp_rc.doc().pages[0].node_by_element_id.get("rc").unwrap();
+    let n_rc_b = *comp_rc.doc().pages[1].node_by_element_id.get("rc").unwrap();
+    let (
+        crate::compiler::bind::BoundNode::Chart(bc_a),
+        crate::compiler::bind::BoundNode::Chart(bc_b),
+    ) = (
+        &comp_rc.doc().node(n_rc_a).unwrap().kind,
+        &comp_rc.doc().node(n_rc_b).unwrap().kind,
+    )
+    else {
+        panic!("expected charts");
+    };
+    let pt = |v: f32| Pt::new("rc", v).unwrap();
+    let full_vp = Rect::new(pt(0.0), pt(0.0), pt(160.0), pt(160.0)).unwrap();
+    let scene_rounded_rect = ChartScene {
+        viewport: ChartViewport::new(pt(160.0), pt(160.0)).unwrap(),
+        plot_box: full_vp,
+        font_families: Vec::new(),
+        primitives: vec![ChartPrimitive::Tagged {
+            tag: ChartTag::target(
+                ChartTarget::Bar { category_index: 0 },
+                ChartPart::Shape,
+                None,
+            ),
+            children: vec![ChartPrimitive::Rect {
+                rect: Rect::new(pt(20.0), pt(20.0), pt(120.0), pt(120.0)).unwrap(),
+                radius: pt(24.0),
+                fill: Some(Rgba {
+                    r: 255,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                }),
+                stroke: None,
+            }],
+        }],
+        zero_baseline: None,
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
+        domains: None,
+        category_ticks: None,
+        legend: None,
+        value_labels: None,
+        segment_labels: None,
+        end_labels: None,
+        stacked_area: None,
+        polar: None,
+        sankey: None,
+        treemap: None,
+    };
+    let scene_closed_path = ChartScene {
+        viewport: ChartViewport::new(pt(160.0), pt(160.0)).unwrap(),
+        plot_box: full_vp,
+        font_families: Vec::new(),
+        primitives: vec![ChartPrimitive::Tagged {
+            tag: ChartTag::target(
+                ChartTarget::Slice { slice_index: 0 },
+                ChartPart::Shape,
+                None,
+            ),
+            children: vec![ChartPrimitive::Path {
+                commands: vec![
+                    crate::charts::PathCommand::MoveTo(Point {
+                        x: pt(80.0),
+                        y: pt(20.0),
+                    }),
+                    crate::charts::PathCommand::LineTo(Point {
+                        x: pt(140.0),
+                        y: pt(80.0),
+                    }),
+                    crate::charts::PathCommand::LineTo(Point {
+                        x: pt(80.0),
+                        y: pt(140.0),
+                    }),
+                    crate::charts::PathCommand::LineTo(Point {
+                        x: pt(20.0),
+                        y: pt(80.0),
+                    }),
+                    crate::charts::PathCommand::Close,
+                ],
+                fill: Some(Rgba {
+                    r: 0,
+                    g: 0,
+                    b: 255,
+                    a: 255,
+                }),
+                stroke: None,
+            }],
+        }],
+        zero_baseline: None,
+        compact_mode: ChartCompactMode::Regular,
+        clip_state: ChartClipState::Unclipped,
+        domains: None,
+        category_ticks: None,
+        legend: None,
+        value_labels: None,
+        segment_labels: None,
+        end_labels: None,
+        stacked_area: None,
+        polar: None,
+        sankey: None,
+        treemap: None,
+    };
+    let mut pm = Pixmap::new(160, 160).unwrap();
+    pm.fill(Color::WHITE);
+    let mut pool = MaskPool::new();
+    let mut gc = GlyphOutlineCache::new();
+    let mut ct = IndexMap::new();
+    {
+        let mut target = RenderTarget::new(&mut pm, &mut pool, 1.0, 0.0, 0.0);
+        render_chart_actor(
+            &mut target,
+            ChartMorphArgs {
+                fonts: &fonts,
+                glyph_cache: &mut gc,
+                chart_texts: &mut ct,
+                base_scale: 1.0,
+                from_node: n_rc_a,
+                to_node: n_rc_b,
+                chart_a: bc_a,
+                chart_b: bc_b,
+                scene_a: &scene_rounded_rect,
+                scene_b: &scene_closed_path,
+                origin_a: (0.0, 0.0),
+                origin_b: (0.0, 0.0),
+                eff_op_a: 1.0,
+                eff_op_b: 1.0,
+                resting_snap_baseline_y: true,
+                ov_a: None,
+                ov_b: None,
+                progress: 0.5,
+            },
+        )
+        .unwrap();
+        target.finish();
+    }
+    let idx = (80 * 160 + 80) * 4;
+    let center = &pm.data()[idx..idx + 4];
+    assert!(
+        (i32::from(center[0]) - 128).abs() <= 4
+            && center[1] <= 4
+            && (i32::from(center[2]) - 128).abs() <= 4
+            && center[3] == 255,
+        "rounded Rect <-> closed Path must morph cleanly to solid purple at center, got {center:?}"
+    );
+    // Outer sharp corner (22, 22) must stay pure white!
+    let c_idx = (22 * 160 + 22) * 4;
+    assert_eq!(&pm.data()[c_idx..c_idx + 4], &[255, 255, 255, 255]);
+}
+
+// ============================================================================
+// Increment 5 — Scenario 3: Cross-family bar <-> scatter, scatter <-> bubble,
+//               and bar <-> lollipop closed-contour morphing
+// ============================================================================
+
+#[test]
+fn inc5_scenario3_bar_scatter_bubble_and_bar_lollipop_contour_morphing() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. bar (`Rect`, `#ff0000`) <-> labeled single-series `scatter` across `circle`,
+    //    `diamond`, `triangleUp`, and `plus` (`#0000ff` with halo stroke):
+    //    every shape renders solid purple `[128, 0, 128, 255]` contour interior at p=0.5!
+    for shape in ["circle", "diamond", "triangleUp", "plus"] {
+        let bar_p = json!({
+            "type": "box",
+            "width": 300.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "bs",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Acme"],
+                    "values": [80.0],
+                    "actualColor": "#ff0000",
+                    "yLim": [0.0, 100.0],
+                    "gridlines": "hidden",
+                    "showValues": false
+                }
+            }
+        });
+        let scatter_p = json!({
+            "type": "box",
+            "width": 300.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "bs",
+                "spec": {
+                    "type": "scatter",
+                    "series": [{
+                        "name": "Firms",
+                        "color": "#0000ff",
+                        "shape": shape,
+                        "points": [{ "x": 50.0, "y": 80.0, "label": "Acme" }]
+                    }],
+                    "xLim": [0.0, 100.0],
+                    "yLim": [0.0, 100.0],
+                    "gridlines": "none"
+                }
+            }
+        });
+        let doc = two_page_doc(300.0, 220.0, bar_p, scatter_p);
+        let comp = compile(&doc.to_string(), &fonts, &images).unwrap();
+        assert!(!comp.has_errors(), "{shape}: {:?}", comp.diagnostics());
+        let mut sess = comp
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 2.0 },
+            })
+            .unwrap();
+        let mid = sess
+            .render_transition(
+                &page_id("p1"),
+                &page_id("p2"),
+                &TransitionSpec {
+                    kind: TransitionKind::Morph {},
+                    progress: 0.5,
+                    from_state: None,
+                    to_state: None,
+                },
+            )
+            .unwrap();
+        assert_all_opaque(&mid);
+        let solid_purple = count_pixels_in_rect(&mid, 0, 0, 600, 440, |px| {
+            (i32::from(px[0]) - 128).abs() <= 8
+                && px[1] <= 10
+                && (i32::from(px[2]) - 128).abs() <= 8
+        });
+        assert!(
+            solid_purple >= 400,
+            "bar <-> scatter({shape}) must morph as solid purple contour (got {solid_purple} px)"
+        );
+    }
+
+    // 2. scatter (`Polygon` diamond, `#ff0000`) <-> bubble (`Circle`, `#0000ff`, fillOpacity: 1.0)
+    let sc_diamond = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "db",
+            "spec": {
+                "type": "scatter",
+                "series": [{
+                    "name": "S",
+                    "color": "#ff0000",
+                    "shape": "diamond",
+                    "points": [{ "x": 20.0, "y": 20.0, "label": "Acme" }]
+                }],
+                "xLim": [0.0, 100.0],
+                "yLim": [0.0, 100.0],
+                "gridlines": "none"
+            }
+        }
+    });
+    let bub_circle = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "db",
+            "spec": {
+                "type": "bubble",
+                "series": [{
+                    "name": "B",
+                    "color": "#0000ff",
+                    "points": [{ "x": 80.0, "y": 80.0, "size": 100.0, "label": "Acme" }]
+                }],
+                "xLim": [0.0, 100.0],
+                "yLim": [0.0, 100.0],
+                "fillOpacity": 1.0,
+                "gridlines": "none"
+            }
+        }
+    });
+    let doc_db = two_page_doc(320.0, 220.0, sc_diamond, bub_circle);
+    let comp_db = compile(&doc_db.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_db.has_errors(), "{:?}", comp_db.diagnostics());
+    let mut sess_db = comp_db
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let mid_db = sess_db
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let solid_purple_db = count_pixels_in_rect(&mid_db, 0, 0, 640, 440, |px| {
+        (i32::from(px[0]) - 128).abs() <= 8 && px[1] <= 10 && (i32::from(px[2]) - 128).abs() <= 8
+    });
+    assert!(
+        solid_purple_db >= 120,
+        "scatter(diamond Polygon) <-> bubble(Circle) must morph as solid purple contour (got {solid_purple_db} px)"
+    );
+
+    // 3. bar <-> lollipop: strict solid `[128, 0, 128, 255]` contour interior (falsifying old
+    //    centroid cross-fade) while LollipopStem Line grows behind from BaselineY & BaselineX!
+    let vbar = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "vl",
+            "spec": {
+                "type": "timelineBars",
+                "style": "bar",
+                "categories": ["Alpha", "Beta"],
+                "values": [80.0, 40.0],
+                "actualColor": "#ff0000",
+                "yLim": [0.0, 100.0],
+                "gridlines": "hidden"
+            }
+        }
+    });
+    let vlol = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "vl",
+            "spec": {
+                "type": "timelineBars",
+                "style": "lollipop",
+                "categories": ["Alpha", "Beta"],
+                "values": [80.0, 40.0],
+                "actualColor": "#0000ff",
+                "yLim": [0.0, 100.0],
+                "gridlines": "hidden"
+            }
+        }
+    });
+    let doc_vl = two_page_doc(320.0, 220.0, vbar, vlol);
+    let comp_vl = compile(&doc_vl.to_string(), &fonts, &images).unwrap();
+    let bar_rect =
+        find_chart_target_rect(&comp_vl, 0, "vl", &ChartTarget::Bar { category_index: 0 });
+    let mut sess_vl = comp_vl
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_vl = sess_vl
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let bar_cy = bar_rect.y().get() + 0.5 * bar_rect.height().get();
+    let dot_y = bar_rect.y().get();
+    let cx = (bar_rect.x().get() + 0.5 * bar_rect.width().get()).round() as u32;
+    let cy = (0.5 * (bar_cy + dot_y)).round() as u32;
+    let cpx = pixel_at(&mid_vl, cx, cy);
+    assert!(
+        (i32::from(cpx[0]) - 128).abs() <= 6 && cpx[1] <= 8 && (i32::from(cpx[2]) - 128).abs() <= 6,
+        "bar <-> lollipop contour interior at ({cx},{cy}) must be solid purple [128,0,128], got {cpx:?}"
+    );
+    // Stem grows upward from BaselineY below the morphed contour:
+    let stem_y = (bar_rect.y().get() + bar_rect.height().get() - 8.0).round() as u32;
+    let stem_blue = count_pixels_in_rect(
+        &mid_vl,
+        cx.saturating_sub(2),
+        stem_y.saturating_sub(4),
+        cx + 3,
+        stem_y + 4,
+        |px| px[2] > px[0].saturating_add(20),
+    );
+    assert!(
+        stem_blue >= 4,
+        "vertical lollipop stem must grow from BaselineY below contour (got {stem_blue} blue px)"
+    );
+
+    // 4. horizontalBars (`Rect`) <-> horizontal `lollipop` (`Circle` + `BaselineX` stem)!
+    let hbar = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 180.0,
+        "child": {
+            "type": "chart",
+            "id": "hl",
+            "spec": {
+                "type": "horizontalBars",
+                "style": "bar",
+                "categories": ["Alpha", "Beta"],
+                "values": [80.0, 40.0],
+                "barColor": "#ff0000",
+                "xLim": [0.0, 100.0],
+                "gridlines": "hidden"
+            }
+        }
+    });
+    let hlol = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 180.0,
+        "child": {
+            "type": "chart",
+            "id": "hl",
+            "spec": {
+                "type": "horizontalBars",
+                "style": "lollipop",
+                "categories": ["Alpha", "Beta"],
+                "values": [80.0, 40.0],
+                "barColor": "#0000ff",
+                "xLim": [0.0, 100.0],
+                "gridlines": "hidden"
+            }
+        }
+    });
+    let doc_hl = two_page_doc(320.0, 180.0, hbar, hlol);
+    let comp_hl = compile(&doc_hl.to_string(), &fonts, &images).unwrap();
+    let hbar_rect =
+        find_chart_target_rect(&comp_hl, 0, "hl", &ChartTarget::Bar { category_index: 0 });
+    let mut sess_hl = comp_hl
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_hl = sess_hl
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let hbar_cx = hbar_rect.x().get() + 0.5 * hbar_rect.width().get();
+    let hdot_x = hbar_rect.x().get() + hbar_rect.width().get();
+    let hmx = (0.5 * (hbar_cx + hdot_x)).round() as u32;
+    let hmy = (hbar_rect.y().get() + 0.5 * hbar_rect.height().get()).round() as u32;
+    let hcpx = pixel_at(&mid_hl, hmx, hmy);
+    assert!(
+        (i32::from(hcpx[0]) - 128).abs() <= 6
+            && hcpx[1] <= 8
+            && (i32::from(hcpx[2]) - 128).abs() <= 6,
+        "horizontal bar <-> lollipop contour interior at ({hmx},{hmy}) must be solid purple, got {hcpx:?}"
+    );
+    let hstem_x = (hbar_rect.x().get() + 8.0).round() as u32;
+    let hstem_blue = count_pixels_in_rect(
+        &mid_hl,
+        hstem_x.saturating_sub(4),
+        hmy.saturating_sub(2),
+        hstem_x + 4,
+        hmy + 3,
+        |px| px[2] > px[0].saturating_add(20),
+    );
+    assert!(
+        hstem_blue >= 4,
+        "horizontal lollipop stem must grow from BaselineX left of contour (got {hstem_blue} blue px)"
+    );
+}
+
+// ============================================================================
+// Increment 5 — Scenario 4: Multi-subpath hollow 1-slice donut non-collapse guard
+// ============================================================================
+
+#[test]
+fn inc5_scenario4_hollow_single_slice_donut_non_collapse_guard() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let hollow_donut = |id: &str| {
+        json!({
+            "type": "box",
+            "width": 280.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": id,
+                "spec": {
+                    "type": "donut",
+                    "innerRadiusRatio": 0.55,
+                    "slices": [{ "label": "Only", "value": 100.0, "color": "#0000ff" }],
+                    "sliceLabels": "none",
+                    "legendLoc": "none"
+                }
+            }
+        })
+    };
+
+    let counterparts: [(&str, Value); 3] = [
+        (
+            "bar-Rect",
+            json!({
+                "type": "box",
+                "width": 280.0,
+                "height": 220.0,
+                "child": {
+                    "type": "chart",
+                    "id": "hd",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["Only"],
+                        "values": [80.0],
+                        "actualColor": "#ff0000",
+                        "yLim": [0.0, 100.0],
+                        "gridlines": "hidden",
+                        "showValues": false
+                    }
+                }
+            }),
+        ),
+        (
+            "pie-Circle",
+            json!({
+                "type": "box",
+                "width": 280.0,
+                "height": 220.0,
+                "child": {
+                    "type": "chart",
+                    "id": "hd",
+                    "spec": {
+                        "type": "pie",
+                        "slices": [{ "label": "Only", "value": 100.0, "color": "#ff0000" }],
+                        "sliceLabels": "none",
+                        "legendLoc": "none"
+                    }
+                }
+            }),
+        ),
+        (
+            "scatter-Polygon",
+            json!({
+                "type": "box",
+                "width": 280.0,
+                "height": 220.0,
+                "child": {
+                    "type": "chart",
+                    "id": "hd",
+                    "spec": {
+                        "type": "scatter",
+                        "series": [{
+                            "name": "S",
+                            "color": "#ff0000",
+                            "shape": "diamond",
+                            "points": [{ "x": 50.0, "y": 50.0, "label": "Only" }]
+                        }],
+                        "xLim": [0.0, 100.0],
+                        "yLim": [0.0, 100.0],
+                        "gridlines": "none"
+                    }
+                }
+            }),
+        ),
+    ];
+
+    for (label, page_a_root) in counterparts {
+        let doc = two_page_doc(280.0, 220.0, page_a_root, hollow_donut("hd"));
+        let comp = compile(&doc.to_string(), &fonts, &images).unwrap();
+        assert!(!comp.has_errors(), "{label}: {:?}", comp.diagnostics());
+
+        // Compute exact interpolated centroid where the 1-slice hollow donut ring sits at p=0.5!
+        let ra = match label {
+            "bar-Rect" => {
+                find_chart_target_rect(&comp, 0, "hd", &ChartTarget::Bar { category_index: 0 })
+            }
+            "pie-Circle" => {
+                find_chart_target_rect(&comp, 0, "hd", &ChartTarget::Slice { slice_index: 0 })
+            }
+            _ => {
+                // Use the exact Polygon bbox from scene_a (target rect includes point label).
+                let n0 = *comp.doc().pages[0].node_by_element_id.get("hd").unwrap();
+                let lo0 = comp.layout().node(n0).unwrap();
+                let LaidOutNodeKind::Chart(sc0) = &lo0.kind else {
+                    panic!("expected chart");
+                };
+                let mut poly_rect = None;
+                for p in &sc0.primitives {
+                    if let ChartPrimitive::ClipRect { children, .. } = p {
+                        for c in children {
+                            if let ChartPrimitive::Tagged {
+                                tag:
+                                    ChartTag::Target {
+                                        target: ChartTarget::XyPoint { .. },
+                                        ..
+                                    },
+                                children: leaves,
+                            } = c
+                                && let Some(ChartPrimitive::Polygon { points, .. }) = leaves.first()
+                            {
+                                let mut min_x = f32::INFINITY;
+                                let mut min_y = f32::INFINITY;
+                                let mut max_x = f32::NEG_INFINITY;
+                                let mut max_y = f32::NEG_INFINITY;
+                                for pt in points {
+                                    min_x = min_x.min(lo0.rect.x().get() + pt.x.get());
+                                    min_y = min_y.min(lo0.rect.y().get() + pt.y.get());
+                                    max_x = max_x.max(lo0.rect.x().get() + pt.x.get());
+                                    max_y = max_y.max(lo0.rect.y().get() + pt.y.get());
+                                }
+                                poly_rect = Some(
+                                    Rect::new(
+                                        Pt::new("x", min_x).unwrap(),
+                                        Pt::new("y", min_y).unwrap(),
+                                        Pt::new("w", max_x - min_x).unwrap(),
+                                        Pt::new("h", max_y - min_y).unwrap(),
+                                    )
+                                    .unwrap(),
+                                );
+                            }
+                        }
+                    }
+                }
+                poly_rect.expect("expected scatter diamond Polygon")
+            }
+        };
+        let rb = find_chart_target_rect(&comp, 1, "hd", &ChartTarget::Slice { slice_index: 0 });
+        let cx_a = ra.x().get() + 0.5 * ra.width().get();
+        let cy_a = ra.y().get() + 0.5 * ra.height().get();
+        let cx_b = rb.x().get() + 0.5 * rb.width().get();
+        let cy_b = rb.y().get() + 0.5 * rb.height().get();
+        let mid_cx = (0.5 * (cx_a + cx_b)).round() as u32;
+        let mid_cy = (0.5 * (cy_a + cy_b)).round() as u32;
+        let ring_r = 0.39 * rb.width().get(); // mid-ring radius between 0.55*R and 1.0*R (0.775 * R)
+
+        let mut sess = comp
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            })
+            .unwrap();
+        let mid = sess
+            .render_transition(
+                &page_id("p1"),
+                &page_id("p2"),
+                &TransitionSpec {
+                    kind: TransitionKind::Morph {},
+                    progress: 0.5,
+                    from_state: None,
+                    to_state: None,
+                },
+            )
+            .unwrap();
+        assert_all_opaque(&mid);
+
+        // At the exact center of the hollow ring:
+        // - If 2-subpath guard works (centroid crossfade), donut contributes 0 alpha here, so the
+        //   center pixel is 50% red over white (~[255, 128, 128, 255]): R > 235, G >= 115, B >= 115!
+        // - If outer-contour collapse had occurred, center would be solid purple [128, 0, 128, 255]!
+        let center_px = pixel_at(&mid, mid_cx, mid_cy);
+        assert!(
+            center_px[0] > 230 && center_px[1] >= 115 && center_px[2] >= 115,
+            "{label} <-> 1-slice hollow donut MUST preserve hollow center via crossfade fallback (got {center_px:?} at ({mid_cx},{mid_cy}))"
+        );
+        // Meanwhile, on the ring band at (mid_cx + ring_r, mid_cy), blue from the hollow ring MUST be present!
+        let ring_x = (f64::from(mid_cx) + f64::from(ring_r)).round() as u32;
+        let ring_px = pixel_at(&mid, ring_x, mid_cy);
+        assert!(
+            ring_px[2] > ring_px[1].saturating_add(30),
+            "{label} <-> 1-slice hollow donut ring band at ({ring_x},{mid_cy}) must show blue ring ink (got {ring_px:?})"
+        );
+    }
+}

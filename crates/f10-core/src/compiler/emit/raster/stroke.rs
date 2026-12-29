@@ -1274,16 +1274,16 @@ pub(super) fn bus_trunk_opacity(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct CrossbarSpan {
-    min: f64,
-    max: f64,
-    opacity: f32,
+pub(super) struct CrossbarSpan {
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) opacity: f32,
 }
 
 /// Partitions a bus crossbar `[bar_min, bar_max]` around junction `j_coord` into disjoint
 /// sub-spans, assigning each sub-span the maximum effective opacity of all leaf branches it feeds
 /// and coalescing adjacent equal-opacity spans (including across `j_coord`).
-fn build_bus_crossbar_spans(
+pub(super) fn build_bus_crossbar_spans(
     j_coord: f64,
     bar_min: f64,
     bar_max: f64,
@@ -1378,7 +1378,12 @@ fn build_bus_crossbar_spans(
     coalesced
 }
 
-fn include_segment_bbox(bbox: &mut Option<[f32; 4]>, a: (f32, f32), b: (f32, f32), pad: f32) {
+pub(super) fn include_segment_bbox(
+    bbox: &mut Option<[f32; 4]>,
+    a: (f32, f32),
+    b: (f32, f32),
+    pad: f32,
+) {
     let min_x = a.0.min(b.0) - pad;
     let min_y = a.1.min(b.1) - pad;
     let max_x = a.0.max(b.0) + pad;
@@ -1973,20 +1978,20 @@ fn paint_single_bus_drop(
     }
 }
 
-struct BusCrossbarParams {
-    crossbar: (Point, Point),
-    horizontal: bool,
-    fixed: f64,
-    win_min: f64,
-    win_max: f64,
-    side: BoundStrokeSide,
-    full_resting: bool,
+pub(super) struct BusCrossbarParams {
+    pub(super) crossbar: (Point, Point),
+    pub(super) horizontal: bool,
+    pub(super) fixed: f64,
+    pub(super) win_min: f64,
+    pub(super) win_max: f64,
+    pub(super) side: BoundStrokeSide,
+    pub(super) full_resting: bool,
 }
 
 /// Paints the revealed crossbar sub-interval `[win_min, win_max]` with `0 px` dash drift for
 /// dashed/dotted `Bus` strokes by pre-dashing the resting `bar_min -> bar_max` crossbar once
 /// and clipping each cached dash segment to `[win_min, win_max]`.
-fn paint_bus_crossbar_params(
+pub(super) fn paint_bus_crossbar_params(
     target: &mut RenderTarget<'_>,
     dashed_cache: &mut DashedPathCache,
     p: BusCrossbarParams,

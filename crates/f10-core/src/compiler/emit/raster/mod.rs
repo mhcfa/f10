@@ -3,8 +3,10 @@
 //! single-pass vector `CameraSpec`, cross-page transitions, and deterministic RGBA8 / PNG emission).
 
 mod chart;
+mod contour;
 mod morph;
 mod morph_chart;
+mod morph_diagram;
 mod paint;
 mod stroke;
 #[cfg(feature = "svg")]
@@ -2128,133 +2130,21 @@ impl<'a> RasterContext<'a> {
         laid_out_diagram: &LaidOutDiagram,
         diag_ov: Option<&ValidatedDiagramOverrides>,
     ) -> Result<(), F10Error> {
-        let empty_branch_map: IndexMap<(usize, usize), ValidatedTargetOverride> = IndexMap::new();
-
         for (conn_idx, (bound_conn, laid_out_conn)) in bound_diagram
             .connectors
             .iter()
             .zip(&laid_out_diagram.connectors)
             .enumerate()
         {
-            let conn_ov = diag_ov
-                .and_then(|d| d.connector_overrides.get(&conn_idx))
-                .filter(|ov| !ov.is_resting_identity());
-
-            match (bound_conn, laid_out_conn) {
-                (BoundConnector::Edge(edge), LaidOutConnector::Edge { render_points, .. }) => {
-                    let mut draw_edge = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-                        if let Some(sr) = conn_ov
-                            .and_then(|o| o.stroke_reveal)
-                            .filter(|sr| !sr.is_resting_identity())
-                        {
-                            draw_revealed_connector_polyline(
-                                t,
-                                self.dashed_paths,
-                                render_points,
-                                edge.stroke,
-                                edge.start_arrow,
-                                edge.end_arrow,
-                                sr,
-                            )
-                        } else {
-                            paint_connector_polyline(
-                                t,
-                                render_points,
-                                edge.stroke,
-                                edge.start_arrow,
-                                edge.end_arrow,
-                            )
-                        }
-                    };
-
-                    if let Some(ov) = conn_ov {
-                        let pad = arrow_extent_pad(
-                            edge.stroke.weight.get(),
-                            edge.start_arrow,
-                            edge.end_arrow,
-                        );
-                        if let Some(bbox) = connector_points_bbox(render_points, pad) {
-                            with_override_scope(
-                                target,
-                                OverrideScope::uniform(
-                                    ov.opacity.unwrap_or(1.0),
-                                    ov.transform,
-                                    bbox,
-                                ),
-                                draw_edge,
-                            )?;
-                        }
-                    } else {
-                        draw_edge(target)?;
-                    }
-                }
-                (
-                    BoundConnector::Bus(bus),
-                    LaidOutConnector::Bus {
-                        from_point,
-                        branch_points,
-                        bar_coord,
-                        trunk,
-                        crossbar,
-                        drops,
-                        ..
-                    },
-                ) => {
-                    let branch_overrides = diag_ov
-                        .map(|d| &d.bus_branch_overrides)
-                        .unwrap_or(&empty_branch_map);
-                    let conn_sr = conn_ov.and_then(|o| o.stroke_reveal);
-
-                    let mut draw_bus = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-                        paint_bus_connector_animated(
-                            t,
-                            self.dashed_paths,
-                            BusConnectorDrawArgs {
-                                bus,
-                                from_point: *from_point,
-                                branch_points,
-                                bar_coord: *bar_coord,
-                                trunk: *trunk,
-                                crossbar: *crossbar,
-                                drops,
-                                connector_reveal: conn_sr,
-                                branch_overrides,
-                                connector_index: conn_idx,
-                            },
-                        )
-                    };
-
-                    if let Some(ov) = conn_ov {
-                        if let Some((resting_bbox, local_layer_bbox)) = bus_connector_bboxes(
-                            bus,
-                            *trunk,
-                            *crossbar,
-                            drops,
-                            conn_idx,
-                            Some(branch_overrides),
-                        ) {
-                            with_override_scope(
-                                target,
-                                OverrideScope {
-                                    opacity: ov.opacity.unwrap_or(1.0),
-                                    transform: ov.transform,
-                                    anchor_bbox: resting_bbox,
-                                    layer_bbox: local_layer_bbox,
-                                },
-                                draw_bus,
-                            )?;
-                        }
-                    } else {
-                        draw_bus(target)?;
-                    }
-                }
-                (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
-                | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
-                    return Err(F10Error::RasterEmitFailed {
-                        reason: format!("diagram connector kind mismatch for node {node_id}"),
-                    });
-                }
-            }
+            paint_single_diagram_connector(
+                target,
+                self.dashed_paths,
+                node_id,
+                conn_idx,
+                bound_conn,
+                laid_out_conn,
+                diag_ov,
+            )?;
         }
 
         Ok(())
@@ -4026,6 +3916,135 @@ fn paint_rule(
     }
 }
 
+/// Paints a single `BoundConnector` / `LaidOutConnector` pair with any active
+/// `ValidatedDiagramOverrides` (`connector_overrides` and `bus_branch_overrides`).
+/// Shared between resting/animated `paint_diagram_connectors` and `morph_diagram.rs`.
+fn paint_single_diagram_connector(
+    target: &mut RenderTarget<'_>,
+    dashed_paths: &mut DashedPathCache,
+    node_id: NodeId,
+    conn_idx: usize,
+    bound_conn: &BoundConnector,
+    laid_out_conn: &LaidOutConnector,
+    diag_ov: Option<&ValidatedDiagramOverrides>,
+) -> Result<(), F10Error> {
+    let empty_branch_map: IndexMap<(usize, usize), ValidatedTargetOverride> = IndexMap::new();
+    let conn_ov = diag_ov
+        .and_then(|d| d.connector_overrides.get(&conn_idx))
+        .filter(|ov| !ov.is_resting_identity());
+
+    match (bound_conn, laid_out_conn) {
+        (BoundConnector::Edge(edge), LaidOutConnector::Edge { render_points, .. }) => {
+            let mut draw_edge = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+                if let Some(sr) = conn_ov
+                    .and_then(|o| o.stroke_reveal)
+                    .filter(|sr| !sr.is_resting_identity())
+                {
+                    draw_revealed_connector_polyline(
+                        t,
+                        dashed_paths,
+                        render_points,
+                        edge.stroke,
+                        edge.start_arrow,
+                        edge.end_arrow,
+                        sr,
+                    )
+                } else {
+                    paint_connector_polyline(
+                        t,
+                        render_points,
+                        edge.stroke,
+                        edge.start_arrow,
+                        edge.end_arrow,
+                    )
+                }
+            };
+
+            if let Some(ov) = conn_ov {
+                let pad =
+                    arrow_extent_pad(edge.stroke.weight.get(), edge.start_arrow, edge.end_arrow);
+                if let Some(bbox) = connector_points_bbox(render_points, pad) {
+                    with_override_scope(
+                        target,
+                        OverrideScope::uniform(ov.opacity.unwrap_or(1.0), ov.transform, bbox),
+                        draw_edge,
+                    )?;
+                }
+            } else {
+                draw_edge(target)?;
+            }
+            Ok(())
+        }
+        (
+            BoundConnector::Bus(bus),
+            LaidOutConnector::Bus {
+                from_point,
+                branch_points,
+                bar_coord,
+                trunk,
+                crossbar,
+                drops,
+                ..
+            },
+        ) => {
+            let branch_overrides = diag_ov
+                .map(|d| &d.bus_branch_overrides)
+                .unwrap_or(&empty_branch_map);
+            let conn_sr = conn_ov.and_then(|o| o.stroke_reveal);
+
+            let mut draw_bus = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+                paint_bus_connector_animated(
+                    t,
+                    dashed_paths,
+                    BusConnectorDrawArgs {
+                        bus,
+                        from_point: *from_point,
+                        branch_points,
+                        bar_coord: *bar_coord,
+                        trunk: *trunk,
+                        crossbar: *crossbar,
+                        drops,
+                        connector_reveal: conn_sr,
+                        branch_overrides,
+                        connector_index: conn_idx,
+                    },
+                )
+            };
+
+            if let Some(ov) = conn_ov {
+                if let Some((resting_bbox, local_layer_bbox)) = bus_connector_bboxes(
+                    bus,
+                    *trunk,
+                    *crossbar,
+                    drops,
+                    conn_idx,
+                    Some(branch_overrides),
+                ) {
+                    with_override_scope(
+                        target,
+                        OverrideScope {
+                            opacity: ov.opacity.unwrap_or(1.0),
+                            transform: ov.transform,
+                            anchor_bbox: resting_bbox,
+                            layer_bbox: local_layer_bbox,
+                        },
+                        draw_bus,
+                    )?;
+                }
+            } else {
+                draw_bus(target)?;
+            }
+            Ok(())
+        }
+        (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
+        | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
+            Err(F10Error::RasterEmitFailed {
+                reason: format!("diagram connector kind mismatch for node {node_id}"),
+            })
+        }
+    }
+}
+
 fn connector_points_bbox(points: &[crate::geometry::Point], pad: f32) -> Option<[f32; 4]> {
     let mut b = SubtreeBounds::new();
     for pt in points {
@@ -4230,7 +4249,8 @@ fn compute_subtree_bounds_excluding(
 
 /// Returns `(resting_bbox, local_layer_bbox)` for a `Bus` connector, where `local_layer_bbox`
 /// unions `resting_bbox` with any `DiagramBusBranch`-transformed drop segments in connector-local
-/// page space. Shared by `paint_diagram` and `collect_subtree_bounds_inner`.
+/// page space. Shared by `paint_single_diagram_connector`, `collect_subtree_bounds_inner`,
+/// and `morph_diagram.rs`.
 fn bus_connector_bboxes(
     bus: &BoundBusConnector,
     trunk: Option<(crate::geometry::Point, crate::geometry::Point)>,

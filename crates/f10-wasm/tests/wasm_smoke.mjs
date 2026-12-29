@@ -2221,6 +2221,51 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "morph chart cross-family + sankey PNG parity",
     );
 
+    // 6b. Closed-contour cross-family chart morph (bar<->pie, bar<->lollipop, 1-slice hollow
+    //     donut fallback) + semantic Diagram morph (anchored boxes, Edge + Bus with exiting/
+    //     entering drops, connector labels, diagram_overrides) parity.
+    const morphCdSpec = readOracleUtf8(
+      "fixtures",
+      "morph_contour_diagram",
+      "spec.json",
+    );
+    const morphCdJson = readOracleUtf8(
+      "fixtures",
+      "morph_contour_diagram",
+      "morph_contour_diagram.json",
+    );
+    const expectedCdRgba = readOracleBytes(
+      "fixtures",
+      "morph_contour_diagram",
+      "morph_contour_diagram.rgba",
+    );
+    const expectedCdPng = readOracleBytes(
+      "fixtures",
+      "morph_contour_diagram",
+      "morph_contour_diagram.png",
+    );
+    using cdDoc = defaultMod.compile(morphCdSpec, fonts, images);
+    using cdSess = cdDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const actualCdRgba = cdSess.renderTransition(
+      '"cd-a"',
+      '"cd-b"',
+      morphCdJson,
+    );
+    assert.strictEqual(cdSess.lastFrameWidth(), 640);
+    assert.strictEqual(cdSess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualCdRgba,
+      expectedCdRgba,
+      "morph contour + diagram RGBA8 parity",
+    );
+    assertBytesEqual(
+      cdSess.renderTransitionPng('"cd-a"', '"cd-b"', morphCdJson),
+      expectedCdPng,
+      "morph contour + diagram PNG parity",
+    );
+
     // 7. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
     assert.strictEqual(minimalMod.hasRasterSupport(), false);
     using minFonts = new minimalMod.FontSet();

@@ -27,6 +27,13 @@ use crate::compiler::emit::raster::chart::{
     paint_chart_path, paint_chart_polygon, paint_chart_rect, paint_chart_text,
     resolve_chart_tag_override, resolve_paired_stroke_reveal,
 };
+#[cfg(test)]
+use crate::compiler::emit::raster::contour::signed_area;
+use crate::compiler::emit::raster::contour::{
+    CONTOUR_SAMPLE_COUNT, align_closed_winding, best_cyclic_shift,
+    build_morphed_closed_contour_path, push_interpolated_closed_loop, resample_closed_polygon,
+    sample_closed_chart_contour,
+};
 use crate::compiler::emit::raster::morph::{
     TRANSPARENT_RGBA, allocate_tight_actor_rect, blend_pixmaps_premultiplied_in_place,
     is_bbox_contained_in_rounded_rect, is_stroke_weight_drawable, lerp_f64,
@@ -49,7 +56,6 @@ use crate::geometry::Pt;
 use crate::id::NodeId;
 use crate::spec::{BarStyle, Rgba, SeriesEmphasis};
 
-const RESAMPLE_POINTS: usize = 64;
 const MAX_DIRECT_POLYGON_VERTS: usize = 128;
 
 /// Borrowed execution arguments passed from `morph::schedule_actors_in_subtree`.
@@ -2756,157 +2762,8 @@ fn paint_morphed_path_surface(
 }
 
 // ============================================================================
-// Geometry helpers: winding, cyclic shift, closed polygon resampling
+// Exact verb-matched Path interpolation
 // ============================================================================
-
-fn signed_area(pts: &[(f64, f64)]) -> f64 {
-    let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else {
-        return 0.0;
-    };
-    let mut area2 = last.0 * first.1 - first.0 * last.1;
-    for pair in pts.windows(2) {
-        let [a, b] = *pair else {
-            continue;
-        };
-        area2 += a.0 * b.1 - b.0 * a.1;
-    }
-    0.5 * area2
-}
-
-fn align_closed_winding(pts_a: &[(f64, f64)], pts_b: &mut [(f64, f64)]) {
-    let area_a = signed_area(pts_a);
-    let area_b = signed_area(pts_b);
-    if (area_a > 0.0 && area_b < 0.0) || (area_a < 0.0 && area_b > 0.0) {
-        pts_b.reverse();
-    }
-}
-
-/// Deterministic `O(N^2)` cyclic alignment minimizing total squared distance in `f64` with
-/// strict-`<` tie-breaking (preferring `shift == 0` on ties).
-fn best_cyclic_shift(pts_a: &[(f64, f64)], pts_b: &[(f64, f64)]) -> usize {
-    let n = pts_a.len();
-    if n == 0 || n != pts_b.len() {
-        return 0;
-    }
-    let mut best_shift = 0_usize;
-    let mut best_cost = f64::INFINITY;
-    for shift in 0..n {
-        let mut cost = 0.0_f64;
-        let (tail_b, head_b) = pts_b.split_at(shift);
-        for (&(ax, ay), &(bx, by)) in pts_a.iter().zip(head_b.iter().chain(tail_b.iter())) {
-            let dx = ax - bx;
-            let dy = ay - by;
-            cost += dx * dx + dy * dy;
-        }
-        if cost < best_cost {
-            best_cost = cost;
-            best_shift = shift;
-        }
-    }
-    best_shift
-}
-
-#[derive(Clone, Copy)]
-struct PolyEdge {
-    a: (f64, f64),
-    b: (f64, f64),
-    len: f64,
-}
-
-fn resample_closed_polygon(pts: &[(f64, f64)], sample_count: usize) -> Option<Vec<(f64, f64)>> {
-    if pts.len() < 3 || sample_count == 0 {
-        return None;
-    }
-    let (&first, &last) = (pts.first()?, pts.last()?);
-    let mut edges: Vec<PolyEdge> = Vec::with_capacity(pts.len());
-    let mut perimeter = 0.0_f64;
-
-    for pair in pts.windows(2) {
-        let [a, b] = *pair else {
-            continue;
-        };
-        let len = (b.0 - a.0).hypot(b.1 - a.1);
-        if len > 0.0 {
-            edges.push(PolyEdge { a, b, len });
-            perimeter += len;
-        }
-    }
-    let close_len = (first.0 - last.0).hypot(first.1 - last.1);
-    if close_len > 0.0 {
-        edges.push(PolyEdge {
-            a: last,
-            b: first,
-            len: close_len,
-        });
-        perimeter += close_len;
-    }
-    if edges.is_empty() || !perimeter.is_finite() || perimeter <= 0.0 {
-        return None;
-    }
-
-    let step = perimeter / (sample_count as f64);
-    let mut out = Vec::with_capacity(sample_count);
-    let mut edge_idx = 0_usize;
-    let mut edge_start_s = 0.0_f64;
-
-    for i in 0..sample_count {
-        if i == 0 {
-            out.push(first);
-            continue;
-        }
-        let target_s = (i as f64 * step).clamp(0.0, perimeter);
-        while edge_idx + 1 < edges.len() {
-            let Some(edge) = edges.get(edge_idx) else {
-                break;
-            };
-            let edge_end_s = edge_start_s + edge.len;
-            if target_s <= edge_end_s {
-                break;
-            }
-            edge_start_s = edge_end_s;
-            edge_idx += 1;
-        }
-        if let Some(edge) = edges.get(edge_idx) {
-            let t = if edge.len > 0.0 {
-                ((target_s - edge_start_s) / edge.len).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            out.push((
-                lerp_f64(edge.a.0, edge.b.0, t),
-                lerp_f64(edge.a.1, edge.b.1, t),
-            ));
-        } else {
-            out.push(first);
-        }
-    }
-
-    Some(out)
-}
-
-fn push_interpolated_closed_loop(
-    pb: &mut PathBuilder,
-    pts_a: &[(f64, f64)],
-    pts_b: &[(f64, f64)],
-    shift: usize,
-    p: f64,
-) {
-    let (tail_b, head_b) = pts_b.split_at(shift);
-    let mut started = false;
-    for (&(ax, ay), &(bx, by)) in pts_a.iter().zip(head_b.iter().chain(tail_b.iter())) {
-        let x = lerp_f64(ax, bx, p) as f32;
-        let y = lerp_f64(ay, by, p) as f32;
-        if !started {
-            pb.move_to(x, y);
-            started = true;
-        } else {
-            pb.line_to(x, y);
-        }
-    }
-    if started {
-        pb.close();
-    }
-}
 
 fn try_build_exact_verb_morphed_path(
     origin_a: ChartOrigin,
@@ -3234,6 +3091,42 @@ fn morph_primitive_crossfade(
     }
 }
 
+/// Tier 2 closed-contour morpher for cross-kind single-loop closed chart primitives
+/// (`Rect <-> Path`, `Rect <-> Circle`, `Rect <-> Polygon`, `Polygon <-> Circle`,
+/// `Circle <-> Path`, `Polygon <-> Path`), falling back cleanly to `morph_primitive_crossfade`
+/// on 2-subpath hollow rings (`1-slice donut`), open paths, or degenerate contours.
+fn morph_closed_contour_pair(
+    target: &mut RenderTarget<'_>,
+    args: &PrimPairArgs<'_>,
+) -> Result<(), F10Error> {
+    let (Some(contour_a), Some(mut contour_b)) = (
+        sample_closed_chart_contour(args.ga.prim, args.ga.origin, CONTOUR_SAMPLE_COUNT)?,
+        sample_closed_chart_contour(args.gb.prim, args.gb.origin, CONTOUR_SAMPLE_COUNT)?,
+    ) else {
+        return morph_primitive_crossfade(target, args);
+    };
+    let Some(path) =
+        build_morphed_closed_contour_path(&contour_a.points, &mut contour_b.points, args.p_geom)
+    else {
+        return morph_primitive_crossfade(target, args);
+    };
+    paint_morphed_path_surface(
+        target,
+        args.base_scale,
+        &path,
+        PathSurfaceStyle {
+            fill_a: contour_a.fill,
+            stroke_a: contour_a.stroke,
+            op_a: args.op_a,
+            fill_b: contour_b.fill,
+            stroke_b: contour_b.stroke,
+            op_b: args.op_b,
+            p_geom: args.p_geom,
+            p_color: args.p_color,
+        },
+    )
+}
+
 fn morph_primitive_pair(
     target: &mut RenderTarget<'_>,
     args: PrimPairArgs<'_>,
@@ -3453,17 +3346,21 @@ fn morph_primitive_pair(
             if pts_a.len() == pts_b.len() && pts_a.len() <= MAX_DIRECT_POLYGON_VERTS {
                 align_closed_winding(&pts_a, &mut pts_b);
                 let shift = best_cyclic_shift(&pts_a, &pts_b);
-                push_interpolated_closed_loop(&mut pb, &pts_a, &pts_b, shift, p);
+                if !push_interpolated_closed_loop(&mut pb, &pts_a, &pts_b, shift, p) {
+                    return morph_primitive_crossfade(target, &args);
+                }
             } else {
                 let (Some(res_a), Some(mut res_b)) = (
-                    resample_closed_polygon(&pts_a, RESAMPLE_POINTS),
-                    resample_closed_polygon(&pts_b, RESAMPLE_POINTS),
+                    resample_closed_polygon(&pts_a, CONTOUR_SAMPLE_COUNT),
+                    resample_closed_polygon(&pts_b, CONTOUR_SAMPLE_COUNT),
                 ) else {
                     return morph_primitive_crossfade(target, &args);
                 };
                 align_closed_winding(&res_a, &mut res_b);
                 let shift = best_cyclic_shift(&res_a, &res_b);
-                push_interpolated_closed_loop(&mut pb, &res_a, &res_b, shift, p);
+                if !push_interpolated_closed_loop(&mut pb, &res_a, &res_b, shift, p) {
+                    return morph_primitive_crossfade(target, &args);
+                }
             }
 
             let Some(path) = pb.finish() else {
@@ -3547,8 +3444,8 @@ fn morph_primitive_pair(
             let single_subpath = sps_a.len() == 1;
             let mut pb = PathBuilder::new();
             for (sa, sb) in sps_a.iter().zip(sps_b.iter()) {
-                let pts_a = resample_subpath_uniform(sa, RESAMPLE_POINTS);
-                let mut pts_b = resample_subpath_uniform(sb, RESAMPLE_POINTS);
+                let pts_a = resample_subpath_uniform(sa, CONTOUR_SAMPLE_COUNT);
+                let mut pts_b = resample_subpath_uniform(sb, CONTOUR_SAMPLE_COUNT);
                 if pts_a.is_empty() || pts_a.len() != pts_b.len() {
                     return morph_primitive_crossfade(target, &args);
                 }
@@ -3557,7 +3454,9 @@ fn morph_primitive_pair(
                         align_closed_winding(&pts_a, &mut pts_b);
                     }
                     let shift = best_cyclic_shift(&pts_a, &pts_b);
-                    push_interpolated_closed_loop(&mut pb, &pts_a, &pts_b, shift, p);
+                    if !push_interpolated_closed_loop(&mut pb, &pts_a, &pts_b, shift, p) {
+                        return morph_primitive_crossfade(target, &args);
+                    }
                 } else {
                     let mut started = false;
                     for (&(ax, ay), &(bx, by)) in pts_a.iter().zip(pts_b.iter()) {
@@ -3592,25 +3491,16 @@ fn morph_primitive_pair(
                 },
             )
         }
-        // Exhaustive cross-kind fallback arms (zero wildcards).
+        // Tier 2: Exhaustive cross-kind closed-primitive contour morphing (12 arms, zero wildcards).
         (
             ChartPrimitive::Rect { .. },
             ChartPrimitive::Circle { .. }
-            | ChartPrimitive::Line { .. }
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::Path { .. },
         )
         | (
             ChartPrimitive::Circle { .. },
             ChartPrimitive::Rect { .. }
-            | ChartPrimitive::Line { .. }
-            | ChartPrimitive::Polygon { .. }
-            | ChartPrimitive::Path { .. },
-        )
-        | (
-            ChartPrimitive::Line { .. },
-            ChartPrimitive::Rect { .. }
-            | ChartPrimitive::Circle { .. }
             | ChartPrimitive::Polygon { .. }
             | ChartPrimitive::Path { .. },
         )
@@ -3618,15 +3508,28 @@ fn morph_primitive_pair(
             ChartPrimitive::Polygon { .. },
             ChartPrimitive::Rect { .. }
             | ChartPrimitive::Circle { .. }
-            | ChartPrimitive::Line { .. }
             | ChartPrimitive::Path { .. },
         )
         | (
             ChartPrimitive::Path { .. },
             ChartPrimitive::Rect { .. }
             | ChartPrimitive::Circle { .. }
-            | ChartPrimitive::Line { .. }
             | ChartPrimitive::Polygon { .. },
+        ) => morph_closed_contour_pair(target, &args),
+        // Exhaustive cross-kind open `Line`-involving fallback arms (8 arms, zero wildcards).
+        (
+            ChartPrimitive::Line { .. },
+            ChartPrimitive::Rect { .. }
+            | ChartPrimitive::Circle { .. }
+            | ChartPrimitive::Polygon { .. }
+            | ChartPrimitive::Path { .. },
+        )
+        | (
+            ChartPrimitive::Rect { .. }
+            | ChartPrimitive::Circle { .. }
+            | ChartPrimitive::Polygon { .. }
+            | ChartPrimitive::Path { .. },
+            ChartPrimitive::Line { .. },
         ) => morph_primitive_crossfade(target, &args),
         (
             ChartPrimitive::ClipRect { .. }

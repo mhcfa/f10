@@ -112,6 +112,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     write_morph_vector_fixture(&fixtures_dir.join("morph_vector"), &fonts, &full_images)?;
     #[cfg(feature = "raster")]
     write_morph_chart_fixture(&fixtures_dir.join("morph_chart"), &fonts)?;
+    #[cfg(feature = "raster")]
+    write_morph_contour_diagram_fixture(&fixtures_dir.join("morph_contour_diagram"), &fonts)?;
     write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
     write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
 
@@ -1990,6 +1992,412 @@ fn write_morph_chart_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn 
         cross_frame.pixels(),
     )?;
     fs::write(dir.join("morph_chart_cross_sankey.png"), &cross_png)?;
+
+    Ok(())
+}
+
+#[cfg(feature = "raster")]
+fn write_morph_contour_diagram_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let mut themes = standard_themes();
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#16a34a", "#f59e0b", "#dc2626"],
+        "actualColor": "#2563eb",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#16a34a",
+        "negativeColor": "#dc2626",
+        "mutedBarColor": "#94a3b8",
+        "axisColor": "#111827",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#111827",
+        "mutedLabelColor": "#64748b",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f1f5f9",
+        "referenceLineColor": "#dc2626",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 120.0, "shortHeight": 80.0 },
+        "minPlotSize": { "width": 50.0, "height": 30.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    if let Some(light) = themes.get_mut("light").and_then(Value::as_object_mut) {
+        light.insert("chart".to_owned(), chart_theme);
+    }
+
+    let diag_box = |x: f64, y: f64, w: f64, h: f64, fill: &str, anchor: &str| {
+        json!({
+            "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+            "node": {
+                "type": "box",
+                "anchor": anchor,
+                "width": w,
+                "height": h,
+                "radius": 4.0,
+                "fill": { "type": "solid", "color": fill }
+            }
+        })
+    };
+    let label_pill = |text: &str, fill: &str| {
+        json!({
+            "type": "box",
+            "width": 32.0,
+            "height": 14.0,
+            "radius": 3.0,
+            "fill": { "type": "solid", "color": fill },
+            "align": "center",
+            "valign": "center",
+            "child": {
+                "type": "text",
+                "textStyle": "body",
+                "runs": [{ "type": "text", "text": text }]
+            }
+        })
+    };
+
+    let page_a = json!({
+        "type": "page",
+        "id": "cd-a",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 196.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "bar-pie",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["NA", "EU"],
+                                "values": [70.0, 40.0],
+                                "actualColor": "#dc2626",
+                                "yLim": [0.0, 100.0],
+                                "showValues": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 196.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "bar-lol",
+                            "spec": {
+                                "type": "timelineBars",
+                                "style": "bar",
+                                "categories": ["Q1", "Q2"],
+                                "values": [80.0, 50.0],
+                                "actualColor": "#dc2626",
+                                "yLim": [0.0, 100.0],
+                                "showValues": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 428.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 200.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "hollow-d",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Core"],
+                                "values": [80.0],
+                                "actualColor": "#dc2626",
+                                "yLim": [0.0, 100.0],
+                                "showValues": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 184.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 616.0,
+                        "height": 164.0,
+                        "child": {
+                            "type": "diagram",
+                            "id": "arch-diag",
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    diag_box(16.0, 18.0, 64.0, 28.0, "#2563eb", "src"),
+                                    diag_box(116.0, 110.0, 64.0, 28.0, "#16a34a", "dst"),
+                                    diag_box(340.0, 14.0, 72.0, 26.0, "#0f172a", "hub"),
+                                    diag_box(220.0, 118.0, 56.0, 26.0, "#f59e0b", "b-exit"),
+                                    diag_box(348.0, 118.0, 56.0, 26.0, "#2563eb", "b1"),
+                                    diag_box(460.0, 118.0, 56.0, 26.0, "#16a34a", "b2")
+                                ]
+                            },
+                            "connectors": [
+                                {
+                                    "type": "edge",
+                                    "from": { "anchor": "src", "side": "right" },
+                                    "to": { "anchor": "dst", "side": "left" },
+                                    "route": { "type": "straight" },
+                                    "stroke": { "weight": 3.0, "color": "#dc2626" },
+                                    "endArrow": "triangle",
+                                    "labels": [{
+                                        "at": 0.5,
+                                        "node": label_pill("API", "#fef08a")
+                                    }]
+                                },
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "hub", "side": "bottom" },
+                                    "bend": { "type": "offset", "value": 34.0 },
+                                    "branches": [
+                                        { "to": { "anchor": "b-exit", "side": "top" } },
+                                        {
+                                            "to": { "anchor": "b1", "side": "top" },
+                                            "labels": [{
+                                                "at": 0.5,
+                                                "node": label_pill("S1", "#dbeafe")
+                                            }]
+                                        },
+                                        { "to": { "anchor": "b2", "side": "top" } }
+                                    ],
+                                    "stroke": { "weight": 3.0, "color": "#2563eb" },
+                                    "endArrow": "triangle"
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let page_b = json!({
+        "type": "page",
+        "id": "cd-b",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 196.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "bar-pie",
+                            "spec": {
+                                "type": "pie",
+                                "slices": [
+                                    { "label": "NA", "value": 64.0, "color": "#2563eb" },
+                                    { "label": "EU", "value": 36.0, "color": "#16a34a" }
+                                ],
+                                "sliceLabels": "none",
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 196.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "bar-lol",
+                            "spec": {
+                                "type": "timelineBars",
+                                "style": "lollipop",
+                                "categories": ["Q1", "Q2"],
+                                "values": [80.0, 50.0],
+                                "actualColor": "#2563eb",
+                                "yLim": [0.0, 100.0],
+                                "showValues": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 428.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 200.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "hollow-d",
+                            "spec": {
+                                "type": "donut",
+                                "innerRadiusRatio": 0.55,
+                                "slices": [{ "label": "Core", "value": 100.0, "color": "#2563eb" }],
+                                "sliceLabels": "none",
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 184.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 616.0,
+                        "height": 164.0,
+                        "child": {
+                            "type": "diagram",
+                            "id": "arch-diag",
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    diag_box(16.0, 14.0, 64.0, 28.0, "#1d4ed8", "src"),
+                                    diag_box(126.0, 114.0, 64.0, 28.0, "#15803d", "dst"),
+                                    diag_box(360.0, 14.0, 72.0, 26.0, "#0f172a", "hub"),
+                                    diag_box(280.0, 118.0, 56.0, 26.0, "#2563eb", "b1"),
+                                    diag_box(400.0, 118.0, 56.0, 26.0, "#16a34a", "b2"),
+                                    diag_box(524.0, 118.0, 56.0, 26.0, "#9333ea", "b-enter")
+                                ]
+                            },
+                            "connectors": [
+                                {
+                                    "type": "edge",
+                                    "from": { "anchor": "src", "side": "right" },
+                                    "to": { "anchor": "dst", "side": "left" },
+                                    "route": { "type": "elbow", "bend": { "type": "offset", "value": 24.0 } },
+                                    "stroke": { "weight": 3.0, "color": "#2563eb" },
+                                    "endArrow": "triangle",
+                                    "labels": [{
+                                        "at": 0.5,
+                                        "node": label_pill("API", "#bbf7d0")
+                                    }]
+                                },
+                                {
+                                    "type": "bus",
+                                    "from": { "anchor": "hub", "side": "bottom" },
+                                    "bend": { "type": "offset", "value": 46.0 },
+                                    "branches": [
+                                        {
+                                            "to": { "anchor": "b1", "side": "top" },
+                                            "labels": [{
+                                                "at": 0.5,
+                                                "node": label_pill("S1", "#dbeafe")
+                                            }]
+                                        },
+                                        { "to": { "anchor": "b2", "side": "top" } },
+                                        { "to": { "anchor": "b-enter", "side": "top" } }
+                                    ],
+                                    "stroke": { "weight": 3.0, "color": "#2563eb" },
+                                    "endArrow": "triangle"
+                                }
+                            ]
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [page_a, page_b]
+    });
+    let spec_json = serde_json::to_string(&spec)?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+    if compiled.has_errors() {
+        return Err(format!(
+            "morph_contour_diagram fixture produced hard diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+    fs::write(dir.join("spec.json"), &spec_json)?;
+
+    let mut session = compiled.raster_session(&RasterOptions {
+        size: RasterSize::Canvas {
+            width: 640,
+            height: 360,
+        },
+    })?;
+
+    let trans_spec = TransitionSpec {
+        kind: TransitionKind::Morph {},
+        progress: 0.5,
+        from_state: Some(FrameState {
+            overrides: vec![
+                TargetOverride {
+                    target: FrameTarget::DiagramBusBranch {
+                        id: "arch-diag".to_owned(),
+                        connector_index: 1,
+                        branch_index: 1,
+                    },
+                    opacity: Some(0.3),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::DiagramConnectorLabel {
+                        id: "arch-diag".to_owned(),
+                        connector_index: 0,
+                        branch_index: None,
+                        label_index: 0,
+                    },
+                    opacity: Some(0.6),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+            ],
+            emphasis_boxes: Vec::new(),
+            spotlight: None,
+            camera: None,
+        }),
+        to_state: Some(FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::DiagramConnector {
+                    id: "arch-diag".to_owned(),
+                    index: 0,
+                },
+                opacity: None,
+                transform: Some(Transform2D {
+                    translate_x: 6.0,
+                    ..Default::default()
+                }),
+                wipe: None,
+                stroke_reveal: None,
+            }],
+            emphasis_boxes: Vec::new(),
+            spotlight: None,
+            camera: None,
+        }),
+    };
+    let trans_json = serde_json::to_string(&trans_spec)?;
+    let pa = PageSelector::Id("cd-a".to_owned());
+    let pb = PageSelector::Id("cd-b".to_owned());
+    let frame = session.render_transition(&pa, &pb, &trans_spec)?;
+    let png = session.render_transition_png(&pa, &pb, &trans_spec)?;
+    fs::write(dir.join("morph_contour_diagram.json"), &trans_json)?;
+    fs::write(dir.join("morph_contour_diagram.rgba"), frame.pixels())?;
+    fs::write(dir.join("morph_contour_diagram.png"), &png)?;
 
     Ok(())
 }
