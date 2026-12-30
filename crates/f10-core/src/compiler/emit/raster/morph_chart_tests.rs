@@ -12,7 +12,7 @@ use super::{
 };
 use crate::charts::{
     ChartClipState, ChartCompactMode, ChartPart, ChartPrimitive, ChartRole, ChartScene,
-    ChartStroke, ChartTag, ChartTarget, ChartViewport,
+    ChartStroke, ChartTag, ChartTarget, ChartViewport, PathCommand,
 };
 use crate::compile;
 use crate::compiler::emit::frame::{
@@ -6853,4 +6853,625 @@ fn inc5_scenario4_hollow_single_slice_donut_non_collapse_guard() {
             "{label} <-> 1-slice hollow donut ring band at ({ring_x},{mid_cy}) must show blue ring ink (got {ring_px:?})"
         );
     }
+}
+
+#[test]
+fn unmatched_stack_category_separators_avoid_baseline_collapse_and_midflight_ghosting() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // 1. stackedTimelineBars -> groupedTreemap (`columns` mode, matching vertical order):
+    //    Bottom ("Low", solid red #dc2626) + Top ("High", solid blue #2563eb) with a white
+    //    (`markerHaloColor: #ffffff`) StackCategory separator line between them.
+    let stacked = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "sc",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["G1"],
+                "series": [
+                    { "name": "Low", "values": [50.0], "color": "#dc2626" },
+                    { "name": "High", "values": [50.0], "color": "#2563eb" }
+                ],
+                "yLim": [0.0, 200.0],
+                "showTotals": false,
+                "valueAxis": "hidden",
+                "gridlines": "hidden",
+                "axisSpine": "hidden",
+                "zeroBaseline": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let treemap = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "sc",
+            "spec": {
+                "type": "groupedTreemap",
+                "tiling": "columns",
+                "sort": "none",
+                "groupLabels": "none",
+                "tileLabels": "none",
+                "groups": [
+                    {
+                        "label": "G1",
+                        "color": "#dc2626",
+                        "items": [
+                            { "label": "High", "value": 50.0, "color": "#2563eb" },
+                            { "label": "Low", "value": 50.0, "color": "#dc2626" }
+                        ]
+                    }
+                ]
+            }
+        }
+    });
+
+    let doc = two_page_doc(320.0, 240.0, stacked.clone(), treemap);
+    let comp = compile(&doc.to_string(), &fonts, &images).unwrap();
+    assert!(!comp.has_errors(), "{:?}", comp.diagnostics());
+
+    // Locate the exact resting StackCategory Stroke separator line and the bottom red bar rect.
+    let n0 = *comp.doc().pages[0].node_by_element_id.get("sc").unwrap();
+    let lo0 = comp.layout().node(n0).unwrap();
+    let LaidOutNodeKind::Chart(sc0) = &lo0.kind else {
+        panic!("expected stacked chart");
+    };
+    let mut sep_line: Option<(f32, f32, f32)> = None;
+    let mut low_rect_a: Option<Rect> = None;
+    fn scan_stacked(
+        prims: &[ChartPrimitive],
+        ox: f32,
+        oy: f32,
+        sep_line: &mut Option<(f32, f32, f32)>,
+        low_rect: &mut Option<Rect>,
+    ) {
+        for p in prims {
+            match p {
+                ChartPrimitive::ClipRect { children, .. } => {
+                    scan_stacked(children, ox, oy, sep_line, low_rect);
+                }
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target { target, part, .. } = tag {
+                        if *target == (ChartTarget::StackCategory { category_index: 0 })
+                            && *part == ChartPart::Stroke
+                        {
+                            for c in children {
+                                if let ChartPrimitive::Line { start, end, .. } = c {
+                                    *sep_line = Some((
+                                        ox + start.x.get().min(end.x.get()),
+                                        ox + start.x.get().max(end.x.get()),
+                                        oy + start.y.get(),
+                                    ));
+                                }
+                            }
+                        } else if *target
+                            == (ChartTarget::StackedSegment {
+                                category_index: 0,
+                                series_index: 0,
+                            })
+                            && *part == ChartPart::Shape
+                        {
+                            for c in children {
+                                if let ChartPrimitive::Rect { rect, .. } = c {
+                                    *low_rect = Some(
+                                        Rect::new(
+                                            Pt::new("x", ox + rect.x().get()).unwrap(),
+                                            Pt::new("y", oy + rect.y().get()).unwrap(),
+                                            rect.width(),
+                                            rect.height(),
+                                        )
+                                        .unwrap(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    scan_stacked(children, ox, oy, sep_line, low_rect);
+                }
+                _ => {}
+            }
+        }
+    }
+    scan_stacked(
+        &sc0.primitives,
+        lo0.rect.x().get(),
+        lo0.rect.y().get(),
+        &mut sep_line,
+        &mut low_rect_a,
+    );
+    let (sep_x0, sep_x1, sep_y) = sep_line.expect("expected StackCategory separator line");
+    let low_a = low_rect_a.expect("expected Low segment rect");
+    let y_base = low_a.y().get() + low_a.height().get();
+    let sample_x = ((sep_x0 + sep_x1) * 0.5).round() as u32;
+
+    let mut sess = comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Exact endpoint parity at p=0.0 and p=1.0.
+    let rest_a = sess.render_frame(&page_id("p1"), None).unwrap();
+    let rest_b = sess.render_frame(&page_id("p2"), None).unwrap();
+    let p0 = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.0,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let p1 = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 1.0,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(p0.pixels(), rest_a.pixels());
+    assert_eq!(p1.pixels(), rest_b.pixels());
+
+    // At p=0.5, the collapsed baseline midpoint y = y_base - 0.5*(y_base - sep_y) lies strictly
+    // inside the solid red Low bar; there MUST be ZERO faded-white separator pixels inside Low!
+    let mid = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let collapsed_mid_y = (y_base - 0.5 * (y_base - sep_y)).round() as u32;
+    for dy in -2_i32..=2_i32 {
+        let y = (collapsed_mid_y as i32 + dy) as u32;
+        let px = pixel_at(&mid, sample_x, y);
+        assert!(
+            px[0] > 205 && px[1] < 50 && px[2] < 50,
+            "at p=0.5, Low red interior at ({sample_x},{y}) must stay pure red with zero collapsed separator line (got {px:?})"
+        );
+    }
+
+    // At p=0.10 (inside early-exit window 0..0.14), the bottom red Low bar expands upward
+    // significantly (`stacked` 50/200 bar -> `treemap` 50% full-height tile), so its moving seam
+    // moves well above `sep_y`. The exiting white separator line MUST ride the moving seam rather
+    // than lingering detached at the old resting `sep_y` inside the expanded red Low tile!
+    let early = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.10,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // Locate the High tile bottom Y on page 2 to compute the exact moving seam at p=0.07.
+    let n1 = *comp.doc().pages[1].node_by_element_id.get("sc").unwrap();
+    let lo1 = comp.layout().node(n1).unwrap();
+    let LaidOutNodeKind::Chart(sc1) = &lo1.kind else {
+        panic!("expected treemap chart");
+    };
+    let mut low_rect_b: Option<Rect> = None;
+    fn scan_treemap_low(prims: &[ChartPrimitive], ox: f32, oy: f32, out: &mut Option<Rect>) {
+        for p in prims {
+            match p {
+                ChartPrimitive::ClipRect { children, .. } => {
+                    scan_treemap_low(children, ox, oy, out)
+                }
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target {
+                        target:
+                            ChartTarget::Tile {
+                                group_index: Some(0),
+                                item_index: 1,
+                            },
+                        part: ChartPart::Shape,
+                        ..
+                    } = tag
+                    {
+                        for c in children {
+                            if let ChartPrimitive::Rect { rect, .. } = c {
+                                *out = Some(
+                                    Rect::new(
+                                        Pt::new("x", ox + rect.x().get()).unwrap(),
+                                        Pt::new("y", oy + rect.y().get()).unwrap(),
+                                        rect.width(),
+                                        rect.height(),
+                                    )
+                                    .unwrap(),
+                                );
+                            }
+                        }
+                    }
+                    scan_treemap_low(children, ox, oy, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    scan_treemap_low(
+        &sc1.primitives,
+        lo1.rect.x().get(),
+        lo1.rect.y().get(),
+        &mut low_rect_b,
+    );
+    let low_b = low_rect_b.expect("expected Low treemap tile rect");
+    let moving_seam_y = sep_y + 0.10 * (low_b.y().get() - sep_y);
+    assert!(
+        (sep_y - moving_seam_y).abs() > 2.5,
+        "expected moving seam ({moving_seam_y}) to separate clearly from resting sep_y ({sep_y})"
+    );
+    // Old resting `sep_y` now sits strictly inside the expanded red Low bar -> MUST stay pure red!
+    let detached_px = pixel_at(&early, sample_x, sep_y.round() as u32);
+    assert!(
+        detached_px[0] > 205 && detached_px[1] < 50 && detached_px[2] < 50,
+        "at p=0.10, old resting sep_y={} must stay pure red with zero detached separator line (got {detached_px:?}, moving_seam_y={moving_seam_y})",
+        sep_y.round()
+    );
+
+    // 2. groupedBars -> stackedTimelineBars at p=0.93 (inside late-enter window 0.86..1.0):
+    //    High (blue) rises from baseline onto Low (red); because High's bottom edge is still
+    //    slightly below resting `sep_y`, the entering white separator MUST track High's moving
+    //    bottom edge rather than cutting across the interior of the blue High bar at resting `sep_y`!
+    let grouped = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "sc",
+            "spec": {
+                "type": "groupedBars",
+                "categories": ["G1"],
+                "series": [
+                    { "name": "Low", "values": [50.0], "color": "#dc2626" },
+                    { "name": "High", "values": [50.0], "color": "#2563eb" }
+                ],
+                "yLim": [0.0, 100.0],
+                "showValues": false,
+                "valueAxis": "hidden",
+                "gridlines": "hidden",
+                "axisSpine": "hidden",
+                "zeroBaseline": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_gs = two_page_doc(320.0, 240.0, grouped, stacked);
+    let comp_gs = compile(&doc_gs.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_gs.has_errors(), "{:?}", comp_gs.diagnostics());
+    let n_gs1 = *comp_gs.doc().pages[1].node_by_element_id.get("sc").unwrap();
+    let lo_gs1 = comp_gs.layout().node(n_gs1).unwrap();
+    let LaidOutNodeKind::Chart(sc_gs1) = &lo_gs1.kind else {
+        panic!("expected stacked chart");
+    };
+    let mut gs_sep: Option<(f32, f32, f32)> = None;
+    let mut gs_low: Option<Rect> = None;
+    scan_stacked(
+        &sc_gs1.primitives,
+        lo_gs1.rect.x().get(),
+        lo_gs1.rect.y().get(),
+        &mut gs_sep,
+        &mut gs_low,
+    );
+    let (gs_x0, gs_x1, gs_sep_y) = gs_sep.expect("expected stacked separator line");
+    let gs_sample_x = ((gs_x0 + gs_x1) * 0.5).round() as u32;
+    let mut sess_gs = comp_gs
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let late_gs = sess_gs
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.93,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    // At p=0.93, resting `gs_sep_y` sits strictly inside the blue High bar (above High's bottom);
+    // it MUST stay pure blue (#2563eb -> [37, 99, 235]) with ZERO white separator cutting through!
+    let inside_blue_px = pixel_at(&late_gs, gs_sample_x, gs_sep_y.round() as u32);
+    assert!(
+        inside_blue_px[0] < 60 && inside_blue_px[1] < 120 && inside_blue_px[2] > 215,
+        "at p=0.93, resting gs_sep_y={} inside blue High bar must stay pure blue with zero off-seam separator (got {inside_blue_px:?})",
+        gs_sep_y.round()
+    );
+}
+
+#[test]
+fn unmatched_donut_leaders_and_callout_arrows_use_early_exit_and_late_enter() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // timelineBars with a bright green Callout -> donut with outside gray Leader lines & DonutCenter.
+    let bars = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "dl",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Alpha", "Beta", "Gamma", "Delta"],
+                "values": [40.0, 30.0, 20.0, 10.0],
+                "yLim": [0.0, 60.0],
+                "showValues": false,
+                "valueAxis": "hidden",
+                "gridlines": "hidden",
+                "axisSpine": "hidden",
+                "zeroBaseline": "hidden",
+                "legendLoc": "none",
+                "marks": [
+                    {
+                        "type": "callout",
+                        "categoryIndex": 0,
+                        "value": 40.0,
+                        "text": "Peak",
+                        "color": "#16a34a"
+                    }
+                ]
+            }
+        }
+    });
+    let donut = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "dl",
+            "spec": {
+                "type": "donut",
+                "innerRadiusRatio": 0.56,
+                "centerValue": "100",
+                "centerLabel": "TOTAL",
+                "sliceLabels": "nameAndPercent",
+                "labelPlacement": "outside",
+                "legendLoc": "none",
+                "slices": [
+                    { "label": "Alpha", "value": 40.0, "color": "#2563eb" },
+                    { "label": "Beta", "value": 30.0, "color": "#dc2626" },
+                    { "label": "Gamma", "value": 20.0, "color": "#16a34a" },
+                    { "label": "Delta", "value": 10.0, "color": "#f59e0b" }
+                ]
+            }
+        }
+    });
+
+    let doc = two_page_doc(360.0, 240.0, bars, donut);
+    let comp = compile(&doc.to_string(), &fonts, &images).unwrap();
+    assert!(!comp.has_errors(), "{:?}", comp.diagnostics());
+
+    // Locate an exact leader endpoint segment on page 2 (`donut`) that sits in clean white margin
+    // on page 1 (`bars`) and is well outside the morphing contours at p=0.5.
+    let n1 = *comp.doc().pages[1].node_by_element_id.get("dl").unwrap();
+    let lo1 = comp.layout().node(n1).unwrap();
+    let LaidOutNodeKind::Chart(sc1) = &lo1.kind else {
+        panic!("expected donut chart");
+    };
+    let mut leader_horiz_mid: Option<(u32, u32)> = None;
+    fn find_leader_pt(prims: &[ChartPrimitive], ox: f32, oy: f32, out: &mut Option<(u32, u32)>) {
+        for p in prims {
+            if out.is_some() {
+                return;
+            }
+            match p {
+                ChartPrimitive::ClipRect { children, .. } => find_leader_pt(children, ox, oy, out),
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target {
+                        part: ChartPart::Leader,
+                        ..
+                    } = tag
+                    {
+                        for c in children {
+                            if let ChartPrimitive::Path { commands, .. } = c
+                                && commands.len() >= 3
+                                && let (
+                                    Some(PathCommand::LineTo(elbow)),
+                                    Some(PathCommand::LineTo(tip)),
+                                ) = (commands.get(1), commands.get(2))
+                            {
+                                let mx = (ox + 0.5 * (elbow.x.get() + tip.x.get())).round() as u32;
+                                let my = (oy + 0.5 * (elbow.y.get() + tip.y.get())).round() as u32;
+                                *out = Some((mx, my));
+                                return;
+                            }
+                        }
+                    }
+                    find_leader_pt(children, ox, oy, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    find_leader_pt(
+        &sc1.primitives,
+        lo1.rect.x().get(),
+        lo1.rect.y().get(),
+        &mut leader_horiz_mid,
+    );
+    let (lx, ly) = leader_horiz_mid.expect("expected outside donut leader elbow->tip segment");
+
+    let mut sess = comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Confirm the leader ink genuinely exists at (lx, ly) in the resting donut (p=1.0).
+    let rest_b = sess.render_frame(&page_id("p2"), None).unwrap();
+    let rest_leader_ink = count_pixels_in_rect(
+        &rest_b,
+        lx.saturating_sub(2),
+        ly.saturating_sub(2),
+        lx + 3,
+        ly + 3,
+        |px| px[0] < 245 || px[1] < 245 || px[2] < 245,
+    );
+    assert!(
+        rest_leader_ink > 0,
+        "resting donut must paint outside leader at ({lx},{ly})"
+    );
+
+    // At p=0.5, the entering donut outside leader MUST NOT paint disembodied ink in the margin!
+    let mid = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let mid_leader_ink = count_pixels_in_rect(
+        &mid,
+        lx.saturating_sub(2),
+        ly.saturating_sub(2),
+        lx + 3,
+        ly + 3,
+        |px| px[0] < 245 || px[1] < 245 || px[2] < 245,
+    );
+    assert_eq!(
+        mid_leader_ink, 0,
+        "entering donut outside leader at ({lx},{ly}) must stay hidden at p=0.5 (got {mid_leader_ink} px)"
+    );
+
+    // At p=0.85 (late enter window 0.70..1.0), the leader smoothly fades in at (lx, ly).
+    let late = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.85,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let late_leader_ink = count_pixels_in_rect(
+        &late,
+        lx.saturating_sub(2),
+        ly.saturating_sub(2),
+        lx + 3,
+        ly + 3,
+        |px| px[0] < 250 || px[1] < 250 || px[2] < 250,
+    );
+    assert!(
+        late_leader_ink > 0,
+        "entering donut outside leader at ({lx},{ly}) must fade in during late window p=0.85"
+    );
+
+    // Reverse direction (donut -> bars): at p=0.15 (early exit window 0.0..0.30) leader is still
+    // gently fading out, and at p=0.5 ZERO leader pixels remain!
+    let rev_early = sess
+        .render_transition(
+            &page_id("p2"),
+            &page_id("p1"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.15,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let rev_early_ink = count_pixels_in_rect(
+        &rev_early,
+        lx.saturating_sub(2),
+        ly.saturating_sub(2),
+        lx + 3,
+        ly + 3,
+        |px| px[0] < 250 || px[1] < 250 || px[2] < 250,
+    );
+    assert!(
+        rev_early_ink > 0,
+        "exiting donut outside leader at ({lx},{ly}) must fade out during early window p=0.15"
+    );
+    let rev_mid = sess
+        .render_transition(
+            &page_id("p2"),
+            &page_id("p1"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let rev_mid_ink = count_pixels_in_rect(
+        &rev_mid,
+        lx.saturating_sub(2),
+        ly.saturating_sub(2),
+        lx + 3,
+        ly + 3,
+        |px| px[0] < 245 || px[1] < 245 || px[2] < 245,
+    );
+    assert_eq!(
+        rev_mid_ink, 0,
+        "exiting donut outside leader at ({lx},{ly}) must be gone by p=0.5 (got {rev_mid_ink} px)"
+    );
+
+    // Outgoing Callout card/leader on page 1 must also exit cleanly by p=0.5!
+    let callout_rect = find_chart_target_rect(&comp, 0, "dl", &ChartTarget::Mark { mark_index: 0 });
+    let cx = (callout_rect.x().get() + 0.5 * callout_rect.width().get()).round() as u32;
+    let cy = (callout_rect.y().get() + 0.5 * callout_rect.height().get()).round() as u32;
+    let rest_a = sess.render_frame(&page_id("p1"), None).unwrap();
+    let rest_callout_green = count_pixels_in_rect(
+        &rest_a,
+        cx.saturating_sub(8),
+        cy.saturating_sub(8),
+        cx + 9,
+        cy + 9,
+        |px| px[1] > px[0].saturating_add(20) && px[1] > px[2].saturating_add(20),
+    );
+    assert!(
+        rest_callout_green > 0,
+        "resting page 1 must paint green callout near ({cx},{cy})"
+    );
+    let mid_callout_green = count_pixels_in_rect(
+        &mid,
+        cx.saturating_sub(8),
+        cy.saturating_sub(8),
+        cx + 9,
+        cy + 9,
+        |px| px[1] > px[0].saturating_add(20) && px[1] > px[2].saturating_add(20),
+    );
+    assert_eq!(
+        mid_callout_green, 0,
+        "exiting green callout near ({cx},{cy}) must finish exiting before p=0.5 (got {mid_callout_green} green px)"
+    );
 }

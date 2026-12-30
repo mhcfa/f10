@@ -57,6 +57,385 @@ use crate::id::NodeId;
 use crate::spec::{BarStyle, Rgba, SeriesEmphasis};
 
 const MAX_DIRECT_POLYGON_VERTS: usize = 128;
+const SEAM_EXIT_END: f64 = 0.08;
+const SEAM_ENTER_START: f64 = 0.92;
+const SEAM_TRACKED_EXIT_END: f64 = 0.14;
+const SEAM_TRACKED_ENTER_START: f64 = 0.86;
+const ANNOTATION_EXIT_END: f64 = 0.30;
+const ANNOTATION_ENTER_START: f64 = 0.70;
+const SEAM_EDGE_MATCH_EPS_PT: f64 = 1.0;
+
+/// Unmatched entering/exiting choreography mode for a `ChartGroup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnmatchedGroupMode {
+    /// Full `[0, 1]` enter/exit with `revealChart`-aligned geometry anchor scaling.
+    FullAnchored,
+    /// Tight early-exit (`0..0.08`) / late-enter (`0.92..1.0`) pure fade in place without
+    /// baseline/center distortion (untracked stacked-bar seam dividers and stack total labels).
+    SeamFade,
+    /// Early-exit (`0..0.30`) / late-enter (`0.70..1.0`) pure fade in place without distortion
+    /// (label leaders, bridge connectors, data-pinned marks, and donut center annotations).
+    AnnotationFade,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct MatchedSegmentRectPair {
+    cat_a: Option<usize>,
+    cat_b: Option<usize>,
+    paint_order_a: usize,
+    paint_order_b: usize,
+    /// Page-space `[x0, y0, x1, y1]` on chart A.
+    edges_a: [f64; 4],
+    /// Page-space `[x0, y0, x1, y1]` on chart B.
+    edges_b: [f64; 4],
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TrackedSeamLine {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    stroke: ChartStroke,
+}
+
+fn single_group_rect_edges(group: &ChartGroup<'_>) -> Option<[f64; 4]> {
+    if group.geoms.len() != 1 {
+        return None;
+    }
+    let g = group.geoms.first()?;
+    let ChartPrimitive::Rect { rect, .. } = g.prim else {
+        return None;
+    };
+    let x0 = g.origin.ox + f64::from(rect.x().get());
+    let y0 = g.origin.oy + f64::from(rect.y().get());
+    let x1 = x0 + f64::from(rect.width().get());
+    let y1 = y0 + f64::from(rect.height().get());
+    (x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite())
+        .then_some([x0, y0, x1, y1])
+}
+
+fn resolve_tracked_seam_alpha(is_entering: bool, p_color: f64) -> f64 {
+    if is_entering {
+        ((p_color - SEAM_TRACKED_ENTER_START) / (1.0 - SEAM_TRACKED_ENTER_START)).clamp(0.0, 1.0)
+    } else {
+        (1.0 - p_color / SEAM_TRACKED_EXIT_END).clamp(0.0, 1.0)
+    }
+}
+
+fn track_stack_separator_line(
+    category_index: usize,
+    is_entering: bool,
+    p_geom: f64,
+    g: &ExtractedGeomPrim<'_>,
+    matched_segments: &[MatchedSegmentRectPair],
+) -> Option<TrackedSeamLine> {
+    let ChartPrimitive::Line { start, end, stroke } = g.prim else {
+        return None;
+    };
+    let ax = g.origin.ox + f64::from(start.x.get());
+    let ay = g.origin.oy + f64::from(start.y.get());
+    let bx = g.origin.ox + f64::from(end.x.get());
+    let by = g.origin.oy + f64::from(end.y.get());
+    if !ax.is_finite() || !ay.is_finite() || !bx.is_finite() || !by.is_finite() {
+        return None;
+    }
+
+    let is_horiz = (by - ay).abs() <= 0.5 && (bx - ax).abs() > 0.5;
+    let is_vert = (bx - ax).abs() <= 0.5 && (by - ay).abs() > 0.5;
+    if !is_horiz && !is_vert {
+        return None;
+    }
+
+    let mut best: Option<(usize, &MatchedSegmentRectPair, usize)> = None;
+    for seg in matched_segments {
+        let (cat, host, order) = if is_entering {
+            (seg.cat_b, seg.edges_b, seg.paint_order_b)
+        } else {
+            (seg.cat_a, seg.edges_a, seg.paint_order_a)
+        };
+        if cat != Some(category_index) {
+            continue;
+        }
+        let edge_idx = if is_horiz {
+            let sep_y = 0.5 * (ay + by);
+            let sep_x0 = ax.min(bx);
+            let sep_x1 = ax.max(bx);
+            if (host[0] - sep_x0).abs() > SEAM_EDGE_MATCH_EPS_PT
+                || (host[2] - sep_x1).abs() > SEAM_EDGE_MATCH_EPS_PT
+            {
+                continue;
+            }
+            if (host[3] - sep_y).abs() <= SEAM_EDGE_MATCH_EPS_PT {
+                3
+            } else if (host[1] - sep_y).abs() <= SEAM_EDGE_MATCH_EPS_PT {
+                1
+            } else {
+                continue;
+            }
+        } else {
+            let sep_x = 0.5 * (ax + bx);
+            let sep_y0 = ay.min(by);
+            let sep_y1 = ay.max(by);
+            if (host[1] - sep_y0).abs() > SEAM_EDGE_MATCH_EPS_PT
+                || (host[3] - sep_y1).abs() > SEAM_EDGE_MATCH_EPS_PT
+            {
+                continue;
+            }
+            if (host[2] - sep_x).abs() <= SEAM_EDGE_MATCH_EPS_PT {
+                2
+            } else if (host[0] - sep_x).abs() <= SEAM_EDGE_MATCH_EPS_PT {
+                0
+            } else {
+                continue;
+            }
+        };
+
+        if best.is_none_or(|(best_order, _, _)| order > best_order) {
+            best = Some((order, seg, edge_idx));
+        }
+    }
+
+    let (_, seg, edge_idx) = best?;
+    let host = if is_entering {
+        seg.edges_b
+    } else {
+        seg.edges_a
+    };
+    let cur = [
+        lerp_f64(seg.edges_a[0], seg.edges_b[0], p_geom),
+        lerp_f64(seg.edges_a[1], seg.edges_b[1], p_geom),
+        lerp_f64(seg.edges_a[2], seg.edges_b[2], p_geom),
+        lerp_f64(seg.edges_a[3], seg.edges_b[3], p_geom),
+    ];
+
+    if is_horiz {
+        let sep_y = 0.5 * (ay + by);
+        let sep_x0 = ax.min(bx);
+        let sep_x1 = ax.max(bx);
+        let x0 = cur[0] + (sep_x0 - host[0]);
+        let x1 = cur[2] + (sep_x1 - host[2]);
+        let y = cur[edge_idx] + (sep_y - host[edge_idx]);
+        if !x0.is_finite() || !x1.is_finite() || !y.is_finite() {
+            return None;
+        }
+        Some(TrackedSeamLine {
+            x0,
+            y0: y,
+            x1,
+            y1: y,
+            stroke: *stroke,
+        })
+    } else {
+        let sep_x = 0.5 * (ax + bx);
+        let sep_y0 = ay.min(by);
+        let sep_y1 = ay.max(by);
+        let y0 = cur[1] + (sep_y0 - host[1]);
+        let y1 = cur[3] + (sep_y1 - host[3]);
+        let x = cur[edge_idx] + (sep_x - host[edge_idx]);
+        if !x.is_finite() || !y0.is_finite() || !y1.is_finite() {
+            return None;
+        }
+        Some(TrackedSeamLine {
+            x0: x,
+            y0,
+            x1: x,
+            y1,
+            stroke: *stroke,
+        })
+    }
+}
+
+fn paint_tracked_stack_separators(
+    target: &mut RenderTarget<'_>,
+    group: &ChartGroup<'_>,
+    is_entering: bool,
+    p_geom: f64,
+    p_color: f64,
+    matched_segments: &[MatchedSegmentRectPair],
+) -> Result<bool, F10Error> {
+    let ChartTarget::StackCategory { category_index } = group.target else {
+        return Ok(false);
+    };
+    if group.norm_part != NormalizedChartPart::Stroke
+        || group.geoms.is_empty()
+        || !group.label_blocks.is_empty()
+        || matched_segments.is_empty()
+    {
+        return Ok(false);
+    }
+
+    let mut tracked_lines: Vec<TrackedSeamLine> = Vec::with_capacity(group.geoms.len());
+    for g in &group.geoms {
+        let Some(line) =
+            track_stack_separator_line(category_index, is_entering, p_geom, g, matched_segments)
+        else {
+            return Ok(false);
+        };
+        tracked_lines.push(line);
+    }
+
+    let u_alpha = resolve_tracked_seam_alpha(is_entering, p_color);
+    let eff_op = group.opacity * u_alpha;
+    if !eff_op.is_finite() || eff_op <= 0.0 {
+        return Ok(true);
+    }
+
+    let mut acc = BboxAccum::new();
+    for line in &tracked_lines {
+        let pad = f64::from(line.stroke.width.get()) * 0.5 + 1.0;
+        let x0 = line.x0.min(line.x1) - pad;
+        let y0 = line.y0.min(line.y1) - pad;
+        let x1 = line.x0.max(line.x1) + pad;
+        let y1 = line.y0.max(line.y1) + pad;
+        acc.include_bbox([x0 as f32, y0 as f32, x1 as f32, y1 as f32]);
+    }
+    let Some(group_bbox) = acc.finish() else {
+        return Ok(true);
+    };
+
+    let Some(first_geom) = group.geoms.first() else {
+        return Ok(false);
+    };
+    let zero_origin = ChartOrigin {
+        node_id: first_geom.origin.node_id,
+        ox: 0.0,
+        oy: 0.0,
+    };
+
+    with_optional_clip_rect(target, group.clip_rect, |ct| {
+        let draw_lines = |lt: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+            for line in &tracked_lines {
+                let start = crate::geometry::Point {
+                    x: Pt::new("seam.x0", line.x0 as f32)?,
+                    y: Pt::new("seam.y0", line.y0 as f32)?,
+                };
+                let end = crate::geometry::Point {
+                    x: Pt::new("seam.x1", line.x1 as f32)?,
+                    y: Pt::new("seam.y1", line.y1 as f32)?,
+                };
+                paint_chart_line(lt, zero_origin, start, end, line.stroke)?;
+            }
+            Ok(())
+        };
+
+        if eff_op < 1.0 {
+            ct.with_opacity_layer(eff_op.clamp(0.0, 1.0) as f32, group_bbox, draw_lines)
+        } else {
+            draw_lines(ct)
+        }
+    })?;
+
+    Ok(true)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct UnmatchedFadeFactors {
+    u_geom: f64,
+    u_alpha: f64,
+    apply_anchor: bool,
+}
+
+fn unmatched_group_mode(
+    spec: &ChartRenderSpec,
+    target: &ChartTarget,
+    norm_part: NormalizedChartPart,
+) -> UnmatchedGroupMode {
+    match norm_part {
+        NormalizedChartPart::Leader | NormalizedChartPart::Connector => {
+            UnmatchedGroupMode::AnnotationFade
+        }
+        NormalizedChartPart::PrimaryBody
+        | NormalizedChartPart::LollipopStem
+        | NormalizedChartPart::Stroke
+        | NormalizedChartPart::Marker
+        | NormalizedChartPart::Arrowhead
+        | NormalizedChartPart::Label
+        | NormalizedChartPart::Backdrop => match target {
+            ChartTarget::StackCategory { .. } => UnmatchedGroupMode::SeamFade,
+            ChartTarget::DonutCenter {} => UnmatchedGroupMode::AnnotationFade,
+            ChartTarget::Mark { mark_index } => match mark_kind_and_emphasis(spec, *mark_index) {
+                Some((
+                    ChartMarkKind::Callout
+                    | ChartMarkKind::GrowthArrow
+                    | ChartMarkKind::PointMarker,
+                    _,
+                )) => UnmatchedGroupMode::AnnotationFade,
+                Some((
+                    ChartMarkKind::ReferenceLine
+                    | ChartMarkKind::CategoryLine
+                    | ChartMarkKind::Band
+                    | ChartMarkKind::LineOverlay,
+                    _,
+                ))
+                | None => UnmatchedGroupMode::FullAnchored,
+            },
+            ChartTarget::Bar { .. }
+            | ChartTarget::GroupedBar { .. }
+            | ChartTarget::StackedSegment { .. }
+            | ChartTarget::BridgeStep { .. }
+            | ChartTarget::Series { .. }
+            | ChartTarget::Range { .. }
+            | ChartTarget::XyPoint { .. }
+            | ChartTarget::Slice { .. }
+            | ChartTarget::Tile { .. }
+            | ChartTarget::TreemapGroup { .. }
+            | ChartTarget::SankeyStage { .. }
+            | ChartTarget::SankeyNode { .. }
+            | ChartTarget::SankeyLink { .. } => UnmatchedGroupMode::FullAnchored,
+        },
+    }
+}
+
+fn resolve_unmatched_fade(
+    mode: UnmatchedGroupMode,
+    is_entering: bool,
+    p_geom: f64,
+    p_color: f64,
+) -> UnmatchedFadeFactors {
+    match mode {
+        UnmatchedGroupMode::FullAnchored => {
+            if is_entering {
+                UnmatchedFadeFactors {
+                    u_geom: p_geom,
+                    u_alpha: p_color,
+                    apply_anchor: true,
+                }
+            } else {
+                UnmatchedFadeFactors {
+                    u_geom: 1.0 - p_geom,
+                    u_alpha: 1.0 - p_color,
+                    apply_anchor: true,
+                }
+            }
+        }
+        UnmatchedGroupMode::SeamFade => {
+            let u_alpha = if is_entering {
+                ((p_color - SEAM_ENTER_START) / (1.0 - SEAM_ENTER_START)).clamp(0.0, 1.0)
+            } else {
+                (1.0 - p_color / SEAM_EXIT_END).clamp(0.0, 1.0)
+            };
+            UnmatchedFadeFactors {
+                u_geom: 1.0,
+                u_alpha,
+                apply_anchor: false,
+            }
+        }
+        UnmatchedGroupMode::AnnotationFade => {
+            let u_alpha = if is_entering {
+                ((p_color - ANNOTATION_ENTER_START) / (1.0 - ANNOTATION_ENTER_START))
+                    .clamp(0.0, 1.0)
+            } else {
+                (1.0 - p_color / ANNOTATION_EXIT_END).clamp(0.0, 1.0)
+            };
+            UnmatchedFadeFactors {
+                u_geom: 1.0,
+                u_alpha,
+                apply_anchor: false,
+            }
+        }
+    }
+}
 
 /// Borrowed execution arguments passed from `morph::schedule_actors_in_subtree`.
 pub(super) struct ChartMorphArgs<'a> {
@@ -1436,6 +1815,7 @@ struct LabelBlock<'a> {
 struct ChartGroup<'a> {
     target: ChartTarget,
     norm_part: NormalizedChartPart,
+    unmatched_mode: UnmatchedGroupMode,
     match_key: Option<(SemanticChartKey, NormalizedChartPart)>,
     z_tier: ZOrderTier,
     paint_order: usize,
@@ -1761,6 +2141,7 @@ fn extract_primitives<'a>(
                     } => {
                         let page_anchor = anchor.map(|a| shift_anchor(a, eff_origin));
                         let norm_part = normalize_chart_part(ctx.spec, target, *part);
+                        let unmatched_mode = unmatched_group_mode(ctx.spec, target, norm_part);
                         let sem_key = derive_semantic_key(
                             ctx.spec,
                             target,
@@ -1793,6 +2174,7 @@ fn extract_primitives<'a>(
                                 ctx.groups.push(ChartGroup {
                                     target: target.clone(),
                                     norm_part,
+                                    unmatched_mode,
                                     match_key: Some(mk),
                                     z_tier,
                                     paint_order: idx,
@@ -1808,6 +2190,7 @@ fn extract_primitives<'a>(
                             ctx.groups.push(ChartGroup {
                                 target: target.clone(),
                                 norm_part,
+                                unmatched_mode,
                                 match_key: None,
                                 z_tier,
                                 paint_order: idx,
@@ -3952,8 +4335,10 @@ fn paint_geom_with_anchor(
     target: &mut RenderTarget<'_>,
     g: &ExtractedGeomPrim<'_>,
     u_geom: f64,
+    apply_anchor: bool,
 ) -> Result<(), F10Error> {
-    if let Some(ts) = anchor_enter_exit_transform(g.anchor, u_geom) {
+    let anchor = apply_anchor.then_some(g.anchor).flatten();
+    if let Some(ts) = anchor_enter_exit_transform(anchor, u_geom) {
         target.with_page_transform(ts, true, |at| paint_geom_with_origin(at, g.prim, g.origin))
     } else {
         paint_geom_with_origin(target, g.prim, g.origin)
@@ -3967,6 +4352,7 @@ fn paint_label_block_with_anchor(
     block: &LabelBlock<'_>,
     pre_shaped: &[Option<PreShapedChartText>],
     u_geom: f64,
+    apply_anchor: bool,
 ) -> Result<(), F10Error> {
     let draw = |t: &mut RenderTarget<'_>, gc: &mut GlyphOutlineCache| -> Result<(), F10Error> {
         for leaf in &block.leaves {
@@ -3975,7 +4361,8 @@ fn paint_label_block_with_anchor(
         }
         Ok(())
     };
-    if let Some(ts) = anchor_enter_exit_transform(block.anchor, u_geom) {
+    let anchor = apply_anchor.then_some(block.anchor).flatten();
+    if let Some(ts) = anchor_enter_exit_transform(anchor, u_geom) {
         target.with_page_transform(ts, true, |at| draw(at, glyph_cache))
     } else {
         draw(target, glyph_cache)
@@ -3988,14 +4375,14 @@ fn paint_unmatched_group(
     glyph_cache: &mut GlyphOutlineCache,
     group: &ChartGroup<'_>,
     pre_shaped: &[Option<PreShapedChartText>],
-    u_geom: f64,
-    u_alpha: f64,
+    factors: UnmatchedFadeFactors,
 ) -> Result<(), F10Error> {
-    let eff_op = group.opacity * u_alpha;
-    if !u_geom.is_finite() || u_geom <= 0.0 || !eff_op.is_finite() || eff_op <= 0.0 {
+    let eff_op = group.opacity * factors.u_alpha;
+    if !factors.u_geom.is_finite() || factors.u_geom <= 0.0 || !eff_op.is_finite() || eff_op <= 0.0
+    {
         return Ok(());
     }
-    let Some(group_bbox) = group_page_bbox(group, pre_shaped, true) else {
+    let Some(group_bbox) = group_page_bbox(group, pre_shaped, factors.apply_anchor) else {
         return Ok(());
     };
 
@@ -4003,10 +4390,18 @@ fn paint_unmatched_group(
         let draw_items =
             |lt: &mut RenderTarget<'_>, gc: &mut GlyphOutlineCache| -> Result<(), F10Error> {
                 for g in &group.geoms {
-                    paint_geom_with_anchor(lt, g, u_geom)?;
+                    paint_geom_with_anchor(lt, g, factors.u_geom, factors.apply_anchor)?;
                 }
                 for lb in &group.label_blocks {
-                    paint_label_block_with_anchor(lt, fonts, gc, lb, pre_shaped, u_geom)?;
+                    paint_label_block_with_anchor(
+                        lt,
+                        fonts,
+                        gc,
+                        lb,
+                        pre_shaped,
+                        factors.u_geom,
+                        factors.apply_anchor,
+                    )?;
                 }
                 Ok(())
             };
@@ -4025,11 +4420,11 @@ fn paint_excess_geom(
     target: &mut RenderTarget<'_>,
     g: &ExtractedGeomPrim<'_>,
     item_op: f64,
-    u_geom: f64,
-    u_alpha: f64,
+    factors: UnmatchedFadeFactors,
 ) -> Result<(), F10Error> {
-    let eff_op = item_op * u_alpha;
-    if !u_geom.is_finite() || u_geom <= 0.0 || !eff_op.is_finite() || eff_op <= 0.0 {
+    let eff_op = item_op * factors.u_alpha;
+    if !factors.u_geom.is_finite() || factors.u_geom <= 0.0 || !eff_op.is_finite() || eff_op <= 0.0
+    {
         return Ok(());
     }
     let Some(base_bbox) = geom_prim_page_bbox(g) else {
@@ -4037,16 +4432,18 @@ fn paint_excess_geom(
     };
     let mut acc = BboxAccum::new();
     acc.include_bbox(base_bbox);
-    include_anchor_with_bbox(&mut acc, base_bbox, g.anchor);
+    if factors.apply_anchor {
+        include_anchor_with_bbox(&mut acc, base_bbox, g.anchor);
+    }
     let Some(layer_bbox) = acc.finish() else {
         return Ok(());
     };
     if eff_op < 1.0 {
         target.with_opacity_layer(eff_op.clamp(0.0, 1.0) as f32, layer_bbox, |lt| {
-            paint_geom_with_anchor(lt, g, u_geom)
+            paint_geom_with_anchor(lt, g, factors.u_geom, factors.apply_anchor)
         })
     } else {
-        paint_geom_with_anchor(target, g, u_geom)
+        paint_geom_with_anchor(target, g, factors.u_geom, factors.apply_anchor)
     }
 }
 
@@ -4056,11 +4453,11 @@ fn paint_excess_label_block(
     glyph_cache: &mut GlyphOutlineCache,
     block: &LabelBlock<'_>,
     pre_shaped: &[Option<PreShapedChartText>],
-    u_geom: f64,
-    u_alpha: f64,
+    factors: UnmatchedFadeFactors,
 ) -> Result<(), F10Error> {
-    let eff_op = block.opacity * u_alpha;
-    if !u_geom.is_finite() || u_geom <= 0.0 || !eff_op.is_finite() || eff_op <= 0.0 {
+    let eff_op = block.opacity * factors.u_alpha;
+    if !factors.u_geom.is_finite() || factors.u_geom <= 0.0 || !eff_op.is_finite() || eff_op <= 0.0
+    {
         return Ok(());
     }
     let Some((_, paint_bbox)) = label_block_bounds(block, pre_shaped) else {
@@ -4068,16 +4465,34 @@ fn paint_excess_label_block(
     };
     let mut acc = BboxAccum::new();
     acc.include_bbox(paint_bbox);
-    include_anchor_with_bbox(&mut acc, paint_bbox, block.anchor);
+    if factors.apply_anchor {
+        include_anchor_with_bbox(&mut acc, paint_bbox, block.anchor);
+    }
     let Some(layer_bbox) = acc.finish() else {
         return Ok(());
     };
     if eff_op < 1.0 {
         target.with_opacity_layer(eff_op.clamp(0.0, 1.0) as f32, layer_bbox, |lt| {
-            paint_label_block_with_anchor(lt, fonts, glyph_cache, block, pre_shaped, u_geom)
+            paint_label_block_with_anchor(
+                lt,
+                fonts,
+                glyph_cache,
+                block,
+                pre_shaped,
+                factors.u_geom,
+                factors.apply_anchor,
+            )
         })
     } else {
-        paint_label_block_with_anchor(target, fonts, glyph_cache, block, pre_shaped, u_geom)
+        paint_label_block_with_anchor(
+            target,
+            fonts,
+            glyph_cache,
+            block,
+            pre_shaped,
+            factors.u_geom,
+            factors.apply_anchor,
+        )
     }
 }
 
@@ -4100,6 +4515,8 @@ struct PairedGeomBlend {
     base_scale: f32,
     op_a: f64,
     op_b: f64,
+    mode_a: UnmatchedGroupMode,
+    mode_b: UnmatchedGroupMode,
     p_geom: f64,
     p_color: f64,
 }
@@ -4125,17 +4542,13 @@ fn paint_paired_geom_slices(
             },
         )?;
     }
+    let exit_factors = resolve_unmatched_fade(blend.mode_a, false, blend.p_geom, blend.p_color);
     for ga in geoms_a.iter().skip(paired) {
-        paint_excess_geom(
-            target,
-            ga,
-            blend.op_a,
-            1.0 - blend.p_geom,
-            1.0 - blend.p_color,
-        )?;
+        paint_excess_geom(target, ga, blend.op_a, exit_factors)?;
     }
+    let enter_factors = resolve_unmatched_fade(blend.mode_b, true, blend.p_geom, blend.p_color);
     for gb in geoms_b.iter().skip(paired) {
-        paint_excess_geom(target, gb, blend.op_b, blend.p_geom, blend.p_color)?;
+        paint_excess_geom(target, gb, blend.op_b, enter_factors)?;
     }
     Ok(())
 }
@@ -4180,6 +4593,8 @@ fn paint_matched_group(
             base_scale: ctx.base_scale,
             op_a: group_a.opacity,
             op_b: group_b.opacity,
+            mode_a: group_a.unmatched_mode,
+            mode_b: group_b.unmatched_mode,
             p_geom: ctx.p_geom,
             p_color: ctx.p_color,
         };
@@ -4212,6 +4627,8 @@ fn paint_matched_group(
                 },
             )?;
         }
+        let exit_factors =
+            resolve_unmatched_fade(group_a.unmatched_mode, false, ctx.p_geom, ctx.p_color);
         for ba in group_a.label_blocks.iter().skip(paired) {
             paint_excess_label_block(
                 target,
@@ -4219,10 +4636,11 @@ fn paint_matched_group(
                 ctx.glyph_cache,
                 ba,
                 ctx.pre_a,
-                1.0 - ctx.p_geom,
-                1.0 - ctx.p_color,
+                exit_factors,
             )?;
         }
+        let enter_factors =
+            resolve_unmatched_fade(group_b.unmatched_mode, true, ctx.p_geom, ctx.p_color);
         for bb in group_b.label_blocks.iter().skip(paired) {
             paint_excess_label_block(
                 target,
@@ -4230,8 +4648,7 @@ fn paint_matched_group(
                 ctx.glyph_cache,
                 bb,
                 ctx.pre_b,
-                ctx.p_geom,
-                ctx.p_color,
+                enter_factors,
             )?;
         }
     }
@@ -4381,6 +4798,73 @@ pub(super) fn render_chart_actor(
 
     render_items.sort_by_key(|item| (item.z_tier, item.phase, item.paint_order));
 
+    let mut matched_segments: Vec<MatchedSegmentRectPair> = Vec::new();
+    for item in &render_items {
+        let RenderItemKind::Matched { idx_a, idx_b } = item.kind else {
+            continue;
+        };
+        let (Some(grp_a), Some(grp_b)) = (ext_a.groups.get(idx_a), ext_b.groups.get(idx_b)) else {
+            continue;
+        };
+        if grp_a.norm_part != NormalizedChartPart::PrimaryBody
+            || grp_b.norm_part != NormalizedChartPart::PrimaryBody
+        {
+            continue;
+        }
+        let cat_a = match grp_a.target {
+            ChartTarget::StackedSegment { category_index, .. } => Some(category_index),
+            ChartTarget::Bar { .. }
+            | ChartTarget::GroupedBar { .. }
+            | ChartTarget::StackCategory { .. }
+            | ChartTarget::BridgeStep { .. }
+            | ChartTarget::Series { .. }
+            | ChartTarget::Range { .. }
+            | ChartTarget::XyPoint { .. }
+            | ChartTarget::Slice { .. }
+            | ChartTarget::DonutCenter {}
+            | ChartTarget::Tile { .. }
+            | ChartTarget::TreemapGroup { .. }
+            | ChartTarget::SankeyStage { .. }
+            | ChartTarget::SankeyNode { .. }
+            | ChartTarget::SankeyLink { .. }
+            | ChartTarget::Mark { .. } => None,
+        };
+        let cat_b = match grp_b.target {
+            ChartTarget::StackedSegment { category_index, .. } => Some(category_index),
+            ChartTarget::Bar { .. }
+            | ChartTarget::GroupedBar { .. }
+            | ChartTarget::StackCategory { .. }
+            | ChartTarget::BridgeStep { .. }
+            | ChartTarget::Series { .. }
+            | ChartTarget::Range { .. }
+            | ChartTarget::XyPoint { .. }
+            | ChartTarget::Slice { .. }
+            | ChartTarget::DonutCenter {}
+            | ChartTarget::Tile { .. }
+            | ChartTarget::TreemapGroup { .. }
+            | ChartTarget::SankeyStage { .. }
+            | ChartTarget::SankeyNode { .. }
+            | ChartTarget::SankeyLink { .. }
+            | ChartTarget::Mark { .. } => None,
+        };
+        if cat_a.is_none() && cat_b.is_none() {
+            continue;
+        }
+        if let (Some(edges_a), Some(edges_b)) = (
+            single_group_rect_edges(grp_a),
+            single_group_rect_edges(grp_b),
+        ) {
+            matched_segments.push(MatchedSegmentRectPair {
+                cat_a,
+                cat_b,
+                paint_order_a: grp_a.paint_order,
+                paint_order_b: grp_b.paint_order,
+                edges_a,
+                edges_b,
+            });
+        }
+    }
+
     let glyph_cache = args.glyph_cache;
     let fonts = args.fonts;
     let base_scale = args.base_scale;
@@ -4413,21 +4897,35 @@ pub(super) fn render_chart_actor(
             for item in &render_items {
                 match item.kind {
                     RenderItemKind::Exiting { idx_a } => {
-                        if let Some(grp_a) = ext_a.groups.get(idx_a) {
-                            paint_unmatched_group(
+                        if let Some(grp_a) = ext_a.groups.get(idx_a)
+                            && !paint_tracked_stack_separators(
                                 ut,
-                                fonts,
-                                glyph_cache,
                                 grp_a,
-                                pre_a,
-                                1.0 - p,
-                                1.0 - t_eff,
-                            )?;
+                                false,
+                                p,
+                                t_eff,
+                                &matched_segments,
+                            )?
+                        {
+                            let factors =
+                                resolve_unmatched_fade(grp_a.unmatched_mode, false, p, t_eff);
+                            paint_unmatched_group(ut, fonts, glyph_cache, grp_a, pre_a, factors)?;
                         }
                     }
                     RenderItemKind::Entering { idx_b } => {
-                        if let Some(grp_b) = ext_b.groups.get(idx_b) {
-                            paint_unmatched_group(ut, fonts, glyph_cache, grp_b, pre_b, p, t_eff)?;
+                        if let Some(grp_b) = ext_b.groups.get(idx_b)
+                            && !paint_tracked_stack_separators(
+                                ut,
+                                grp_b,
+                                true,
+                                p,
+                                t_eff,
+                                &matched_segments,
+                            )?
+                        {
+                            let factors =
+                                resolve_unmatched_fade(grp_b.unmatched_mode, true, p, t_eff);
+                            paint_unmatched_group(ut, fonts, glyph_cache, grp_b, pre_b, factors)?;
                         }
                     }
                     RenderItemKind::Matched { idx_a, idx_b } => {
