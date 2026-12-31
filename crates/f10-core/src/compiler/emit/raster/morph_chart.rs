@@ -45,7 +45,7 @@ use crate::compiler::emit::raster::morph::{
 use crate::compiler::emit::raster::morph_chart_split::{
     SplitDirection, SplitGeometryPlan, SplitMergePlan, SplitRenderCtx, TrackedLabelCtx,
     paint_tracked_child_group, paint_tracked_parent_group, plan_chart_split_merge,
-    render_split_merge_group, render_split_treemap_card,
+    render_split_merge_group, render_split_treemap_card, single_rect_prim,
 };
 use crate::compiler::emit::raster::paint::{
     RenderTarget, circle_path, rounded_rect_path, solid_paint, transform_bbox_corners,
@@ -3603,7 +3603,7 @@ pub(super) fn morph_rect_pair_with_horiz_override(
     )
 }
 
-fn morph_primitive_pair(
+pub(super) fn morph_primitive_pair(
     target: &mut RenderTarget<'_>,
     args: PrimPairArgs<'_>,
 ) -> Result<(), F10Error> {
@@ -5875,7 +5875,6 @@ pub(super) fn render_chart_actor(
     // Register Pass 2 split/merge StackedSegment slices into `matched_segments` for moving-seam
     // StackCategory separator tracking (`0.86..1.0` Split / `0.0..0.14` Merge).
     for split_grp in &split_plan.groups {
-        let SplitGeometryPlan::Rect { slices, .. } = &split_grp.geometry;
         let (ext_one, ext_many) = match split_grp.direction {
             SplitDirection::Split => (&ext_a, &ext_b),
             SplitDirection::Merge => (&ext_b, &ext_a),
@@ -5883,9 +5882,12 @@ pub(super) fn render_chart_actor(
         let Some(parent_grp) = ext_one.groups.get(split_grp.parent_group_idx) else {
             continue;
         };
-        for slice in slices {
-            let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) else {
-                continue;
+        let mut push_segment_pair = |child_group_idx: usize,
+                                     start_edges: [f64; 4],
+                                     target_edges: [f64; 4],
+                                     require_rect_child: bool| {
+            let Some(child_grp) = ext_many.groups.get(child_group_idx) else {
+                return;
             };
             let category_index = match child_grp.target {
                 ChartTarget::StackedSegment { category_index, .. } => category_index,
@@ -5903,37 +5905,93 @@ pub(super) fn render_chart_actor(
                 | ChartTarget::SankeyStage { .. }
                 | ChartTarget::SankeyNode { .. }
                 | ChartTarget::SankeyLink { .. }
-                | ChartTarget::Mark { .. } => continue,
+                | ChartTarget::Mark { .. } => return,
             };
-            let s_edges = [
-                slice.start_rect.x0,
-                slice.start_rect.y0,
-                slice.start_rect.x1,
-                slice.start_rect.y1,
-            ];
-            let t_edges = [
-                slice.target_rect.x0,
-                slice.target_rect.y0,
-                slice.target_rect.x1,
-                slice.target_rect.y1,
-            ];
+            if require_rect_child && single_rect_prim(child_grp).is_none() {
+                return;
+            }
             match split_grp.direction {
                 SplitDirection::Split => matched_segments.push(MatchedSegmentRectPair {
                     cat_a: None,
                     cat_b: Some(category_index),
                     paint_order_a: parent_grp.paint_order,
                     paint_order_b: child_grp.paint_order,
-                    edges_a: s_edges,
-                    edges_b: t_edges,
+                    edges_a: start_edges,
+                    edges_b: target_edges,
                 }),
                 SplitDirection::Merge => matched_segments.push(MatchedSegmentRectPair {
                     cat_a: Some(category_index),
                     cat_b: None,
                     paint_order_a: child_grp.paint_order,
                     paint_order_b: parent_grp.paint_order,
-                    edges_a: t_edges,
-                    edges_b: s_edges,
+                    edges_a: target_edges,
+                    edges_b: start_edges,
                 }),
+            }
+        };
+
+        match &split_grp.geometry {
+            SplitGeometryPlan::Rect { slices, .. } => {
+                for slice in slices {
+                    push_segment_pair(
+                        slice.child_group_idx,
+                        [
+                            slice.start_rect.x0,
+                            slice.start_rect.y0,
+                            slice.start_rect.x1,
+                            slice.start_rect.y1,
+                        ],
+                        [
+                            slice.target_rect.x0,
+                            slice.target_rect.y0,
+                            slice.target_rect.x1,
+                            slice.target_rect.y1,
+                        ],
+                        false,
+                    );
+                }
+            }
+            SplitGeometryPlan::Contour { slices, .. } => {
+                for slice in slices {
+                    push_segment_pair(
+                        slice.child_group_idx,
+                        [
+                            slice.start_bbox.x0,
+                            slice.start_bbox.y0,
+                            slice.start_bbox.x1,
+                            slice.start_bbox.y1,
+                        ],
+                        [
+                            slice.target_bbox.x0,
+                            slice.target_bbox.y0,
+                            slice.target_bbox.x1,
+                            slice.target_bbox.y1,
+                        ],
+                        true,
+                    );
+                }
+            }
+            SplitGeometryPlan::SingleContourFallback {
+                parent_bbox,
+                child_group_idx,
+                target_bbox,
+            } => {
+                push_segment_pair(
+                    *child_group_idx,
+                    [
+                        parent_bbox.x0,
+                        parent_bbox.y0,
+                        parent_bbox.x1,
+                        parent_bbox.y1,
+                    ],
+                    [
+                        target_bbox.x0,
+                        target_bbox.y0,
+                        target_bbox.x1,
+                        target_bbox.y1,
+                    ],
+                    true,
+                );
             }
         }
     }

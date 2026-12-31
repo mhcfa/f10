@@ -1,22 +1,32 @@
-//! Pass 4 1-to-N chart split & N-to-1 chart merge compositor (Spec 8, rectangular chart bodies):
-//! zero-heuristic Pass 2 matching (Axis 1 primary category/group decomposition + disjoint chart-level
-//! Axis 2 series-over-time fallback with authored-spec ambiguity guards), Recursive Guillotine
-//! Partition (RGP) with preset/axis-aware preferred cut axis and deterministic KD-tree centroid
-//! fallback, seam-free `BlendMode::Plus` tight-bbox fill compositing with uniform-opacity hoisting,
-//! per-corner rounded rectangle path construction, cyclic-run outer-edge stroke attribution,
-//! canonical `Split(p) == Merge(1 - p)` evaluation, Axis 1 companions (`StackCategory`/`TreemapGroup`
-//! labels, `lineOverlay` backdrops, `TreemapGroup` cards), and edge-tracked unmatched child/parent
-//! labels and backdrops.
+//! Pass 4 1-to-N chart split & N-to-1 chart merge compositor (Specs 8 & 9, rectangular and
+//! closed-contour chart bodies): zero-heuristic Pass 2 matching (Axis 1 primary category/group
+//! decomposition + disjoint chart-level Axis 2 series-over-time fallback with authored-spec
+//! ambiguity guards), Recursive Guillotine Partition (RGP) + KD-tree fallback for `Rect <-> N Rect`
+//! (`BlendMode::Plus` fast path), pure IEEE-754 zero-trig polar/circle/hollow-donut/star-polygon/
+//! rect-to-contour slicing into `CONTOUR_SAMPLE_COUNT = 64` closed contours with perimeter-only
+//! outer-edge stroke masking and pure-integer Disjoint-Coverage Compositing (Modes A/B/C),
+//! canonical `Split(p) == Merge(1 - p)` evaluation, Axis 1 companions (`StackCategory`/
+//! `TreemapGroup` labels, `lineOverlay` backdrops, `TreemapGroup` cards), and edge-tracked
+//! unmatched child/parent labels and backdrops.
 
 use indexmap::{IndexMap, IndexSet};
 use tiny_skia::{
-    BlendMode, FillRule, FilterQuality, Path, PathBuilder, Pixmap, PixmapPaint, Rect as SkiaRect,
-    Transform,
+    BlendMode, FillRule, FilterQuality, Mask, Path, PathBuilder, Pixmap, PixmapPaint,
+    PremultipliedColorU8, Rect as SkiaRect, Transform,
 };
 
-use crate::charts::{ChartPrimitive, ChartRenderSpec, ChartStroke, ChartTarget, FootballFieldMode};
+use crate::charts::{
+    ChartPrimitive, ChartRenderSpec, ChartStroke, ChartTarget, FootballFieldMode, PathCommand,
+};
+use crate::compiler::emit::MAX_RASTER_CANVAS_BYTES;
 use crate::compiler::emit::common::{KAPPA, clamp_radius};
-use crate::compiler::emit::raster::chart::{ChartOrigin, paint_chart_text};
+use crate::compiler::emit::raster::chart::{ChartOrigin, build_chart_path, paint_chart_text};
+use crate::compiler::emit::raster::contour::{
+    CONTOUR_SAMPLE_COUNT, align_closed_winding, best_cyclic_shift,
+    build_masked_contour_border_path, clamp_per_corner_radii_f64, hamilton_apportion,
+    has_non_degenerate_area, polygon_area_centroid, sample_closed_chart_contour,
+    sample_per_corner_rounded_rect_contour, signed_area,
+};
 use crate::compiler::emit::raster::morph::{
     TRANSPARENT_RGBA, allocate_tight_actor_rect, is_bbox_contained_in_rounded_rect, lerp_f64,
     lerp_premul_rgba_weighted, lerp_rect_edges_f64, union_bbox,
@@ -25,21 +35,30 @@ use crate::compiler::emit::raster::morph_chart::{
     ANNOTATION_ENTER_START, ANNOTATION_EXIT_END, ChartGroup, ExtractedChartScene,
     ExtractedGeomPrim, NormalizedChartPart, PathSurfaceStyle, PrimPairArgs, ResolvedGroupClip,
     SemanticChartKey, geom_prim_page_bbox, group_page_bbox, label_block_bounds,
-    morph_rect_pair_with_horiz_override, paint_geom_with_origin, paint_morphed_path_surface,
-    shift_bbox, with_optional_clip_rect,
+    morph_primitive_pair, morph_rect_pair_with_horiz_override, paint_geom_with_origin,
+    paint_morphed_path_surface, shift_bbox, with_optional_clip_rect,
 };
 use crate::compiler::emit::raster::paint::{
-    RenderTarget, rounded_rect_path, solid_paint, transform_bbox_corners,
+    RenderTarget, circle_path, rounded_rect_path, solid_paint, transform_bbox_corners,
+};
+use crate::compiler::emit::raster::stroke::{
+    ParsedSubpath, parse_path, resample_subpath_uniform, sample_subpath_range_uniform,
+    subpath_point_at_frac,
 };
 use crate::compiler::emit::raster::text::GlyphOutlineCache;
 use crate::compiler::inspect::chart::{BboxAccum, PreShapedChartText};
 use crate::error::F10Error;
 use crate::fonts::FontSet;
+use crate::geometry::{Point, Pt};
 use crate::spec::{FootballFieldStyle, Rgba, TreemapTiling};
 
 /// Tolerance in points absorbing `f32` ULP rounding on touching stacked bars during sweep-line
 /// guillotine band detection (clamped to half band thickness for sub-millipoint slivers).
 pub(super) const GUILLOTINE_EPS_PT: f64 = 1e-3;
+
+/// Floor on per-slice area weight share preventing extreme target area ratios from collapsing
+/// a polar/circle/polygon sub-wedge to zero area.
+const MIN_CONTOUR_SLICE_SHARE: f64 = 1e-4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ChartLevelRole {
@@ -174,11 +193,37 @@ pub(super) struct RectSplitSlice {
     pub outer: OuterEdges,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct ContourSplitSlice {
+    pub child_group_idx: usize,
+    pub start_points: Vec<(f64, f64)>,
+    pub edge_is_outer: [bool; CONTOUR_SAMPLE_COUNT],
+    pub target_points: Vec<(f64, f64)>,
+    pub cyclic_shift: usize,
+    pub start_bbox: RectF64,
+    pub target_bbox: RectF64,
+    pub fill_c: Option<Rgba>,
+    pub stroke_c: Option<ChartStroke>,
+    pub op_c: f64,
+}
+
 pub(super) enum SplitGeometryPlan {
     Rect {
         parent_rect: RectF64,
         slices: Vec<RectSplitSlice>,
         all_guillotine: bool,
+    },
+    Contour {
+        parent_bbox: RectF64,
+        parent_fill: Option<Rgba>,
+        parent_stroke: Option<ChartStroke>,
+        slices: Vec<ContourSplitSlice>,
+        targets_pairwise_disjoint: bool,
+    },
+    SingleContourFallback {
+        parent_bbox: RectF64,
+        child_group_idx: usize,
+        target_bbox: RectF64,
     },
 }
 
@@ -195,6 +240,7 @@ pub(super) struct SplitTreemapCard {
     pub parent_group_idx: usize,
     pub card_group_idx: usize,
     pub parent_rect: RectF64,
+    pub parent_radius: f64,
     pub card_rect: RectF64,
 }
 
@@ -1209,6 +1255,1505 @@ pub(super) fn partition_rect(
 }
 
 // ============================================================================
+// Pure IEEE-754 zero-trig polar, circle, hollow-donut, star-polygon, and rect
+// parent parsing & 64-vertex contour slicing (Spec 9)
+// ============================================================================
+
+#[inline]
+fn lerp2(a: (f64, f64), b: (f64, f64), t: f64) -> (f64, f64) {
+    (lerp_f64(a.0, b.0, t), lerp_f64(a.1, b.1, t))
+}
+
+fn points_bbox(pts: &[(f64, f64)]) -> Option<RectF64> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for &(x, y) in pts {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    if !min_x.is_finite()
+        || !min_y.is_finite()
+        || !max_x.is_finite()
+        || !max_y.is_finite()
+        || max_x <= min_x
+        || max_y <= min_y
+    {
+        return None;
+    }
+    Some(RectF64 {
+        x0: min_x,
+        y0: min_y,
+        x1: max_x,
+        y1: max_y,
+    })
+}
+
+fn bool_vec_to_contour_mask(flags: &[bool]) -> Option<[bool; CONTOUR_SAMPLE_COUNT]> {
+    if flags.len() != CONTOUR_SAMPLE_COUNT {
+        return None;
+    }
+    let mut arr = [false; CONTOUR_SAMPLE_COUNT];
+    for (dst, &src) in arr.iter_mut().zip(flags.iter()) {
+        *dst = src;
+    }
+    Some(arr)
+}
+
+enum ParsedSplitParent {
+    Rect(RectGeom),
+    PieWedge {
+        center: (f64, f64),
+        outer_arc: ParsedSubpath,
+        v_start: (f64, f64),
+        v_mid: (f64, f64),
+        parent_bbox: RectF64,
+        fill: Option<Rgba>,
+        stroke: Option<ChartStroke>,
+    },
+    DonutWedge {
+        center: (f64, f64),
+        outer_arc: ParsedSubpath,
+        inner_arc: ParsedSubpath,
+        v_start: (f64, f64),
+        v_mid: (f64, f64),
+        parent_bbox: RectF64,
+        fill: Option<Rgba>,
+        stroke: Option<ChartStroke>,
+    },
+    Circle {
+        center: (f64, f64),
+        outer_loop: ParsedSubpath,
+        parent_bbox: RectF64,
+        fill: Option<Rgba>,
+        stroke: Option<ChartStroke>,
+    },
+    HollowDonutRing {
+        outer_loop: ParsedSubpath,
+        inner_loop: ParsedSubpath,
+        parent_bbox: RectF64,
+        fill: Option<Rgba>,
+        stroke: Option<ChartStroke>,
+    },
+    StarPolygon {
+        center: (f64, f64),
+        perimeter_pts: Vec<(f64, f64)>,
+        parent_bbox: RectF64,
+        fill: Option<Rgba>,
+        stroke: Option<ChartStroke>,
+    },
+}
+
+impl ParsedSplitParent {
+    fn parent_bbox(&self) -> RectF64 {
+        match self {
+            Self::Rect(rg) => rg.rect,
+            Self::PieWedge { parent_bbox, .. }
+            | Self::DonutWedge { parent_bbox, .. }
+            | Self::Circle { parent_bbox, .. }
+            | Self::HollowDonutRing { parent_bbox, .. }
+            | Self::StarPolygon { parent_bbox, .. } => *parent_bbox,
+        }
+    }
+
+    fn surface(&self) -> (Option<Rgba>, Option<ChartStroke>) {
+        match self {
+            Self::Rect(rg) => (rg.fill, rg.stroke),
+            Self::PieWedge { fill, stroke, .. }
+            | Self::DonutWedge { fill, stroke, .. }
+            | Self::Circle { fill, stroke, .. }
+            | Self::HollowDonutRing { fill, stroke, .. }
+            | Self::StarPolygon { fill, stroke, .. } => (*fill, *stroke),
+        }
+    }
+}
+
+fn translate_page_f32_point(origin: ChartOrigin, pt: Point) -> Option<(f64, f64)> {
+    let x32 = (origin.ox + f64::from(pt.x.get())) as f32;
+    let y32 = (origin.oy + f64::from(pt.y.get())) as f32;
+    if !x32.is_finite() || !y32.is_finite() {
+        return None;
+    }
+    Some((f64::from(x32), f64::from(y32)))
+}
+
+fn parse_open_cubic_arc(
+    origin: ChartOrigin,
+    start_pt: Point,
+    cubics: &[PathCommand],
+) -> Option<ParsedSubpath> {
+    if cubics.is_empty()
+        || !cubics
+            .iter()
+            .all(|cmd| matches!(cmd, PathCommand::CubicTo { .. }))
+    {
+        return None;
+    }
+    let mut cmds = Vec::with_capacity(cubics.len() + 1);
+    cmds.push(PathCommand::MoveTo(start_pt));
+    cmds.extend_from_slice(cubics);
+    let skia_path = build_chart_path(origin, &cmds).ok().flatten()?;
+    let parsed = parse_path(&skia_path);
+    let [sp] = parsed.subpaths.as_slice() else {
+        return None;
+    };
+    if sp.closed || !sp.total_len.is_finite() || sp.total_len <= 0.0 || sp.segments.is_empty() {
+        return None;
+    }
+    Some(sp.clone())
+}
+
+fn parse_pie_wedge_parent(
+    origin: ChartOrigin,
+    commands: &[PathCommand],
+    fill: Option<Rgba>,
+    stroke: Option<ChartStroke>,
+) -> Option<ParsedSplitParent> {
+    // Exact grammar: MoveTo(center), LineTo(o_start), 1.. CubicTo, Close (nothing trailing).
+    let [
+        PathCommand::MoveTo(center_pt),
+        PathCommand::LineTo(o_start_pt),
+        cubics @ ..,
+        PathCommand::Close,
+    ] = commands
+    else {
+        return None;
+    };
+    let center = translate_page_f32_point(origin, *center_pt)?;
+    let outer_arc = parse_open_cubic_arc(origin, *o_start_pt, cubics)?;
+    let o_start = outer_arc.start;
+    let o_end = outer_arc.segments.last()?.end_point();
+    let o_mid = subpath_point_at_frac(&outer_arc, 0.5)?;
+
+    let dx_s = o_start.0 - center.0;
+    let dy_s = o_start.1 - center.1;
+    let r_start = dx_s.hypot(dy_s);
+    if !r_start.is_finite() || r_start <= 1e-4 {
+        return None;
+    }
+    let r_end = (o_end.0 - center.0).hypot(o_end.1 - center.1);
+    let dx_m = o_mid.0 - center.0;
+    let dy_m = o_mid.1 - center.1;
+    let r_mid = dx_m.hypot(dy_m);
+    if !r_end.is_finite() || !r_mid.is_finite() || r_mid <= 1e-4 {
+        return None;
+    }
+    let r_ref = r_start.max(1.0);
+    if (r_end - r_start).abs() > 1e-2 * r_ref || (r_mid - r_start).abs() > 2e-2 * r_ref {
+        return None;
+    }
+    // Strict CW orientation in screen coords (+x right, +y down): holds for every sweep in (0, 360).
+    let cross = dx_s * dy_m - dy_s * dx_m;
+    if !cross.is_finite() || cross <= 0.0 {
+        return None;
+    }
+
+    let v_start = (dx_s / r_start, dy_s / r_start);
+    let v_mid = (dx_m / r_mid, dy_m / r_mid);
+    let mut bbox_pts = sample_subpath_range_uniform(&outer_arc, 0.0, 1.0, CONTOUR_SAMPLE_COUNT);
+    if bbox_pts.is_empty() {
+        return None;
+    }
+    bbox_pts.push(center);
+    let parent_bbox = points_bbox(&bbox_pts)?;
+
+    Some(ParsedSplitParent::PieWedge {
+        center,
+        outer_arc,
+        v_start,
+        v_mid,
+        parent_bbox,
+        fill,
+        stroke,
+    })
+}
+
+fn parse_donut_wedge_parent(
+    origin: ChartOrigin,
+    commands: &[PathCommand],
+    fill: Option<Rgba>,
+    stroke: Option<ChartStroke>,
+) -> Option<ParsedSplitParent> {
+    // Exact grammar: MoveTo(o_start), 1.. CubicTo, LineTo(i_end), 1.. CubicTo, Close.
+    let [
+        PathCommand::MoveTo(o_start_pt),
+        middle @ ..,
+        PathCommand::Close,
+    ] = commands
+    else {
+        return None;
+    };
+    let line_pos = middle
+        .iter()
+        .position(|cmd| matches!(cmd, PathCommand::LineTo(_)))?;
+    let outer_cubics = middle.get(..line_pos)?;
+    let PathCommand::LineTo(i_end_pt) = middle.get(line_pos)? else {
+        return None;
+    };
+    let inner_cubics = middle.get(line_pos + 1..)?;
+
+    let outer_arc = parse_open_cubic_arc(origin, *o_start_pt, outer_cubics)?;
+    let inner_arc = parse_open_cubic_arc(origin, *i_end_pt, inner_cubics)?;
+
+    let o_start = outer_arc.start;
+    let o_end = outer_arc.segments.last()?.end_point();
+    let i_end = inner_arc.start;
+    let i_start = inner_arc.segments.last()?.end_point();
+
+    let k = inner_arc.total_len / outer_arc.total_len;
+    if !k.is_finite() || k <= 1e-4 || k >= 1.0 - 1e-4 {
+        return None;
+    }
+    let inv_1mk = 1.0 / (1.0 - k);
+    let c_start = (
+        (i_start.0 - k * o_start.0) * inv_1mk,
+        (i_start.1 - k * o_start.1) * inv_1mk,
+    );
+    let c_end = (
+        (i_end.0 - k * o_end.0) * inv_1mk,
+        (i_end.1 - k * o_end.1) * inv_1mk,
+    );
+    let center = (0.5 * (c_start.0 + c_end.0), 0.5 * (c_start.1 + c_end.1));
+    if !center.0.is_finite() || !center.1.is_finite() {
+        return None;
+    }
+
+    let o_mid = subpath_point_at_frac(&outer_arc, 0.5)?;
+    let i_mid = subpath_point_at_frac(&inner_arc, 0.5)?;
+
+    let dx_os = o_start.0 - center.0;
+    let dy_os = o_start.1 - center.1;
+    let r_outer = dx_os.hypot(dy_os);
+    let r_inner = (i_start.0 - center.0).hypot(i_start.1 - center.1);
+    if !r_outer.is_finite() || !r_inner.is_finite() || r_inner <= 1e-4 || r_outer <= r_inner {
+        return None;
+    }
+
+    let r_oe = (o_end.0 - center.0).hypot(o_end.1 - center.1);
+    let dx_om = o_mid.0 - center.0;
+    let dy_om = o_mid.1 - center.1;
+    let r_om = dx_om.hypot(dy_om);
+    let dx_ie = i_end.0 - center.0;
+    let dy_ie = i_end.1 - center.1;
+    let r_ie = dx_ie.hypot(dy_ie);
+    let dx_im = i_mid.0 - center.0;
+    let dy_im = i_mid.1 - center.1;
+    let r_im = dx_im.hypot(dy_im);
+    if !r_oe.is_finite()
+        || !r_om.is_finite()
+        || !r_ie.is_finite()
+        || !r_im.is_finite()
+        || r_om <= 1e-4
+    {
+        return None;
+    }
+    let tol = 1e-2 * r_outer.max(1.0);
+    if (r_oe - r_outer).abs() > tol
+        || (r_om - r_outer).abs() > tol
+        || (r_ie - r_inner).abs() > tol
+        || (r_im - r_inner).abs() > tol
+    {
+        return None;
+    }
+
+    // Outer arc CW (`> 0.0`), inner arc CCW (`< 0.0`).
+    let cross_outer = dx_os * dy_om - dy_os * dx_om;
+    let cross_inner = dx_ie * dy_im - dy_ie * dx_im;
+    if !cross_outer.is_finite()
+        || !cross_inner.is_finite()
+        || cross_outer <= 0.0
+        || cross_inner >= 0.0
+    {
+        return None;
+    }
+
+    let v_start = (dx_os / r_outer, dy_os / r_outer);
+    let v_mid = (dx_om / r_om, dy_om / r_om);
+
+    let mut bbox_pts = sample_subpath_range_uniform(&outer_arc, 0.0, 1.0, CONTOUR_SAMPLE_COUNT);
+    let inner_pts = sample_subpath_range_uniform(&inner_arc, 0.0, 1.0, CONTOUR_SAMPLE_COUNT);
+    if bbox_pts.is_empty() || inner_pts.is_empty() {
+        return None;
+    }
+    bbox_pts.extend(inner_pts);
+    let parent_bbox = points_bbox(&bbox_pts)?;
+
+    Some(ParsedSplitParent::DonutWedge {
+        center,
+        outer_arc,
+        inner_arc,
+        v_start,
+        v_mid,
+        parent_bbox,
+        fill,
+        stroke,
+    })
+}
+
+fn parse_hollow_donut_ring_parent(
+    origin: ChartOrigin,
+    commands: &[PathCommand],
+    fill: Option<Rgba>,
+    stroke: Option<ChartStroke>,
+) -> Option<ParsedSplitParent> {
+    // Exact 2-subpath grammar: [MoveTo, 1.. CubicTo, Close, MoveTo, 1.. CubicTo, Close].
+    let first_close = commands
+        .iter()
+        .position(|cmd| matches!(cmd, PathCommand::Close))?;
+    let sub1 = commands.get(..=first_close)?;
+    let sub2 = commands.get(first_close + 1..)?;
+    let [PathCommand::MoveTo(_), c1 @ .., PathCommand::Close] = sub1 else {
+        return None;
+    };
+    let [PathCommand::MoveTo(_), c2 @ .., PathCommand::Close] = sub2 else {
+        return None;
+    };
+    if c1.is_empty()
+        || c2.is_empty()
+        || !c1.iter().all(|c| matches!(c, PathCommand::CubicTo { .. }))
+        || !c2.iter().all(|c| matches!(c, PathCommand::CubicTo { .. }))
+    {
+        return None;
+    }
+
+    let skia_path = build_chart_path(origin, commands).ok().flatten()?;
+    let parsed = parse_path(&skia_path);
+    let [outer_loop, inner_loop] = parsed.subpaths.as_slice() else {
+        return None;
+    };
+    if !outer_loop.closed
+        || !inner_loop.closed
+        || !outer_loop.total_len.is_finite()
+        || !inner_loop.total_len.is_finite()
+        || outer_loop.total_len <= inner_loop.total_len
+        || inner_loop.total_len <= 0.0
+    {
+        return None;
+    }
+
+    let outer_16 = resample_subpath_uniform(outer_loop, 16);
+    let inner_16 = resample_subpath_uniform(inner_loop, 16);
+    if signed_area(&outer_16) <= 0.0 || signed_area(&inner_16) >= 0.0 {
+        return None;
+    }
+
+    let o_0 = subpath_point_at_frac(outer_loop, 0.0)?;
+    let o_half = subpath_point_at_frac(outer_loop, 0.5)?;
+    let center = (0.5 * (o_0.0 + o_half.0), 0.5 * (o_0.1 + o_half.1));
+    if !center.0.is_finite() || !center.1.is_finite() {
+        return None;
+    }
+    let i_0 = subpath_point_at_frac(inner_loop, 0.0)?;
+    let r_outer = (o_0.0 - center.0).hypot(o_0.1 - center.1);
+    let r_inner = (i_0.0 - center.0).hypot(i_0.1 - center.1);
+    if !r_outer.is_finite() || !r_inner.is_finite() || r_inner <= 1e-4 || r_outer <= r_inner {
+        return None;
+    }
+
+    let tol = 1e-2 * r_outer.max(1.0);
+    // Both loops must align at 12 o'clock above center.
+    if o_0.1 >= center.1
+        || i_0.1 >= center.1
+        || (o_0.0 - center.0).abs() > tol
+        || (i_0.0 - center.0).abs() > tol
+    {
+        return None;
+    }
+    for u in [0.0_f64, 0.25, 0.5, 0.75] {
+        let po = subpath_point_at_frac(outer_loop, u)?;
+        let pi = subpath_point_at_frac(inner_loop, u)?;
+        let ro = (po.0 - center.0).hypot(po.1 - center.1);
+        let ri = (pi.0 - center.0).hypot(pi.1 - center.1);
+        if (ro - r_outer).abs() > tol || (ri - r_inner).abs() > tol {
+            return None;
+        }
+    }
+
+    let parent_bbox = RectF64 {
+        x0: center.0 - r_outer,
+        y0: center.1 - r_outer,
+        x1: center.0 + r_outer,
+        y1: center.1 + r_outer,
+    };
+    if !parent_bbox.x0.is_finite()
+        || !parent_bbox.y0.is_finite()
+        || !parent_bbox.x1.is_finite()
+        || !parent_bbox.y1.is_finite()
+    {
+        return None;
+    }
+
+    Some(ParsedSplitParent::HollowDonutRing {
+        outer_loop: outer_loop.clone(),
+        inner_loop: inner_loop.clone(),
+        parent_bbox,
+        fill,
+        stroke,
+    })
+}
+
+fn parse_circle_parent(
+    origin: ChartOrigin,
+    center: Point,
+    radius: Pt,
+    fill: Option<Rgba>,
+    stroke: Option<ChartStroke>,
+) -> Option<ParsedSplitParent> {
+    let cx = origin.ox + f64::from(center.x.get());
+    let cy = origin.oy + f64::from(center.y.get());
+    let r = f64::from(radius.get());
+    let (cx32, cy32, r32) = (cx as f32, cy as f32, r as f32);
+    if !cx.is_finite()
+        || !cy.is_finite()
+        || !r.is_finite()
+        || r <= 0.0
+        || !cx32.is_finite()
+        || !cy32.is_finite()
+        || !r32.is_finite()
+        || r32 <= 0.0
+    {
+        return None;
+    }
+    let path = circle_path(cx32, cy32, r32)?;
+    let parsed = parse_path(&path);
+    let [outer_loop] = parsed.subpaths.as_slice() else {
+        return None;
+    };
+    if !outer_loop.closed || !outer_loop.total_len.is_finite() || outer_loop.total_len <= 0.0 {
+        return None;
+    }
+    let c_exact = (f64::from(cx32), f64::from(cy32));
+    let r_exact = f64::from(r32);
+    let parent_bbox = RectF64 {
+        x0: c_exact.0 - r_exact,
+        y0: c_exact.1 - r_exact,
+        x1: c_exact.0 + r_exact,
+        y1: c_exact.1 + r_exact,
+    };
+    Some(ParsedSplitParent::Circle {
+        center: c_exact,
+        outer_loop: outer_loop.clone(),
+        parent_bbox,
+        fill,
+        stroke,
+    })
+}
+
+fn parse_star_polygon_parent(
+    origin: ChartOrigin,
+    points: &[Point],
+    fill: Option<Rgba>,
+    stroke: Option<ChartStroke>,
+) -> Option<ParsedSplitParent> {
+    if points.len() < 3 {
+        return None;
+    }
+    let mut cleaned: Vec<(f64, f64)> = Vec::with_capacity(points.len());
+    for pt in points {
+        let p = (
+            origin.ox + f64::from(pt.x.get()),
+            origin.oy + f64::from(pt.y.get()),
+        );
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return None;
+        }
+        if let Some(&prev) = cleaned.last()
+            && (p.0 - prev.0).hypot(p.1 - prev.1) <= 1e-12
+        {
+            continue;
+        }
+        cleaned.push(p);
+    }
+    while cleaned.len() >= 2 {
+        let (Some(&first), Some(&last)) = (cleaned.first(), cleaned.last()) else {
+            break;
+        };
+        if (last.0 - first.0).hypot(last.1 - first.1) <= 1e-12 {
+            cleaned.pop();
+        } else {
+            break;
+        }
+    }
+    if cleaned.len() < 3 || !has_non_degenerate_area(&cleaned) {
+        return None;
+    }
+    if signed_area(&cleaned) < 0.0 {
+        cleaned.reverse();
+    }
+
+    let center = polygon_area_centroid(&cleaned)?;
+    let k = cleaned.len();
+
+    // Verify strict CW star-shapedness and locate the unique 12-o'clock crossing edge.
+    let mut crossing: Option<(usize, (f64, f64))> = None;
+    for idx in 0..k {
+        let a = *cleaned.get(idx)?;
+        let b = *cleaned.get((idx + 1) % k)?;
+        let cross = (a.0 - center.0) * (b.1 - center.1) - (a.1 - center.1) * (b.0 - center.0);
+        if !cross.is_finite() || cross <= 0.0 {
+            return None;
+        }
+        if a.0 <= center.0 && b.0 > center.0 {
+            if crossing.is_some() {
+                return None;
+            }
+            let denom = b.0 - a.0;
+            if !denom.is_finite() || denom <= 0.0 {
+                return None;
+            }
+            let t = ((center.0 - a.0) / denom).clamp(0.0, 1.0);
+            let y_hit = a.1 + t * (b.1 - a.1);
+            if !y_hit.is_finite() || y_hit >= center.1 {
+                return None;
+            }
+            crossing = Some((idx, (center.0, y_hit)));
+        }
+    }
+
+    let (edge_idx, hit_pt) = crossing?;
+    let a = *cleaned.get(edge_idx)?;
+    let mut perimeter_pts = Vec::with_capacity(k + 1);
+    perimeter_pts.push(hit_pt);
+    for step in 1..k {
+        let v = *cleaned.get((edge_idx + step) % k)?;
+        perimeter_pts.push(v);
+    }
+    if (a.0 - hit_pt.0).hypot(a.1 - hit_pt.1) > 1e-12 {
+        perimeter_pts.push(a);
+    }
+    if perimeter_pts.len() < 3 || !has_non_degenerate_area(&perimeter_pts) {
+        return None;
+    }
+
+    let parent_bbox = points_bbox(&perimeter_pts)?;
+    Some(ParsedSplitParent::StarPolygon {
+        center,
+        perimeter_pts,
+        parent_bbox,
+        fill,
+        stroke,
+    })
+}
+
+fn parse_split_parent(group: &ChartGroup<'_>) -> Option<ParsedSplitParent> {
+    if group.geoms.len() != 1 || !group.label_blocks.is_empty() {
+        return None;
+    }
+    let g = group.geoms.first()?;
+    match g.prim {
+        ChartPrimitive::Rect { .. } => single_rect_prim(group).map(ParsedSplitParent::Rect),
+        ChartPrimitive::Circle {
+            center,
+            radius,
+            fill,
+            stroke,
+        } => parse_circle_parent(g.origin, *center, *radius, *fill, *stroke),
+        ChartPrimitive::Polygon {
+            points,
+            fill,
+            stroke,
+        } => parse_star_polygon_parent(g.origin, points, *fill, *stroke),
+        ChartPrimitive::Path {
+            commands,
+            fill,
+            stroke,
+        } => parse_pie_wedge_parent(g.origin, commands, *fill, *stroke)
+            .or_else(|| parse_donut_wedge_parent(g.origin, commands, *fill, *stroke))
+            .or_else(|| parse_hollow_donut_ring_parent(g.origin, commands, *fill, *stroke)),
+        ChartPrimitive::Line { .. }
+        | ChartPrimitive::ClipRect { .. }
+        | ChartPrimitive::Text(_)
+        | ChartPrimitive::Tagged { .. } => None,
+    }
+}
+
+/// Pure IEEE-754 monotonic scalar clockwise diamond angle in `[0.0, 4.0)` measured clockwise from
+/// unit reference direction `u0` in screen coordinates (`+x` right, `+y` down), zero trig/sqrt.
+#[inline]
+pub(super) fn diamond_angle_cw(dx: f64, dy: f64, u0: (f64, f64)) -> f64 {
+    let u1 = (-u0.1, u0.0);
+    let a = dx * u0.0 + dy * u0.1;
+    let b = dx * u1.0 + dy * u1.1;
+    let m = a.abs() + b.abs();
+    if !m.is_finite() || m <= 1e-12 {
+        return 0.0;
+    }
+    if a >= 0.0 && b >= 0.0 {
+        b / m
+    } else if a < 0.0 && b >= 0.0 {
+        1.0 + (-a) / m
+    } else if a < 0.0 && b < 0.0 {
+        2.0 + (-b) / m
+    } else {
+        3.0 + a / m
+    }
+}
+
+struct SampledSplitChild {
+    child_group_idx: usize,
+    target_points: Vec<(f64, f64)>,
+    target_bbox: RectF64,
+    area: f64,
+    fill_c: Option<Rgba>,
+    stroke_c: Option<ChartStroke>,
+    op_c: f64,
+}
+
+fn sample_split_child(child_idx: usize, group: &ChartGroup<'_>) -> Option<SampledSplitChild> {
+    if group.geoms.len() != 1 || !group.label_blocks.is_empty() {
+        return None;
+    }
+    let g = group.geoms.first()?;
+    let sampled = sample_closed_chart_contour(g.prim, g.origin, CONTOUR_SAMPLE_COUNT)
+        .ok()
+        .flatten()?;
+    let target_bbox = if let Some(rg) = single_rect_prim(group) {
+        rg.rect
+    } else {
+        match g.prim {
+            ChartPrimitive::Circle { center, radius, .. } => {
+                let cx = g.origin.ox + f64::from(center.x.get());
+                let cy = g.origin.oy + f64::from(center.y.get());
+                let r = f64::from(radius.get());
+                if !cx.is_finite() || !cy.is_finite() || !r.is_finite() || r <= 0.0 {
+                    return None;
+                }
+                RectF64 {
+                    x0: cx - r,
+                    y0: cy - r,
+                    x1: cx + r,
+                    y1: cy + r,
+                }
+            }
+            ChartPrimitive::Rect { .. }
+            | ChartPrimitive::Polygon { .. }
+            | ChartPrimitive::Path { .. }
+            | ChartPrimitive::Line { .. }
+            | ChartPrimitive::ClipRect { .. }
+            | ChartPrimitive::Text(_)
+            | ChartPrimitive::Tagged { .. } => points_bbox(&sampled.points)?,
+        }
+    };
+    let area = signed_area(&sampled.points).abs();
+    if !area.is_finite() || area <= 0.0 {
+        return None;
+    }
+    let fill_c = sampled.fill.filter(|c| c.a > 0);
+    let stroke_c = sampled
+        .stroke
+        .filter(|s| s.color.a > 0 && s.width.is_positive());
+    Some(SampledSplitChild {
+        child_group_idx: child_idx,
+        target_points: sampled.points,
+        target_bbox,
+        area,
+        fill_c,
+        stroke_c,
+        op_c: group.opacity,
+    })
+}
+
+fn children_are_pairwise_disjoint(children: &[SampledSplitChild]) -> bool {
+    for (i, ci) in children.iter().enumerate() {
+        let pad_i = ci.stroke_c.map_or(0.0, |s| 0.5 * f64::from(s.width.get()));
+        let ai_x0 = ci.target_bbox.x0 - pad_i;
+        let ai_y0 = ci.target_bbox.y0 - pad_i;
+        let ai_x1 = ci.target_bbox.x1 + pad_i;
+        let ai_y1 = ci.target_bbox.y1 + pad_i;
+        if let Some(rest) = children.get(i + 1..) {
+            for cj in rest {
+                let pad_j = cj.stroke_c.map_or(0.0, |s| 0.5 * f64::from(s.width.get()));
+                let aj_x0 = cj.target_bbox.x0 - pad_j;
+                let aj_y0 = cj.target_bbox.y0 - pad_j;
+                let aj_x1 = cj.target_bbox.x1 + pad_j;
+                let aj_y1 = cj.target_bbox.y1 + pad_j;
+                let overlap_x = ai_x1.min(aj_x1) - ai_x0.max(aj_x0);
+                let overlap_y = ai_y1.min(aj_y1) - ai_y0.max(aj_y0);
+                if overlap_x > GUILLOTINE_EPS_PT && overlap_y > GUILLOTINE_EPS_PT {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+#[derive(Clone, Copy)]
+enum ContourOrderGeometry {
+    PolarWedge {
+        center: (f64, f64),
+        v_start: (f64, f64),
+        v_mid: (f64, f64),
+    },
+    Full360,
+}
+
+fn order_contour_children(
+    children: &[SampledSplitChild],
+    geom: ContourOrderGeometry,
+) -> Vec<usize> {
+    let n = children.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    if n < 2 {
+        return order;
+    }
+
+    let mut min_tx = f64::INFINITY;
+    let mut max_tx = f64::NEG_INFINITY;
+    let mut min_ty = f64::INFINITY;
+    let mut max_ty = f64::NEG_INFINITY;
+    let mut union_rect: Option<RectF64> = None;
+    for child in children {
+        let tx = child.target_bbox.center_x();
+        let ty = child.target_bbox.center_y();
+        min_tx = min_tx.min(tx);
+        max_tx = max_tx.max(tx);
+        min_ty = min_ty.min(ty);
+        max_ty = max_ty.max(ty);
+        union_rect = Some(match union_rect {
+            Some(acc) => acc.union(child.target_bbox),
+            None => child.target_bbox,
+        });
+    }
+    let span_x = (max_tx - min_tx).max(0.0);
+    let span_y = (max_ty - min_ty).max(0.0);
+    let is_collinear = span_x <= 1e-3 * span_y.max(1.0) || span_y <= 1e-3 * span_x.max(1.0);
+    let (ref_x, ref_y) = union_rect.map_or((0.0, 0.0), |u| (u.center_x(), u.center_y()));
+
+    match geom {
+        ContourOrderGeometry::PolarWedge {
+            center,
+            v_start,
+            v_mid,
+        } => {
+            let t_mid = (-v_mid.1, v_mid.0);
+            let dot_start_mid = v_start.0 * v_mid.0 + v_start.1 * v_mid.1;
+            if dot_start_mid >= -1e-6 {
+                // Minor or semicircular polar wedge (<= 180 degrees): sort along CW tangent t_mid.
+                order.sort_by(|&ia, &ib| {
+                    let (Some(ca), Some(cb)) = (children.get(ia), children.get(ib)) else {
+                        return ia.cmp(&ib);
+                    };
+                    let da = (
+                        ca.target_bbox.center_x() - center.0,
+                        ca.target_bbox.center_y() - center.1,
+                    );
+                    let db = (
+                        cb.target_bbox.center_x() - center.0,
+                        cb.target_bbox.center_y() - center.1,
+                    );
+                    let pa = da.0 * t_mid.0 + da.1 * t_mid.1;
+                    let pb = db.0 * t_mid.0 + db.1 * t_mid.1;
+                    let ra = da.0 * v_mid.0 + da.1 * v_mid.1;
+                    let rb = db.0 * v_mid.0 + db.1 * v_mid.1;
+                    pa.total_cmp(&pb)
+                        .then_with(|| ra.total_cmp(&rb))
+                        .then_with(|| ca.child_group_idx.cmp(&cb.child_group_idx))
+                });
+            } else if is_collinear {
+                // Reflex wedge (> 180 degrees) with collinear 1D targets: project onto t_mid
+                // (falling back to v_mid if orthogonal to line_axis).
+                let line_axis = if span_y >= span_x {
+                    (0.0, 1.0)
+                } else {
+                    (1.0, 0.0)
+                };
+                let proj_axis = if (line_axis.0 * t_mid.0 + line_axis.1 * t_mid.1).abs() > 1e-6 {
+                    t_mid
+                } else {
+                    v_mid
+                };
+                order.sort_by(|&ia, &ib| {
+                    let (Some(ca), Some(cb)) = (children.get(ia), children.get(ib)) else {
+                        return ia.cmp(&ib);
+                    };
+                    let (txa, tya) = (ca.target_bbox.center_x(), ca.target_bbox.center_y());
+                    let (txb, tyb) = (cb.target_bbox.center_x(), cb.target_bbox.center_y());
+                    let pa = (txa - center.0) * proj_axis.0 + (tya - center.1) * proj_axis.1;
+                    let pb = (txb - center.0) * proj_axis.0 + (tyb - center.1) * proj_axis.1;
+                    pa.total_cmp(&pb)
+                        .then_with(|| tya.total_cmp(&tyb))
+                        .then_with(|| txa.total_cmp(&txb))
+                        .then_with(|| ca.child_group_idx.cmp(&cb.child_group_idx))
+                });
+            } else {
+                // Reflex wedge with genuine 2D targets: clockwise diamond angle from v_start.
+                order.sort_by(|&ia, &ib| {
+                    let (Some(ca), Some(cb)) = (children.get(ia), children.get(ib)) else {
+                        return ia.cmp(&ib);
+                    };
+                    let (txa, tya) = (ca.target_bbox.center_x(), ca.target_bbox.center_y());
+                    let (txb, tyb) = (cb.target_bbox.center_x(), cb.target_bbox.center_y());
+                    let ang_a = diamond_angle_cw(txa - ref_x, tya - ref_y, v_start);
+                    let ang_b = diamond_angle_cw(txb - ref_x, tyb - ref_y, v_start);
+                    ang_a
+                        .total_cmp(&ang_b)
+                        .then_with(|| tya.total_cmp(&tyb))
+                        .then_with(|| txa.total_cmp(&txb))
+                        .then_with(|| ca.child_group_idx.cmp(&cb.child_group_idx))
+                });
+            }
+        }
+        ContourOrderGeometry::Full360 => {
+            if is_collinear {
+                let vertical = span_y >= span_x;
+                order.sort_by(|&ia, &ib| {
+                    let (Some(ca), Some(cb)) = (children.get(ia), children.get(ib)) else {
+                        return ia.cmp(&ib);
+                    };
+                    let (txa, tya) = (ca.target_bbox.center_x(), ca.target_bbox.center_y());
+                    let (txb, tyb) = (cb.target_bbox.center_x(), cb.target_bbox.center_y());
+                    if vertical {
+                        tya.total_cmp(&tyb)
+                            .then_with(|| txa.total_cmp(&txb))
+                            .then_with(|| ca.child_group_idx.cmp(&cb.child_group_idx))
+                    } else {
+                        txa.total_cmp(&txb)
+                            .then_with(|| tya.total_cmp(&tyb))
+                            .then_with(|| ca.child_group_idx.cmp(&cb.child_group_idx))
+                    }
+                });
+            } else {
+                // Genuine 2D targets on 360-degree shapes: clockwise from 12 o'clock (0, -1).
+                order.sort_by(|&ia, &ib| {
+                    let (Some(ca), Some(cb)) = (children.get(ia), children.get(ib)) else {
+                        return ia.cmp(&ib);
+                    };
+                    let (txa, tya) = (ca.target_bbox.center_x(), ca.target_bbox.center_y());
+                    let (txb, tyb) = (cb.target_bbox.center_x(), cb.target_bbox.center_y());
+                    let ang_a = diamond_angle_cw(txa - ref_x, tya - ref_y, (0.0, -1.0));
+                    let ang_b = diamond_angle_cw(txb - ref_x, tyb - ref_y, (0.0, -1.0));
+                    ang_a
+                        .total_cmp(&ang_b)
+                        .then_with(|| tya.total_cmp(&tyb))
+                        .then_with(|| txa.total_cmp(&txb))
+                        .then_with(|| ca.child_group_idx.cmp(&cb.child_group_idx))
+                });
+            }
+        }
+    }
+
+    order
+}
+
+fn compute_area_intervals(ordered_areas: &[f64]) -> Vec<f64> {
+    let n = ordered_areas.len();
+    let mut cuts = Vec::with_capacity(n + 1);
+    cuts.push(0.0);
+    if n == 0 {
+        return cuts;
+    }
+
+    let raw_sum: f64 = ordered_areas.iter().copied().sum();
+    let shares: Vec<f64> = if raw_sum.is_finite()
+        && raw_sum > 0.0
+        && ordered_areas.iter().all(|a| a.is_finite() && *a >= 0.0)
+    {
+        let floor_share = MIN_CONTOUR_SLICE_SHARE.min(0.5 / (n as f64));
+        let floored: Vec<f64> = ordered_areas
+            .iter()
+            .map(|&a| (a / raw_sum).max(floor_share))
+            .collect();
+        let floored_sum: f64 = floored.iter().copied().sum();
+        if floored_sum.is_finite() && floored_sum > 0.0 {
+            floored.into_iter().map(|s| s / floored_sum).collect()
+        } else {
+            vec![1.0 / (n as f64); n]
+        }
+    } else {
+        vec![1.0 / (n as f64); n]
+    };
+
+    let mut acc = 0.0_f64;
+    for (i, &s) in shares.iter().enumerate() {
+        if i + 1 == n {
+            cuts.push(1.0);
+        } else {
+            acc = (acc + s).clamp(0.0, 1.0);
+            cuts.push(acc);
+        }
+    }
+    cuts
+}
+
+fn finalize_contour_slice(
+    child: &SampledSplitChild,
+    start_points: Vec<(f64, f64)>,
+    edge_flags: &[bool],
+) -> Option<ContourSplitSlice> {
+    if start_points.len() != CONTOUR_SAMPLE_COUNT || !has_non_degenerate_area(&start_points) {
+        return None;
+    }
+    let edge_is_outer = bool_vec_to_contour_mask(edge_flags)?;
+    let start_bbox = points_bbox(&start_points)?;
+    let mut target_points = child.target_points.clone();
+    align_closed_winding(&start_points, &mut target_points);
+    let cyclic_shift = best_cyclic_shift(&start_points, &target_points);
+    Some(ContourSplitSlice {
+        child_group_idx: child.child_group_idx,
+        start_points,
+        edge_is_outer,
+        target_points,
+        cyclic_shift,
+        start_bbox,
+        target_bbox: child.target_bbox,
+        fill_c: child.fill_c,
+        stroke_c: child.stroke_c,
+        op_c: child.op_c,
+    })
+}
+
+fn slice_radial_wedge_parent(
+    center: (f64, f64),
+    outer_arc: &ParsedSubpath,
+    outer_radials_on_ends: bool,
+    children: &[SampledSplitChild],
+    order: &[usize],
+) -> Option<Vec<ContourSplitSlice>> {
+    let n = order.len();
+    let ordered_areas: Vec<f64> = order
+        .iter()
+        .filter_map(|&idx| children.get(idx).map(|c| c.area))
+        .collect();
+    if ordered_areas.len() != n {
+        return None;
+    }
+    let cuts = compute_area_intervals(&ordered_areas);
+    let mut outer_cuts = Vec::with_capacity(n + 1);
+    for &u in &cuts {
+        outer_cuts.push(subpath_point_at_frac(outer_arc, u)?);
+    }
+
+    let mut slices = Vec::with_capacity(n);
+    for (i, &child_pos) in order.iter().enumerate() {
+        let child = children.get(child_pos)?;
+        let u0 = *cuts.get(i)?;
+        let u1 = *cuts.get(i + 1)?;
+        let cut_start = *outer_cuts.get(i)?;
+        let cut_end = *outer_cuts.get(i + 1)?;
+        if u1 <= u0 {
+            return None;
+        }
+        let len_start = (cut_start.0 - center.0).hypot(cut_start.1 - center.1);
+        let len_arc = (u1 - u0) * outer_arc.total_len;
+        let len_end = (cut_end.0 - center.0).hypot(cut_end.1 - center.1);
+        let counts = hamilton_apportion(&[len_start, len_arc, len_end], CONTOUR_SAMPLE_COUNT)?;
+        let [n0, n1, n2] = counts.as_slice() else {
+            return None;
+        };
+
+        let mut pts = Vec::with_capacity(CONTOUR_SAMPLE_COUNT);
+        let mut flags = Vec::with_capacity(CONTOUR_SAMPLE_COUNT);
+
+        // Edge 0: center -> cut_start
+        let start_outer = outer_radials_on_ends && i == 0;
+        let n0_f = *n0 as f64;
+        for k in 0..*n0 {
+            pts.push(lerp2(center, cut_start, (k as f64) / n0_f));
+            flags.push(start_outer);
+        }
+
+        // Edge 1: outer_arc[u0..u1]
+        let arc_pts = sample_subpath_range_uniform(outer_arc, u0, u1, *n1);
+        if arc_pts.len() != n1 + 1 {
+            return None;
+        }
+        for &pt in arc_pts.get(..*n1)? {
+            pts.push(pt);
+            flags.push(true);
+        }
+
+        // Edge 2: cut_end -> center
+        let end_outer = outer_radials_on_ends && i + 1 == n;
+        let n2_f = *n2 as f64;
+        for k in 0..*n2 {
+            pts.push(lerp2(cut_end, center, (k as f64) / n2_f));
+            flags.push(end_outer);
+        }
+
+        slices.push(finalize_contour_slice(child, pts, &flags)?);
+    }
+
+    slices.sort_by_key(|s| s.child_group_idx);
+    Some(slices)
+}
+
+fn slice_annular_wedge_parent(
+    outer_arc: &ParsedSubpath,
+    inner_arc: &ParsedSubpath,
+    outer_radials_on_ends: bool,
+    children: &[SampledSplitChild],
+    order: &[usize],
+) -> Option<Vec<ContourSplitSlice>> {
+    let n = order.len();
+    let ordered_areas: Vec<f64> = order
+        .iter()
+        .filter_map(|&idx| children.get(idx).map(|c| c.area))
+        .collect();
+    if ordered_areas.len() != n {
+        return None;
+    }
+    let cuts = compute_area_intervals(&ordered_areas);
+    let mut outer_cuts = Vec::with_capacity(n + 1);
+    let mut inner_cuts = Vec::with_capacity(n + 1);
+    for &u in &cuts {
+        outer_cuts.push(subpath_point_at_frac(outer_arc, u)?);
+        inner_cuts.push(subpath_point_at_frac(inner_arc, (1.0 - u).clamp(0.0, 1.0))?);
+    }
+
+    let mut slices = Vec::with_capacity(n);
+    for (i, &child_pos) in order.iter().enumerate() {
+        let child = children.get(child_pos)?;
+        let u0 = *cuts.get(i)?;
+        let u1 = *cuts.get(i + 1)?;
+        let v0 = (1.0 - u1).clamp(0.0, 1.0);
+        let v1 = (1.0 - u0).clamp(0.0, 1.0);
+        if u1 <= u0 || v1 <= v0 {
+            return None;
+        }
+        let o_start = *outer_cuts.get(i)?;
+        let o_end = *outer_cuts.get(i + 1)?;
+        let i_start = *inner_cuts.get(i)?;
+        let i_end = *inner_cuts.get(i + 1)?;
+
+        let len_outer_arc = (u1 - u0) * outer_arc.total_len;
+        let len_end_radial = (i_end.0 - o_end.0).hypot(i_end.1 - o_end.1);
+        let len_inner_arc = (v1 - v0) * inner_arc.total_len;
+        let len_start_radial = (o_start.0 - i_start.0).hypot(o_start.1 - i_start.1);
+
+        let counts = hamilton_apportion(
+            &[
+                len_outer_arc,
+                len_end_radial,
+                len_inner_arc,
+                len_start_radial,
+            ],
+            CONTOUR_SAMPLE_COUNT,
+        )?;
+        let [n0, n1, n2, n3] = counts.as_slice() else {
+            return None;
+        };
+
+        let mut pts = Vec::with_capacity(CONTOUR_SAMPLE_COUNT);
+        let mut flags = Vec::with_capacity(CONTOUR_SAMPLE_COUNT);
+
+        // Edge 0: outer_arc[u0..u1] (CW)
+        let o_pts = sample_subpath_range_uniform(outer_arc, u0, u1, *n0);
+        if o_pts.len() != n0 + 1 {
+            return None;
+        }
+        for &pt in o_pts.get(..*n0)? {
+            pts.push(pt);
+            flags.push(true);
+        }
+
+        // Edge 1: o_end -> i_end (end radial cut)
+        let end_outer = outer_radials_on_ends && i + 1 == n;
+        let n1_f = *n1 as f64;
+        for k in 0..*n1 {
+            pts.push(lerp2(o_end, i_end, (k as f64) / n1_f));
+            flags.push(end_outer);
+        }
+
+        // Edge 2: inner_arc[1-u1..1-u0] (CCW from i_end -> i_start)
+        let i_pts = sample_subpath_range_uniform(inner_arc, v0, v1, *n2);
+        if i_pts.len() != n2 + 1 {
+            return None;
+        }
+        for &pt in i_pts.get(..*n2)? {
+            pts.push(pt);
+            flags.push(true);
+        }
+
+        // Edge 3: i_start -> o_start (start radial cut)
+        let start_outer = outer_radials_on_ends && i == 0;
+        let n3_f = *n3 as f64;
+        for k in 0..*n3 {
+            pts.push(lerp2(i_start, o_start, (k as f64) / n3_f));
+            flags.push(start_outer);
+        }
+
+        slices.push(finalize_contour_slice(child, pts, &flags)?);
+    }
+
+    slices.sort_by_key(|s| s.child_group_idx);
+    Some(slices)
+}
+
+fn eval_closed_polygon_at_s(
+    perimeter_pts: &[(f64, f64)],
+    cum_s: &[f64],
+    total_p: f64,
+    s: f64,
+) -> Option<(f64, f64)> {
+    let k = perimeter_pts.len();
+    if k < 3 || cum_s.len() != k + 1 || !s.is_finite() {
+        return None;
+    }
+    let first = *perimeter_pts.first()?;
+    if s <= 0.0 || s >= total_p {
+        return Some(first);
+    }
+    for e in 0..k {
+        let s0 = *cum_s.get(e)?;
+        let s1 = *cum_s.get(e + 1)?;
+        if s <= s1 || e + 1 == k {
+            let a = *perimeter_pts.get(e)?;
+            let b = *perimeter_pts.get((e + 1) % k)?;
+            let len = s1 - s0;
+            let t = if len > 0.0 {
+                ((s - s0) / len).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return Some(lerp2(a, b, t));
+        }
+    }
+    Some(first)
+}
+
+fn slice_star_polygon_parent(
+    center: (f64, f64),
+    perimeter_pts: &[(f64, f64)],
+    children: &[SampledSplitChild],
+    order: &[usize],
+) -> Option<Vec<ContourSplitSlice>> {
+    let n = order.len();
+    let k = perimeter_pts.len();
+    if k < 3 {
+        return None;
+    }
+    let mut cum_s = Vec::with_capacity(k + 1);
+    cum_s.push(0.0);
+    let mut total_p = 0.0_f64;
+    for e in 0..k {
+        let a = *perimeter_pts.get(e)?;
+        let b = *perimeter_pts.get((e + 1) % k)?;
+        let len = (b.0 - a.0).hypot(b.1 - a.1);
+        if !len.is_finite() || len <= 0.0 {
+            return None;
+        }
+        total_p += len;
+        cum_s.push(total_p);
+    }
+    if !total_p.is_finite() || total_p <= 0.0 {
+        return None;
+    }
+
+    let ordered_areas: Vec<f64> = order
+        .iter()
+        .filter_map(|&idx| children.get(idx).map(|c| c.area))
+        .collect();
+    if ordered_areas.len() != n {
+        return None;
+    }
+    let cuts = compute_area_intervals(&ordered_areas);
+    let mut cut_s = Vec::with_capacity(n + 1);
+    let mut outer_cuts = Vec::with_capacity(n + 1);
+    let first_pt = *perimeter_pts.first()?;
+    for (idx, &u) in cuts.iter().enumerate() {
+        let s = if idx == 0 {
+            0.0
+        } else if idx == n {
+            total_p
+        } else {
+            (u * total_p).clamp(0.0, total_p)
+        };
+        cut_s.push(s);
+        let pt = if idx == 0 || idx == n {
+            first_pt
+        } else {
+            eval_closed_polygon_at_s(perimeter_pts, &cum_s, total_p, s)?
+        };
+        outer_cuts.push(pt);
+    }
+
+    let drop_eps = 1e-9 * total_p;
+    let mut slices = Vec::with_capacity(n);
+    for (i, &child_pos) in order.iter().enumerate() {
+        let child = children.get(child_pos)?;
+        let s0 = *cut_s.get(i)?;
+        let s1 = *cut_s.get(i + 1)?;
+        if s1 <= s0 {
+            return None;
+        }
+        let p_start = *outer_cuts.get(i)?;
+        let p_end = *outer_cuts.get(i + 1)?;
+
+        // Collect outer sub-polyline vertices pinning intermediate polygon corners while
+        // dropping tiny sub-edges <= 1e-9 * perimeter without breaking seam endpoints.
+        let mut sub_verts: Vec<(f64, f64)> = Vec::new();
+        sub_verts.push(p_start);
+        for v in 1..k {
+            let sv = *cum_s.get(v)?;
+            if sv > s0 && sv < s1 {
+                let pt = *perimeter_pts.get(v)?;
+                let prev = *sub_verts.last()?;
+                let d_prev = (pt.0 - prev.0).hypot(pt.1 - prev.1);
+                let d_end = (p_end.0 - pt.0).hypot(p_end.1 - pt.1);
+                if d_prev > drop_eps && d_end > drop_eps {
+                    sub_verts.push(pt);
+                }
+            }
+        }
+        sub_verts.push(p_end);
+
+        struct PolySubEdge {
+            a: (f64, f64),
+            b: (f64, f64),
+            len: f64,
+        }
+        let mut sub_edges: Vec<PolySubEdge> = Vec::with_capacity(sub_verts.len().saturating_sub(1));
+        let mut sub_total_len = 0.0_f64;
+        for pair in sub_verts.windows(2) {
+            let [a, b] = *pair else {
+                continue;
+            };
+            let len = (b.0 - a.0).hypot(b.1 - a.1);
+            if !len.is_finite() || len <= 0.0 {
+                return None;
+            }
+            sub_edges.push(PolySubEdge { a, b, len });
+            sub_total_len += len;
+        }
+        if sub_edges.is_empty() || !sub_total_len.is_finite() || sub_total_len <= 0.0 {
+            return None;
+        }
+
+        let len_start = (p_start.0 - center.0).hypot(p_start.1 - center.1);
+        let len_end = (p_end.0 - center.0).hypot(p_end.1 - center.1);
+        let mut pts = Vec::with_capacity(CONTOUR_SAMPLE_COUNT);
+        let mut flags = Vec::with_capacity(CONTOUR_SAMPLE_COUNT);
+
+        if sub_edges.len() + 2 <= CONTOUR_SAMPLE_COUNT {
+            // Exact corner-pinned fan sector (gives 0.0 area error on non-convex Plus).
+            let mut lengths = Vec::with_capacity(sub_edges.len() + 2);
+            lengths.push(len_start);
+            for edge in &sub_edges {
+                lengths.push(edge.len);
+            }
+            lengths.push(len_end);
+            let counts = hamilton_apportion(&lengths, CONTOUR_SAMPLE_COUNT)?;
+            let n0 = *counts.first()?;
+            let n_last = *counts.last()?;
+            let mid_counts = counts.get(1..counts.len().saturating_sub(1))?;
+
+            let n0_f = n0 as f64;
+            for step in 0..n0 {
+                pts.push(lerp2(center, p_start, (step as f64) / n0_f));
+                flags.push(false);
+            }
+            for (edge, &ne) in sub_edges.iter().zip(mid_counts.iter()) {
+                let ne_f = ne as f64;
+                for step in 0..ne {
+                    pts.push(lerp2(edge.a, edge.b, (step as f64) / ne_f));
+                    flags.push(true);
+                }
+            }
+            let n_last_f = n_last as f64;
+            for step in 0..n_last {
+                pts.push(lerp2(p_end, center, (step as f64) / n_last_f));
+                flags.push(false);
+            }
+        } else {
+            // Fallback m = 3 when a polygon has > 62 vertices inside one slice.
+            let counts =
+                hamilton_apportion(&[len_start, sub_total_len, len_end], CONTOUR_SAMPLE_COUNT)?;
+            let [n0, n1, n2] = counts.as_slice() else {
+                return None;
+            };
+            let n0_f = *n0 as f64;
+            for step in 0..*n0 {
+                pts.push(lerp2(center, p_start, (step as f64) / n0_f));
+                flags.push(false);
+            }
+            let n1_f = *n1 as f64;
+            let mut edge_idx = 0_usize;
+            let mut edge_acc = 0.0_f64;
+            for step in 0..*n1 {
+                if step == 0 {
+                    pts.push(p_start);
+                    flags.push(true);
+                    continue;
+                }
+                let target_d = ((step as f64) / n1_f) * sub_total_len;
+                while edge_idx + 1 < sub_edges.len() {
+                    let Some(edge) = sub_edges.get(edge_idx) else {
+                        break;
+                    };
+                    if target_d <= edge_acc + edge.len {
+                        break;
+                    }
+                    edge_acc += edge.len;
+                    edge_idx += 1;
+                }
+                let edge = sub_edges.get(edge_idx)?;
+                let t = ((target_d - edge_acc) / edge.len).clamp(0.0, 1.0);
+                pts.push(lerp2(edge.a, edge.b, t));
+                flags.push(true);
+            }
+            let n2_f = *n2 as f64;
+            for step in 0..*n2 {
+                pts.push(lerp2(p_end, center, (step as f64) / n2_f));
+                flags.push(false);
+            }
+        }
+
+        slices.push(finalize_contour_slice(child, pts, &flags)?);
+    }
+
+    slices.sort_by_key(|s| s.child_group_idx);
+    Some(slices)
+}
+
+fn slice_rect_parent_to_contours(
+    parent_geom: RectGeom,
+    children: &[SampledSplitChild],
+    preferred: Option<CutAxis>,
+) -> Option<Vec<ContourSplitSlice>> {
+    let child_targets: Vec<(usize, RectF64)> = children
+        .iter()
+        .map(|c| (c.child_group_idx, c.target_bbox))
+        .collect();
+    let (rect_slices, _) = partition_rect(parent_geom.rect, &child_targets, preferred);
+    if rect_slices.len() != children.len() {
+        return None;
+    }
+
+    let mut child_by_idx: IndexMap<usize, &SampledSplitChild> = IndexMap::new();
+    for c in children {
+        child_by_idx.insert(c.child_group_idx, c);
+    }
+
+    let r_p = parent_geom.radius;
+    let mut slices = Vec::with_capacity(rect_slices.len());
+    for rs in &rect_slices {
+        let child = *child_by_idx.get(&rs.child_group_idx)?;
+        let radii = [
+            if rs.outer.top && rs.outer.left {
+                r_p
+            } else {
+                0.0
+            },
+            if rs.outer.top && rs.outer.right {
+                r_p
+            } else {
+                0.0
+            },
+            if rs.outer.bottom && rs.outer.right {
+                r_p
+            } else {
+                0.0
+            },
+            if rs.outer.bottom && rs.outer.left {
+                r_p
+            } else {
+                0.0
+            },
+        ];
+        let outer_mask = [
+            rs.outer.top,
+            rs.outer.top && rs.outer.right,
+            rs.outer.right,
+            rs.outer.right && rs.outer.bottom,
+            rs.outer.bottom,
+            rs.outer.bottom && rs.outer.left,
+            rs.outer.left,
+            rs.outer.left && rs.outer.top,
+        ];
+        let (start_points, edge_flags) = sample_per_corner_rounded_rect_contour(
+            [
+                rs.start_rect.x0,
+                rs.start_rect.y0,
+                rs.start_rect.x1,
+                rs.start_rect.y1,
+            ],
+            radii,
+            outer_mask,
+            CONTOUR_SAMPLE_COUNT,
+        )?;
+        let mut slice = finalize_contour_slice(child, start_points, &edge_flags)?;
+        slice.start_bbox = rs.start_rect;
+        slices.push(slice);
+    }
+    slices.sort_by_key(|s| s.child_group_idx);
+    Some(slices)
+}
+
+fn slice_parent_into_contours(
+    parent: &ParsedSplitParent,
+    children: &[SampledSplitChild],
+    preferred: Option<CutAxis>,
+) -> Option<Vec<ContourSplitSlice>> {
+    match parent {
+        ParsedSplitParent::Rect(rg) => slice_rect_parent_to_contours(*rg, children, preferred),
+        ParsedSplitParent::PieWedge {
+            center,
+            outer_arc,
+            v_start,
+            v_mid,
+            ..
+        } => {
+            let order = order_contour_children(
+                children,
+                ContourOrderGeometry::PolarWedge {
+                    center: *center,
+                    v_start: *v_start,
+                    v_mid: *v_mid,
+                },
+            );
+            slice_radial_wedge_parent(*center, outer_arc, true, children, &order)
+        }
+        ParsedSplitParent::DonutWedge {
+            center,
+            outer_arc,
+            inner_arc,
+            v_start,
+            v_mid,
+            ..
+        } => {
+            let order = order_contour_children(
+                children,
+                ContourOrderGeometry::PolarWedge {
+                    center: *center,
+                    v_start: *v_start,
+                    v_mid: *v_mid,
+                },
+            );
+            slice_annular_wedge_parent(outer_arc, inner_arc, true, children, &order)
+        }
+        ParsedSplitParent::Circle {
+            center, outer_loop, ..
+        } => {
+            let order = order_contour_children(children, ContourOrderGeometry::Full360);
+            slice_radial_wedge_parent(*center, outer_loop, false, children, &order)
+        }
+        ParsedSplitParent::HollowDonutRing {
+            outer_loop,
+            inner_loop,
+            ..
+        } => {
+            let order = order_contour_children(children, ContourOrderGeometry::Full360);
+            slice_annular_wedge_parent(outer_loop, inner_loop, false, children, &order)
+        }
+        ParsedSplitParent::StarPolygon {
+            center,
+            perimeter_pts,
+            ..
+        } => {
+            let order = order_contour_children(children, ContourOrderGeometry::Full360);
+            slice_star_polygon_parent(*center, perimeter_pts, children, &order)
+        }
+    }
+}
+
+// ============================================================================
 // Pass 2 split/merge planner (Axis 1 primary + disjoint Axis 2 fallback)
 // ============================================================================
 
@@ -1273,28 +2818,86 @@ fn collect_axis_groups(
         if child_indices.is_empty() {
             continue;
         }
-        let Some(parent_geom) = single_rect_prim(parent_grp) else {
+
+        // Spec 8 fast path: when parent and every visible child are Rects, keep SplitGeometryPlan::Rect untouched.
+        if let Some(parent_geom) = single_rect_prim(parent_grp) {
+            let mut child_targets: Vec<(usize, RectF64)> = Vec::with_capacity(child_indices.len());
+            let mut all_rects = true;
+            for &child_idx in child_indices {
+                if let Some(child_grp) = inputs.ext_many.groups.get(child_idx)
+                    && let Some(child_geom) = single_rect_prim(child_grp)
+                {
+                    child_targets.push((child_idx, child_geom.rect));
+                } else {
+                    all_rects = false;
+                    break;
+                }
+            }
+            if all_rects && !child_targets.is_empty() {
+                let (slices, all_guillotine) =
+                    partition_rect(parent_geom.rect, &child_targets, preferred);
+                claimed_one.insert(parent_idx);
+                for &child_idx in child_indices {
+                    claimed_many.insert(child_idx);
+                }
+                groups.push(SplitMergeGroup {
+                    direction: inputs.direction,
+                    axis_mode: inputs.axis_mode,
+                    parent_group_idx: parent_idx,
+                    geometry: SplitGeometryPlan::Rect {
+                        parent_rect: parent_geom.rect,
+                        slices,
+                        all_guillotine,
+                    },
+                });
+                continue;
+            }
+        }
+
+        // Spec 9 all-or-nothing closed-shape gate across parsed parent + every visible child.
+        let Some(parsed_parent) = parse_split_parent(parent_grp) else {
             continue;
         };
-
-        // All-or-nothing Spec 8 rectangular geometry gate across parent + every visible child.
-        let mut child_targets: Vec<(usize, RectF64)> = Vec::with_capacity(child_indices.len());
-        let mut all_rects = true;
+        let mut sampled_children: Vec<SampledSplitChild> = Vec::with_capacity(child_indices.len());
+        let mut all_closed = true;
         for &child_idx in child_indices {
             if let Some(child_grp) = inputs.ext_many.groups.get(child_idx)
-                && let Some(child_geom) = single_rect_prim(child_grp)
+                && let Some(sampled) = sample_split_child(child_idx, child_grp)
             {
-                child_targets.push((child_idx, child_geom.rect));
+                sampled_children.push(sampled);
             } else {
-                all_rects = false;
+                all_closed = false;
                 break;
             }
         }
-        if !all_rects || child_targets.is_empty() {
+        if !all_closed || sampled_children.is_empty() {
             continue;
         }
 
-        let (slices, all_guillotine) = partition_rect(parent_geom.rect, &child_targets, preferred);
+        let parent_bbox = parsed_parent.parent_bbox();
+        let geometry = if let [only_child] = sampled_children.as_slice() {
+            SplitGeometryPlan::SingleContourFallback {
+                parent_bbox,
+                child_group_idx: only_child.child_group_idx,
+                target_bbox: only_child.target_bbox,
+            }
+        } else {
+            let Some(slices) =
+                slice_parent_into_contours(&parsed_parent, &sampled_children, preferred)
+            else {
+                continue;
+            };
+            let targets_pairwise_disjoint = children_are_pairwise_disjoint(&sampled_children);
+            let (raw_fill, raw_stroke) = parsed_parent.surface();
+            SplitGeometryPlan::Contour {
+                parent_bbox,
+                parent_fill: raw_fill.filter(|c| c.a > 0),
+                parent_stroke: raw_stroke.filter(|s| s.color.a > 0 && s.width.is_positive()),
+                slices,
+                targets_pairwise_disjoint,
+            }
+        };
+
         claimed_one.insert(parent_idx);
         for &child_idx in child_indices {
             claimed_many.insert(child_idx);
@@ -1303,11 +2906,7 @@ fn collect_axis_groups(
             direction: inputs.direction,
             axis_mode: inputs.axis_mode,
             parent_group_idx: parent_idx,
-            geometry: SplitGeometryPlan::Rect {
-                parent_rect: parent_geom.rect,
-                slices,
-                all_guillotine,
-            },
+            geometry,
         });
     }
 
@@ -1432,31 +3031,86 @@ pub(super) fn plan_chart_split_merge(
         let Some(parent_grp) = ext_one.groups.get(group.parent_group_idx) else {
             continue;
         };
-        let SplitGeometryPlan::Rect {
-            parent_rect,
-            slices,
-            ..
-        } = &group.geometry;
-
+        let parent_radius = single_rect_prim(parent_grp).map_or(0.0, |g| g.radius);
         let mut children_union: Option<RectF64> = None;
-        for slice in slices {
-            children_union = Some(match children_union {
-                Some(acc) => acc.union(slice.target_rect),
-                None => slice.target_rect,
-            });
-            if let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) {
-                tracked_child_many.insert(
-                    child_grp.target.clone(),
-                    TrackedChildRect {
-                        direction,
-                        start_rect: slice.start_rect,
-                        target_rect: slice.target_rect,
-                        has_leader: leaders_many.contains(&child_grp.target),
-                        paired_label_group_idx: single_labels_many.get(&child_grp.target).copied(),
-                    },
-                );
+        let parent_rect = match &group.geometry {
+            SplitGeometryPlan::Rect {
+                parent_rect,
+                slices,
+                ..
+            } => {
+                for slice in slices {
+                    children_union = Some(match children_union {
+                        Some(acc) => acc.union(slice.target_rect),
+                        None => slice.target_rect,
+                    });
+                    if let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) {
+                        tracked_child_many.insert(
+                            child_grp.target.clone(),
+                            TrackedChildRect {
+                                direction,
+                                start_rect: slice.start_rect,
+                                target_rect: slice.target_rect,
+                                has_leader: leaders_many.contains(&child_grp.target),
+                                paired_label_group_idx: single_labels_many
+                                    .get(&child_grp.target)
+                                    .copied(),
+                            },
+                        );
+                    }
+                }
+                *parent_rect
             }
-        }
+            SplitGeometryPlan::Contour {
+                parent_bbox,
+                slices,
+                ..
+            } => {
+                for slice in slices {
+                    children_union = Some(match children_union {
+                        Some(acc) => acc.union(slice.target_bbox),
+                        None => slice.target_bbox,
+                    });
+                    if let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) {
+                        tracked_child_many.insert(
+                            child_grp.target.clone(),
+                            TrackedChildRect {
+                                direction,
+                                start_rect: slice.start_bbox,
+                                target_rect: slice.target_bbox,
+                                has_leader: leaders_many.contains(&child_grp.target),
+                                paired_label_group_idx: single_labels_many
+                                    .get(&child_grp.target)
+                                    .copied(),
+                            },
+                        );
+                    }
+                }
+                *parent_bbox
+            }
+            SplitGeometryPlan::SingleContourFallback {
+                parent_bbox,
+                child_group_idx,
+                target_bbox,
+            } => {
+                children_union = Some(*target_bbox);
+                if let Some(child_grp) = ext_many.groups.get(*child_group_idx) {
+                    tracked_child_many.insert(
+                        child_grp.target.clone(),
+                        TrackedChildRect {
+                            direction,
+                            start_rect: *parent_bbox,
+                            target_rect: *target_bbox,
+                            has_leader: leaders_many.contains(&child_grp.target),
+                            paired_label_group_idx: single_labels_many
+                                .get(&child_grp.target)
+                                .copied(),
+                        },
+                    );
+                }
+                *parent_bbox
+            }
+        };
 
         let mut parent_label_companion_paired = false;
         match group.axis_mode {
@@ -1536,7 +3190,8 @@ pub(super) fn plan_chart_split_merge(
                             direction,
                             parent_group_idx: group.parent_group_idx,
                             card_group_idx: card_idx,
-                            parent_rect: *parent_rect,
+                            parent_rect,
+                            parent_radius,
                             card_rect: card_geom.rect,
                         });
                     }
@@ -1550,7 +3205,7 @@ pub(super) fn plan_chart_split_merge(
                 parent_grp.target.clone(),
                 TrackedParentLabel {
                     direction,
-                    parent_rect: *parent_rect,
+                    parent_rect,
                     children_union_rect,
                     has_leader: leaders_one.contains(&parent_grp.target),
                     paired_label_group_idx: single_labels_one.get(&parent_grp.target).copied(),
@@ -1604,50 +3259,7 @@ pub(super) fn plan_chart_split_merge(
 // ============================================================================
 
 fn clamp_per_corner_radii(w: f64, h: f64, radii: [f64; 4]) -> [f32; 4] {
-    let mut r = [
-        if radii[0].is_finite() {
-            radii[0].max(0.0)
-        } else {
-            0.0
-        },
-        if radii[1].is_finite() {
-            radii[1].max(0.0)
-        } else {
-            0.0
-        },
-        if radii[2].is_finite() {
-            radii[2].max(0.0)
-        } else {
-            0.0
-        },
-        if radii[3].is_finite() {
-            radii[3].max(0.0)
-        } else {
-            0.0
-        },
-    ];
-    let mut f = 1.0_f64;
-    let top = r[0] + r[1];
-    if top > 0.0 {
-        f = f.min(w / top);
-    }
-    let bot = r[3] + r[2];
-    if bot > 0.0 {
-        f = f.min(w / bot);
-    }
-    let left = r[0] + r[3];
-    if left > 0.0 {
-        f = f.min(h / left);
-    }
-    let right = r[1] + r[2];
-    if right > 0.0 {
-        f = f.min(h / right);
-    }
-    let scale = f.clamp(0.0, 1.0);
-    for val in &mut r {
-        *val *= scale;
-    }
-    [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]
+    clamp_per_corner_radii_f64(w, h, radii).map(|v| v as f32)
 }
 
 /// Builds a closed per-corner rounded rectangle path `[tl, tr, br, bl]` with CSS/Skia proportional
@@ -2151,6 +3763,723 @@ fn paint_slice_strokes(
     }
 }
 
+struct ContourSliceStrokeArgs<'a> {
+    base_scale: f32,
+    morphed_pts: &'a [(f64, f64)],
+    edge_is_outer: &'a [bool; CONTOUR_SAMPLE_COUNT],
+    closed_path: &'a Path,
+    stroke_p: Option<ChartStroke>,
+    stroke_c: Option<ChartStroke>,
+    op_a: f64,
+    op_b: f64,
+    p_geom: f64,
+    p_color: f64,
+}
+
+fn paint_contour_slice_strokes(
+    target: &mut RenderTarget<'_>,
+    args: ContourSliceStrokeArgs<'_>,
+) -> Result<(), F10Error> {
+    match (args.stroke_p, args.stroke_c) {
+        (None, None) => Ok(()),
+        (None, Some(sc)) => paint_morphed_path_surface(
+            target,
+            args.base_scale,
+            args.closed_path,
+            PathSurfaceStyle {
+                fill_a: None,
+                stroke_a: None,
+                op_a: args.op_a,
+                fill_b: None,
+                stroke_b: Some(sc),
+                op_b: args.op_b,
+                p_geom: args.p_geom,
+                p_color: args.p_color,
+            },
+        ),
+        (Some(sp), None) => {
+            if let Some(outer_path) =
+                build_masked_contour_border_path(args.morphed_pts, args.edge_is_outer, true)
+            {
+                paint_morphed_path_surface(
+                    target,
+                    args.base_scale,
+                    &outer_path,
+                    PathSurfaceStyle {
+                        fill_a: None,
+                        stroke_a: Some(sp),
+                        op_a: args.op_a,
+                        fill_b: None,
+                        stroke_b: None,
+                        op_b: args.op_b,
+                        p_geom: args.p_geom,
+                        p_color: args.p_color,
+                    },
+                )?;
+            }
+            Ok(())
+        }
+        (Some(sp), Some(sc)) => {
+            if let Some(outer_path) =
+                build_masked_contour_border_path(args.morphed_pts, args.edge_is_outer, true)
+            {
+                paint_morphed_path_surface(
+                    target,
+                    args.base_scale,
+                    &outer_path,
+                    PathSurfaceStyle {
+                        fill_a: None,
+                        stroke_a: Some(sp),
+                        op_a: args.op_a,
+                        fill_b: None,
+                        stroke_b: Some(sc),
+                        op_b: args.op_b,
+                        p_geom: args.p_geom,
+                        p_color: args.p_color,
+                    },
+                )?;
+            }
+            if let Some(inner_path) =
+                build_masked_contour_border_path(args.morphed_pts, args.edge_is_outer, false)
+            {
+                paint_morphed_path_surface(
+                    target,
+                    args.base_scale,
+                    &inner_path,
+                    PathSurfaceStyle {
+                        fill_a: None,
+                        stroke_a: None,
+                        op_a: args.op_a,
+                        fill_b: None,
+                        stroke_b: Some(sc),
+                        op_b: args.op_b,
+                        p_geom: args.p_geom,
+                        p_color: args.p_color,
+                    },
+                )?;
+            }
+            Ok(())
+        }
+    }
+}
+
+struct ResolvedContourSlice {
+    morphed_pts: Vec<(f64, f64)>,
+    edge_is_outer: [bool; CONTOUR_SAMPLE_COUNT],
+    fill_path: Path,
+    fill_c: Option<Rgba>,
+    stroke_c: Option<ChartStroke>,
+    op_c: f64,
+}
+
+fn compute_slice_px_subrect(
+    fill_path: &Path,
+    pad_pt: f32,
+    off_ts: Transform,
+    lw: u32,
+    lh: u32,
+) -> Option<(usize, usize, usize, usize)> {
+    let b = fill_path.bounds();
+    let padded = [
+        b.left() - pad_pt,
+        b.top() - pad_pt,
+        b.right() + pad_pt,
+        b.bottom() + pad_pt,
+    ];
+    let [min_x, min_y, max_x, max_y] = transform_bbox_corners(off_ts, padded)?;
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return None;
+    }
+    let lw_f = lw as f32;
+    let lh_f = lh as f32;
+    let sx0 = (min_x.floor() - 2.0).clamp(0.0, lw_f) as usize;
+    let sy0 = (min_y.floor() - 2.0).clamp(0.0, lh_f) as usize;
+    let sx1 = (max_x.ceil() + 2.0).clamp(0.0, lw_f) as usize;
+    let sy1 = (max_y.ceil() + 2.0).clamp(0.0, lh_f) as usize;
+    (sx1 > sx0 && sy1 > sy0).then_some((sx0, sy0, sx1, sy1))
+}
+
+fn clear_mask_subrect(mask: &mut Mask, rect: (usize, usize, usize, usize)) {
+    let (x0, y0, x1, y1) = rect;
+    let stride = mask.width() as usize;
+    let data = mask.data_mut();
+    for y in y0..y1 {
+        let start = y * stride + x0;
+        let end = y * stride + x1;
+        if let Some(row) = data.get_mut(start..end) {
+            row.fill(0);
+        }
+    }
+}
+
+fn accumulate_mask_fill_slice(
+    mask: &Mask,
+    rect: (usize, usize, usize, usize),
+    color: Rgba,
+    cov: &mut [u8],
+    acc: &mut [[u16; 4]],
+) {
+    if color.a == 0 {
+        return;
+    }
+    let (sx0, sy0, sx1, sy1) = rect;
+    let stride = mask.width() as usize;
+    let mask_data = mask.data();
+    let a_u32 = u32::from(color.a);
+    let s_pm: [u32; 4] = [
+        u32::from(color.r) * a_u32,
+        u32::from(color.g) * a_u32,
+        u32::from(color.b) * a_u32,
+        a_u32 * 255,
+    ];
+
+    for y in sy0..sy1 {
+        let row_off = y * stride;
+        for x in sx0..sx1 {
+            let idx = row_off + x;
+            let (Some(&g_s), Some(cov_slot), Some(acc_slot)) =
+                (mask_data.get(idx), cov.get_mut(idx), acc.get_mut(idx))
+            else {
+                continue;
+            };
+            if g_s == 0 {
+                continue;
+            }
+            let g_d = *cov_slot;
+            let g_ov = (u32::from(g_d) + u32::from(g_s)).saturating_sub(255);
+            if g_ov > 0 && g_d > 0 {
+                let denom = u32::from(g_d) * 255;
+                let keep = denom.saturating_sub(g_ov * a_u32);
+                let denom_u64 = u64::from(denom);
+                let half = u64::from(denom / 2);
+                let keep_u64 = u64::from(keep);
+                for ch in acc_slot.iter_mut() {
+                    *ch = ((u64::from(*ch) * keep_u64 + half) / denom_u64) as u16;
+                }
+            }
+            let g_s_u32 = u32::from(g_s);
+            for (ch, &sp) in acc_slot.iter_mut().zip(s_pm.iter()) {
+                let add = (g_s_u32 * sp + 127) / 255;
+                *ch = (u32::from(*ch) + add).min(65_025) as u16;
+            }
+            *cov_slot = g_d.saturating_add(g_s);
+        }
+    }
+}
+
+fn finalize_acc_to_pixmap(acc: &[[u16; 4]], off_pm: &mut Pixmap) {
+    for (dst, a) in off_pm.pixels_mut().iter_mut().zip(acc.iter()) {
+        if a[3] == 0 {
+            continue;
+        }
+        let out_a = ((u32::from(a[3]) + 127) / 255).min(255) as u8;
+        if out_a == 0 {
+            continue;
+        }
+        let out_a_u32 = u32::from(out_a);
+        let out_r = ((u32::from(a[0]) + 127) / 255).min(out_a_u32) as u8;
+        let out_g = ((u32::from(a[1]) + 127) / 255).min(out_a_u32) as u8;
+        let out_b = ((u32::from(a[2]) + 127) / 255).min(out_a_u32) as u8;
+        if let Some(pm) = PremultipliedColorU8::from_rgba(out_r, out_g, out_b, out_a) {
+            *dst = pm;
+        }
+    }
+}
+
+struct ModeCArgs<'a> {
+    base_scale: f32,
+    off_ts: Transform,
+    lw: u32,
+    lh: u32,
+    op_parent: f64,
+    fill_p: Option<Rgba>,
+    stroke_p: Option<ChartStroke>,
+    p_split: f64,
+    t_split: f64,
+    resolved_slices: &'a [ResolvedContourSlice],
+}
+
+fn accumulate_contour_mode_c(
+    args: &ModeCArgs<'_>,
+    mask: &mut Mask,
+    mask_pool: &mut crate::compiler::emit::raster::paint::MaskPool,
+    cov: &mut [u8],
+    acc: &mut [[u16; 4]],
+) -> Result<(), F10Error> {
+    let stride = args.lw as usize;
+    let mut dirty_rect: Option<(usize, usize, usize, usize)> = None;
+
+    for s in args.resolved_slices {
+        let op_slice = lerp_f64(args.op_parent, s.op_c, args.t_split);
+        if !op_slice.is_finite() || op_slice <= 0.0 {
+            continue;
+        }
+        let op_255 = (op_slice.clamp(0.0, 1.0) * 255.0).round() as u32;
+        if op_255 == 0 {
+            continue;
+        }
+        let t_sub_slice = if args.op_parent.to_bits() == s.op_c.to_bits() {
+            args.t_split
+        } else {
+            ((args.t_split * s.op_c) / op_slice).clamp(0.0, 1.0)
+        };
+        let fill_color = if args.fill_p.is_some() || s.fill_c.is_some() {
+            lerp_premul_rgba_weighted(
+                args.fill_p.unwrap_or(TRANSPARENT_RGBA),
+                1.0,
+                s.fill_c.unwrap_or(TRANSPARENT_RGBA),
+                1.0,
+                t_sub_slice,
+            )
+        } else {
+            TRANSPARENT_RGBA
+        };
+        let has_slice_fill = fill_color.a > 0;
+        let has_slice_stroke = args.stroke_p.is_some() || s.stroke_c.is_some();
+        if !has_slice_fill && !has_slice_stroke {
+            continue;
+        }
+
+        let slice_max_w = args
+            .stroke_p
+            .map_or(0.0_f32, |st| st.width.get())
+            .max(s.stroke_c.map_or(0.0_f32, |st| st.width.get()));
+        let slice_pad = if has_slice_stroke {
+            slice_max_w * 5.0 + 1.0
+        } else {
+            0.0
+        };
+        let Some((sx0, sy0, sx1, sy1)) =
+            compute_slice_px_subrect(&s.fill_path, slice_pad, args.off_ts, args.lw, args.lh)
+        else {
+            continue;
+        };
+        let sw = (sx1 - sx0) as u32;
+        let sh = (sy1 - sy0) as u32;
+        let mut slice_pm = Pixmap::new(sw, sh).ok_or_else(|| F10Error::RasterEmitFailed {
+            reason: format!("failed to allocate contour split slice pixmap ({sw}x{sh})"),
+        })?;
+        let slice_ts =
+            Transform::from_translate(-(sx0 as f32), -(sy0 as f32)).pre_concat(args.off_ts);
+        {
+            let mut slice_t = RenderTarget::with_transform(
+                &mut slice_pm,
+                mask_pool,
+                args.base_scale,
+                slice_ts,
+                false,
+            );
+            if has_slice_fill {
+                let paint = solid_paint(fill_color);
+                slice_t.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
+            }
+            let stroke_res = if has_slice_stroke {
+                paint_contour_slice_strokes(
+                    &mut slice_t,
+                    ContourSliceStrokeArgs {
+                        base_scale: args.base_scale,
+                        morphed_pts: &s.morphed_pts,
+                        edge_is_outer: &s.edge_is_outer,
+                        closed_path: &s.fill_path,
+                        stroke_p: args.stroke_p,
+                        stroke_c: s.stroke_c,
+                        op_a: 1.0,
+                        op_b: 1.0,
+                        p_geom: args.p_split,
+                        p_color: t_sub_slice,
+                    },
+                )
+            } else {
+                Ok(())
+            };
+            slice_t.finish();
+            stroke_res?;
+        }
+
+        if has_slice_fill {
+            if let Some(prev) = dirty_rect {
+                clear_mask_subrect(mask, prev);
+            }
+            mask.fill_path(&s.fill_path, FillRule::Winding, true, args.off_ts);
+            dirty_rect = Some((sx0, sy0, sx1, sy1));
+        }
+
+        let mask_data = mask.data();
+        let slice_pixels = slice_pm.pixels();
+        let sw_usize = sw as usize;
+        for ly in 0..(sh as usize) {
+            let dst_row = (sy0 + ly) * stride;
+            let src_row = ly * sw_usize;
+            for lx in 0..sw_usize {
+                let Some(pm) = slice_pixels.get(src_row + lx) else {
+                    continue;
+                };
+                let pm_a = pm.alpha();
+                if pm_a == 0 {
+                    continue;
+                }
+                let idx = dst_row + sx0 + lx;
+                let (Some(cov_slot), Some(acc_slot)) = (cov.get_mut(idx), acc.get_mut(idx)) else {
+                    continue;
+                };
+                let g_fill = if has_slice_fill {
+                    mask_data.get(idx).copied().unwrap_or(0)
+                } else {
+                    0
+                };
+                let g_s = g_fill.max(pm_a);
+                let src_pm: [u32; 4] = [
+                    u32::from(pm.red()) * op_255,
+                    u32::from(pm.green()) * op_255,
+                    u32::from(pm.blue()) * op_255,
+                    u32::from(pm_a) * op_255,
+                ];
+                let g_d = *cov_slot;
+                let g_ov = (u32::from(g_d) + u32::from(g_s)).saturating_sub(255);
+                if g_ov > 0 && g_d > 0 {
+                    let denom = u64::from(g_d) * u64::from(g_s) * 255;
+                    let numer_mul = denom.saturating_sub(u64::from(g_ov) * u64::from(src_pm[3]));
+                    let half = denom / 2;
+                    for ch in acc_slot.iter_mut() {
+                        *ch = ((u64::from(*ch) * numer_mul + half) / denom) as u16;
+                    }
+                }
+                for (ch, &sp) in acc_slot.iter_mut().zip(src_pm.iter()) {
+                    *ch = (u32::from(*ch) + sp).min(65_025) as u16;
+                }
+                *cov_slot = g_d.saturating_add(g_s);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+struct ContourGroupRenderArgs<'a> {
+    base_scale: f32,
+    op_parent: f64,
+    parent_fill: Option<Rgba>,
+    parent_stroke: Option<ChartStroke>,
+    slices: &'a [ContourSplitSlice],
+    targets_pairwise_disjoint: bool,
+    p_split: f64,
+    t_split: f64,
+}
+
+fn render_contour_split_group(
+    ct: &mut RenderTarget<'_>,
+    args: &ContourGroupRenderArgs<'_>,
+) -> Result<(), F10Error> {
+    let fill_p = args.parent_fill.filter(|c| c.a > 0);
+    let stroke_p = args
+        .parent_stroke
+        .filter(|s| s.color.a > 0 && s.width.is_positive());
+
+    let mut resolved_slices: Vec<ResolvedContourSlice> = Vec::with_capacity(args.slices.len());
+    let mut any_fill = fill_p.is_some();
+    let mut any_stroke = stroke_p.is_some();
+    let mut max_stroke_w = stroke_p.map_or(0.0_f32, |s| s.width.get());
+
+    for slice in args.slices {
+        if slice.start_points.len() != CONTOUR_SAMPLE_COUNT
+            || slice.target_points.len() != CONTOUR_SAMPLE_COUNT
+            || slice.cyclic_shift >= CONTOUR_SAMPLE_COUNT
+        {
+            continue;
+        }
+        let Some((tail_b, head_b)) = slice.target_points.split_at_checked(slice.cyclic_shift)
+        else {
+            continue;
+        };
+        let mut morphed_pts = Vec::with_capacity(CONTOUR_SAMPLE_COUNT);
+        let mut all_finite = true;
+        for (&(ax, ay), &(bx, by)) in slice
+            .start_points
+            .iter()
+            .zip(head_b.iter().chain(tail_b.iter()))
+        {
+            let x = lerp_f64(ax, bx, args.p_split);
+            let y = lerp_f64(ay, by, args.p_split);
+            if !(x as f32).is_finite() || !(y as f32).is_finite() {
+                all_finite = false;
+                break;
+            }
+            morphed_pts.push((x, y));
+        }
+        if !all_finite || morphed_pts.len() != CONTOUR_SAMPLE_COUNT {
+            continue;
+        }
+        let mut pb = PathBuilder::new();
+        let Some(&(x0, y0)) = morphed_pts.first() else {
+            continue;
+        };
+        pb.move_to(x0 as f32, y0 as f32);
+        if let Some(rest) = morphed_pts.get(1..) {
+            for &(x, y) in rest {
+                pb.line_to(x as f32, y as f32);
+            }
+        }
+        pb.close();
+        let Some(fill_path) = pb.finish() else {
+            continue;
+        };
+        let fill_c = slice.fill_c.filter(|c| c.a > 0);
+        let stroke_c = slice
+            .stroke_c
+            .filter(|s| s.color.a > 0 && s.width.is_positive());
+        if fill_c.is_some() {
+            any_fill = true;
+        }
+        if let Some(sc) = stroke_c {
+            any_stroke = true;
+            max_stroke_w = max_stroke_w.max(sc.width.get());
+        }
+        resolved_slices.push(ResolvedContourSlice {
+            morphed_pts,
+            edge_is_outer: slice.edge_is_outer,
+            fill_path,
+            fill_c,
+            stroke_c,
+            op_c: slice.op_c,
+        });
+    }
+
+    let Some(first_slice) = resolved_slices.first() else {
+        return Ok(());
+    };
+    if !any_fill && !any_stroke {
+        return Ok(());
+    }
+
+    let first_op = first_slice.op_c;
+    let uniform_child_op = resolved_slices
+        .iter()
+        .all(|s| s.op_c.to_bits() == first_op.to_bits());
+    let mode_a = uniform_child_op && args.targets_pairwise_disjoint;
+    let mode_c = !mode_a && any_stroke;
+
+    let op_group = if mode_a {
+        let g = lerp_f64(args.op_parent, first_op, args.t_split);
+        if !g.is_finite() || g <= 0.0 {
+            return Ok(());
+        }
+        g
+    } else {
+        1.0
+    };
+
+    let pad = if any_stroke {
+        max_stroke_w * 5.0 + 1.0
+    } else {
+        0.0
+    };
+    let mut bbox_acc = BboxAccum::new();
+    for s in &resolved_slices {
+        let b = s.fill_path.bounds();
+        bbox_acc.include_bbox([
+            b.left() - pad,
+            b.top() - pad,
+            b.right() + pad,
+            b.bottom() + pad,
+        ]);
+    }
+    let Some(page_bbox) = bbox_acc.finish() else {
+        return Ok(());
+    };
+    let Some(px_bounds) = transform_bbox_corners(ct.page_transform(), page_bbox) else {
+        return Ok(());
+    };
+    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(ct, px_bounds)? else {
+        return Ok(());
+    };
+
+    let bytes_per_px: u64 = if mode_c { 18 } else { 14 };
+    let working_bytes = u64::from(lw)
+        .checked_mul(u64::from(lh))
+        .and_then(|px| px.checked_mul(bytes_per_px));
+    let px_count = (lw as usize).checked_mul(lh as usize);
+    if working_bytes.is_none_or(|b| b > MAX_RASTER_CANVAS_BYTES as u64) || px_count.is_none() {
+        return Err(F10Error::RasterEmitFailed {
+            reason: format!(
+                "chart contour split/merge working buffers ({lw}x{lh}, {bytes_per_px} B/px) exceed raster byte limit ({MAX_RASTER_CANVAS_BYTES} bytes)"
+            ),
+        });
+    }
+    let Some(px_count) = px_count else {
+        return Ok(());
+    };
+
+    let off_ts =
+        Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(ct.page_transform());
+    let mut off_pm = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+        reason: format!("failed to allocate chart contour split/merge layer ({lw}x{lh})"),
+    })?;
+
+    if mode_a {
+        // Mode A: hoisted uniform opacity + pairwise-disjoint targets.
+        let t_sub = if args.op_parent.to_bits() == first_op.to_bits() {
+            args.t_split
+        } else {
+            ((args.t_split * first_op) / op_group).clamp(0.0, 1.0)
+        };
+        if any_fill {
+            let mut cov: Vec<u8> = vec![0; px_count];
+            let mut acc: Vec<[u16; 4]> = vec![[0; 4]; px_count];
+            let mut mask = ct.mask_pool.acquire(lw, lh)?;
+            let mut dirty_rect: Option<(usize, usize, usize, usize)> = None;
+            for s in &resolved_slices {
+                if fill_p.is_none() && s.fill_c.is_none() {
+                    continue;
+                }
+                let color_p = lerp_premul_rgba_weighted(
+                    fill_p.unwrap_or(TRANSPARENT_RGBA),
+                    1.0,
+                    s.fill_c.unwrap_or(TRANSPARENT_RGBA),
+                    1.0,
+                    t_sub,
+                );
+                if color_p.a == 0 {
+                    continue;
+                }
+                let Some(rect) = compute_slice_px_subrect(&s.fill_path, 0.0, off_ts, lw, lh) else {
+                    continue;
+                };
+                if let Some(prev) = dirty_rect {
+                    clear_mask_subrect(&mut mask, prev);
+                }
+                mask.fill_path(&s.fill_path, FillRule::Winding, true, off_ts);
+                dirty_rect = Some(rect);
+                accumulate_mask_fill_slice(&mask, rect, color_p, &mut cov, &mut acc);
+            }
+            ct.mask_pool.release(mask);
+            finalize_acc_to_pixmap(&acc, &mut off_pm);
+        }
+
+        if any_stroke {
+            let mut off_t = RenderTarget::with_transform(
+                &mut off_pm,
+                ct.mask_pool,
+                args.base_scale,
+                off_ts,
+                false,
+            );
+            let mut stroke_res = Ok(());
+            for s in &resolved_slices {
+                if let Err(err) = paint_contour_slice_strokes(
+                    &mut off_t,
+                    ContourSliceStrokeArgs {
+                        base_scale: args.base_scale,
+                        morphed_pts: &s.morphed_pts,
+                        edge_is_outer: &s.edge_is_outer,
+                        closed_path: &s.fill_path,
+                        stroke_p,
+                        stroke_c: s.stroke_c,
+                        op_a: 1.0,
+                        op_b: 1.0,
+                        p_geom: args.p_split,
+                        p_color: t_sub,
+                    },
+                ) {
+                    stroke_res = Err(err);
+                    break;
+                }
+            }
+            off_t.finish();
+            stroke_res?;
+        }
+
+        let blit_paint = PixmapPaint {
+            opacity: op_group.clamp(0.0, 1.0) as f32,
+            blend_mode: BlendMode::SourceOver,
+            quality: FilterQuality::Nearest,
+        };
+        ct.pixmap.draw_pixmap(
+            lx0,
+            ly0,
+            off_pm.as_ref(),
+            &blit_paint,
+            Transform::identity(),
+            ct.clips.active(),
+        );
+        return Ok(());
+    }
+
+    if !mode_c {
+        // Mode B: fill-only path with overlapping targets or heterogeneous child opacities.
+        let mut cov: Vec<u8> = vec![0; px_count];
+        let mut acc: Vec<[u16; 4]> = vec![[0; 4]; px_count];
+        let mut mask = ct.mask_pool.acquire(lw, lh)?;
+        let mut dirty_rect: Option<(usize, usize, usize, usize)> = None;
+        for s in &resolved_slices {
+            if fill_p.is_none() && s.fill_c.is_none() {
+                continue;
+            }
+            let color_p = lerp_premul_rgba_weighted(
+                fill_p.unwrap_or(TRANSPARENT_RGBA),
+                args.op_parent,
+                s.fill_c.unwrap_or(TRANSPARENT_RGBA),
+                s.op_c,
+                args.t_split,
+            );
+            if color_p.a == 0 {
+                continue;
+            }
+            let Some(rect) = compute_slice_px_subrect(&s.fill_path, 0.0, off_ts, lw, lh) else {
+                continue;
+            };
+            if let Some(prev) = dirty_rect {
+                clear_mask_subrect(&mut mask, prev);
+            }
+            mask.fill_path(&s.fill_path, FillRule::Winding, true, off_ts);
+            dirty_rect = Some(rect);
+            accumulate_mask_fill_slice(&mask, rect, color_p, &mut cov, &mut acc);
+        }
+        ct.mask_pool.release(mask);
+        finalize_acc_to_pixmap(&acc, &mut off_pm);
+    } else {
+        // Mode C: per-slice atomic fill+stroke compositing for overlapping or heterogeneous stroked contours.
+        let mut cov: Vec<u8> = vec![0; px_count];
+        let mut acc: Vec<[u16; 4]> = vec![[0; 4]; px_count];
+        let mut mask = ct.mask_pool.acquire(lw, lh)?;
+        let mode_c_res = accumulate_contour_mode_c(
+            &ModeCArgs {
+                base_scale: args.base_scale,
+                off_ts,
+                lw,
+                lh,
+                op_parent: args.op_parent,
+                fill_p,
+                stroke_p,
+                p_split: args.p_split,
+                t_split: args.t_split,
+                resolved_slices: &resolved_slices,
+            },
+            &mut mask,
+            ct.mask_pool,
+            &mut cov,
+            &mut acc,
+        );
+        ct.mask_pool.release(mask);
+        mode_c_res?;
+        finalize_acc_to_pixmap(&acc, &mut off_pm);
+    }
+
+    let blit_paint = PixmapPaint {
+        opacity: 1.0,
+        blend_mode: BlendMode::SourceOver,
+        quality: FilterQuality::Nearest,
+    };
+    ct.pixmap.draw_pixmap(
+        lx0,
+        ly0,
+        off_pm.as_ref(),
+        &blit_paint,
+        Transform::identity(),
+        ct.clips.active(),
+    );
+    Ok(())
+}
+
 struct ResolvedRenderSlice {
     rect_p: RectF64,
     radii_p: [f64; 4],
@@ -2178,212 +4507,480 @@ pub(super) fn render_split_merge_group(
     let Some(parent_grp) = ext_one.groups.get(group.parent_group_idx) else {
         return Ok(());
     };
-    let Some(parent_geom) = single_rect_prim(parent_grp) else {
-        return Ok(());
-    };
 
-    let SplitGeometryPlan::Rect {
-        parent_rect: _,
-        slices,
-        all_guillotine,
-    } = &group.geometry;
-    if slices.is_empty() {
-        return Ok(());
-    }
-
-    let child_indices: Vec<usize> = slices.iter().map(|s| s.child_group_idx).collect();
-    let clip = resolve_split_merge_clip(
-        parent_grp,
-        &child_indices,
-        ext_many,
-        pre_one,
-        pre_many,
-        ext_one.viewport_bbox,
-        p_split,
-    );
-    let clip_opt = match clip {
-        ResolvedGroupClip::Unclipped => None,
-        ResolvedGroupClip::ClippedOut => return Ok(()),
-        ResolvedGroupClip::Rect(r) => Some(r),
-    };
-
-    let op_parent = parent_grp.opacity;
-    let fill_p = parent_geom.fill.filter(|c| c.a > 0);
-    let stroke_p = parent_geom
-        .stroke
-        .filter(|s| s.color.a > 0 && s.width.is_positive());
-
-    with_optional_clip_rect(target, clip_opt, |ct| {
-        // Fast path for N == 1: canonical direct `morph_rect_pair_with_horiz_override`.
-        if let [slice] = slices.as_slice() {
-            let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) else {
-                return Ok(());
-            };
-            let (Some(&ga), Some(&gb)) = (parent_grp.geoms.first(), child_grp.geoms.first()) else {
-                return Ok(());
-            };
-            return morph_rect_pair_with_horiz_override(
-                ct,
-                &PrimPairArgs {
-                    base_scale: ctx.base_scale,
-                    ga,
-                    op_a: op_parent,
-                    gb,
-                    op_b: child_grp.opacity,
-                    p_geom: p_split,
-                    p_color: t_split,
-                },
-                None,
+    match &group.geometry {
+        SplitGeometryPlan::SingleContourFallback {
+            child_group_idx, ..
+        } => {
+            let clip = resolve_split_merge_clip(
+                parent_grp,
+                &[*child_group_idx],
+                ext_many,
+                pre_one,
+                pre_many,
+                ext_one.viewport_bbox,
+                p_split,
             );
+            let clip_opt = match clip {
+                ResolvedGroupClip::Unclipped => None,
+                ResolvedGroupClip::ClippedOut => return Ok(()),
+                ResolvedGroupClip::Rect(r) => Some(r),
+            };
+            with_optional_clip_rect(target, clip_opt, |ct| {
+                let Some(child_grp) = ext_many.groups.get(*child_group_idx) else {
+                    return Ok(());
+                };
+                let (Some(&ga), Some(&gb)) = (parent_grp.geoms.first(), child_grp.geoms.first())
+                else {
+                    return Ok(());
+                };
+                morph_primitive_pair(
+                    ct,
+                    PrimPairArgs {
+                        base_scale: ctx.base_scale,
+                        ga,
+                        op_a: parent_grp.opacity,
+                        gb,
+                        op_b: child_grp.opacity,
+                        p_geom: p_split,
+                        p_color: t_split,
+                    },
+                )
+            })
         }
+        SplitGeometryPlan::Contour {
+            parent_fill,
+            parent_stroke,
+            slices,
+            targets_pairwise_disjoint,
+            ..
+        } => {
+            if slices.is_empty() {
+                return Ok(());
+            }
+            let child_indices: Vec<usize> = slices.iter().map(|s| s.child_group_idx).collect();
+            let clip = resolve_split_merge_clip(
+                parent_grp,
+                &child_indices,
+                ext_many,
+                pre_one,
+                pre_many,
+                ext_one.viewport_bbox,
+                p_split,
+            );
+            let clip_opt = match clip {
+                ResolvedGroupClip::Unclipped => None,
+                ResolvedGroupClip::ClippedOut => return Ok(()),
+                ResolvedGroupClip::Rect(r) => Some(r),
+            };
+            with_optional_clip_rect(target, clip_opt, |ct| {
+                render_contour_split_group(
+                    ct,
+                    &ContourGroupRenderArgs {
+                        base_scale: ctx.base_scale,
+                        op_parent: parent_grp.opacity,
+                        parent_fill: *parent_fill,
+                        parent_stroke: *parent_stroke,
+                        slices,
+                        targets_pairwise_disjoint: *targets_pairwise_disjoint,
+                        p_split,
+                        t_split,
+                    },
+                )
+            })
+        }
+        SplitGeometryPlan::Rect {
+            parent_rect: _,
+            slices,
+            all_guillotine,
+        } => {
+            let Some(parent_geom) = single_rect_prim(parent_grp) else {
+                return Ok(());
+            };
+            if slices.is_empty() {
+                return Ok(());
+            }
 
-        let mut resolved_slices: Vec<ResolvedRenderSlice> = Vec::with_capacity(slices.len());
-        let mut any_fill = fill_p.is_some();
-        let mut any_stroke = stroke_p.is_some();
-        let mut max_stroke_w = stroke_p.map_or(0.0_f32, |s| s.width.get());
+            let child_indices: Vec<usize> = slices.iter().map(|s| s.child_group_idx).collect();
+            let clip = resolve_split_merge_clip(
+                parent_grp,
+                &child_indices,
+                ext_many,
+                pre_one,
+                pre_many,
+                ext_one.viewport_bbox,
+                p_split,
+            );
+            let clip_opt = match clip {
+                ResolvedGroupClip::Unclipped => None,
+                ResolvedGroupClip::ClippedOut => return Ok(()),
+                ResolvedGroupClip::Rect(r) => Some(r),
+            };
 
-        for slice in slices {
-            let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) else {
-                continue;
-            };
-            let Some(child_geom) = single_rect_prim(child_grp) else {
-                continue;
-            };
-            let rect_p = RectF64::lerp(slice.start_rect, slice.target_rect, p_split);
-            let r_p = parent_geom.radius;
-            let r_c = child_geom.radius;
-            let start_tl = if slice.outer.top && slice.outer.left {
-                r_p
-            } else {
-                0.0
-            };
-            let start_tr = if slice.outer.top && slice.outer.right {
-                r_p
-            } else {
-                0.0
-            };
-            let start_br = if slice.outer.bottom && slice.outer.right {
-                r_p
-            } else {
-                0.0
-            };
-            let start_bl = if slice.outer.bottom && slice.outer.left {
-                r_p
-            } else {
-                0.0
-            };
-            let radii_p = [
-                lerp_f64(start_tl, r_c, p_split),
-                lerp_f64(start_tr, r_c, p_split),
-                lerp_f64(start_br, r_c, p_split),
-                lerp_f64(start_bl, r_c, p_split),
-            ];
-            let Some(fill_path) = per_corner_rounded_rect_path(rect_p, radii_p) else {
-                continue;
-            };
-            let fill_c = child_geom.fill.filter(|c| c.a > 0);
-            let stroke_c = child_geom
+            let op_parent = parent_grp.opacity;
+            let fill_p = parent_geom.fill.filter(|c| c.a > 0);
+            let stroke_p = parent_geom
                 .stroke
                 .filter(|s| s.color.a > 0 && s.width.is_positive());
-            if fill_c.is_some() {
-                any_fill = true;
-            }
-            if let Some(sc) = stroke_c {
-                any_stroke = true;
-                max_stroke_w = max_stroke_w.max(sc.width.get());
-            }
-            resolved_slices.push(ResolvedRenderSlice {
-                rect_p,
-                radii_p,
-                outer: slice.outer,
-                fill_path,
-                fill_c,
-                stroke_c,
-                op_c: child_grp.opacity,
-            });
-        }
 
-        let Some(first_slice) = resolved_slices.first() else {
-            return Ok(());
-        };
-        if !any_fill && !any_stroke {
-            return Ok(());
-        }
-
-        if *all_guillotine {
-            let first_op = first_slice.op_c;
-            let uniform_child_op = resolved_slices
-                .iter()
-                .all(|s| s.op_c.to_bits() == first_op.to_bits());
-
-            if uniform_child_op {
-                let op_group = lerp_f64(op_parent, first_op, t_split);
-                if !op_group.is_finite() || op_group <= 0.0 {
-                    return Ok(());
-                }
-                let t_sub = if op_parent.to_bits() == first_op.to_bits() {
-                    t_split
-                } else {
-                    ((t_split * first_op) / op_group).clamp(0.0, 1.0)
-                };
-
-                let pad = if any_stroke {
-                    max_stroke_w * 5.0 + 1.0
-                } else {
-                    0.0
-                };
-                let mut acc = BboxAccum::new();
-                for s in &resolved_slices {
-                    let b = s.rect_p.to_bbox_f32();
-                    acc.include_bbox([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]);
-                }
-                let Some(page_bbox) = acc.finish() else {
-                    return Ok(());
-                };
-                let Some(px_bounds) = transform_bbox_corners(ct.page_transform(), page_bbox) else {
-                    return Ok(());
-                };
-                let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(ct, px_bounds)? else {
-                    return Ok(());
-                };
-                let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-                    .pre_concat(ct.page_transform());
-                let mut off_pm = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate chart split/merge layer ({lw}x{lh})"),
-                })?;
-
-                {
-                    let mut off_t = RenderTarget::with_transform(
-                        &mut off_pm,
-                        ct.mask_pool,
-                        ctx.base_scale,
-                        off_ts,
-                        false,
+            with_optional_clip_rect(target, clip_opt, |ct| {
+                // Fast path for N == 1: canonical direct `morph_rect_pair_with_horiz_override`.
+                if let [slice] = slices.as_slice() {
+                    let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) else {
+                        return Ok(());
+                    };
+                    let (Some(&ga), Some(&gb)) =
+                        (parent_grp.geoms.first(), child_grp.geoms.first())
+                    else {
+                        return Ok(());
+                    };
+                    return morph_rect_pair_with_horiz_override(
+                        ct,
+                        &PrimPairArgs {
+                            base_scale: ctx.base_scale,
+                            ga,
+                            op_a: op_parent,
+                            gb,
+                            op_b: child_grp.opacity,
+                            p_geom: p_split,
+                            p_color: t_split,
+                        },
+                        None,
                     );
-                    let mut res = Ok(());
-                    if any_fill {
+                }
+
+                let mut resolved_slices: Vec<ResolvedRenderSlice> =
+                    Vec::with_capacity(slices.len());
+                let mut any_fill = fill_p.is_some();
+                let mut any_stroke = stroke_p.is_some();
+                let mut max_stroke_w = stroke_p.map_or(0.0_f32, |s| s.width.get());
+
+                for slice in slices {
+                    let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) else {
+                        continue;
+                    };
+                    let Some(child_geom) = single_rect_prim(child_grp) else {
+                        continue;
+                    };
+                    let rect_p = RectF64::lerp(slice.start_rect, slice.target_rect, p_split);
+                    let r_p = parent_geom.radius;
+                    let r_c = child_geom.radius;
+                    let start_tl = if slice.outer.top && slice.outer.left {
+                        r_p
+                    } else {
+                        0.0
+                    };
+                    let start_tr = if slice.outer.top && slice.outer.right {
+                        r_p
+                    } else {
+                        0.0
+                    };
+                    let start_br = if slice.outer.bottom && slice.outer.right {
+                        r_p
+                    } else {
+                        0.0
+                    };
+                    let start_bl = if slice.outer.bottom && slice.outer.left {
+                        r_p
+                    } else {
+                        0.0
+                    };
+                    let radii_p = [
+                        lerp_f64(start_tl, r_c, p_split),
+                        lerp_f64(start_tr, r_c, p_split),
+                        lerp_f64(start_br, r_c, p_split),
+                        lerp_f64(start_bl, r_c, p_split),
+                    ];
+                    let Some(fill_path) = per_corner_rounded_rect_path(rect_p, radii_p) else {
+                        continue;
+                    };
+                    let fill_c = child_geom.fill.filter(|c| c.a > 0);
+                    let stroke_c = child_geom
+                        .stroke
+                        .filter(|s| s.color.a > 0 && s.width.is_positive());
+                    if fill_c.is_some() {
+                        any_fill = true;
+                    }
+                    if let Some(sc) = stroke_c {
+                        any_stroke = true;
+                        max_stroke_w = max_stroke_w.max(sc.width.get());
+                    }
+                    resolved_slices.push(ResolvedRenderSlice {
+                        rect_p,
+                        radii_p,
+                        outer: slice.outer,
+                        fill_path,
+                        fill_c,
+                        stroke_c,
+                        op_c: child_grp.opacity,
+                    });
+                }
+
+                let Some(first_slice) = resolved_slices.first() else {
+                    return Ok(());
+                };
+                if !any_fill && !any_stroke {
+                    return Ok(());
+                }
+
+                if *all_guillotine {
+                    let first_op = first_slice.op_c;
+                    let uniform_child_op = resolved_slices
+                        .iter()
+                        .all(|s| s.op_c.to_bits() == first_op.to_bits());
+
+                    if uniform_child_op {
+                        let op_group = lerp_f64(op_parent, first_op, t_split);
+                        if !op_group.is_finite() || op_group <= 0.0 {
+                            return Ok(());
+                        }
+                        let t_sub = if op_parent.to_bits() == first_op.to_bits() {
+                            t_split
+                        } else {
+                            ((t_split * first_op) / op_group).clamp(0.0, 1.0)
+                        };
+
+                        let pad = if any_stroke {
+                            max_stroke_w * 5.0 + 1.0
+                        } else {
+                            0.0
+                        };
+                        let mut acc = BboxAccum::new();
                         for s in &resolved_slices {
-                            if fill_p.is_none() && s.fill_c.is_none() {
-                                continue;
+                            let b = s.rect_p.to_bbox_f32();
+                            acc.include_bbox([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]);
+                        }
+                        let Some(page_bbox) = acc.finish() else {
+                            return Ok(());
+                        };
+                        let Some(px_bounds) =
+                            transform_bbox_corners(ct.page_transform(), page_bbox)
+                        else {
+                            return Ok(());
+                        };
+                        let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(ct, px_bounds)?
+                        else {
+                            return Ok(());
+                        };
+                        let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
+                            .pre_concat(ct.page_transform());
+                        let mut off_pm =
+                            Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                                reason: format!(
+                                    "failed to allocate chart split/merge layer ({lw}x{lh})"
+                                ),
+                            })?;
+
+                        {
+                            let mut off_t = RenderTarget::with_transform(
+                                &mut off_pm,
+                                ct.mask_pool,
+                                ctx.base_scale,
+                                off_ts,
+                                false,
+                            );
+                            let mut res = Ok(());
+                            if any_fill {
+                                for s in &resolved_slices {
+                                    if fill_p.is_none() && s.fill_c.is_none() {
+                                        continue;
+                                    }
+                                    let color_p = lerp_premul_rgba_weighted(
+                                        fill_p.unwrap_or(TRANSPARENT_RGBA),
+                                        1.0,
+                                        s.fill_c.unwrap_or(TRANSPARENT_RGBA),
+                                        1.0,
+                                        t_sub,
+                                    );
+                                    if color_p.a > 0 {
+                                        let mut paint = solid_paint(color_p);
+                                        paint.blend_mode = BlendMode::Plus;
+                                        off_t.fill_path_in_page(
+                                            &s.fill_path,
+                                            &paint,
+                                            FillRule::Winding,
+                                        );
+                                    }
+                                }
                             }
+                            if any_stroke {
+                                for s in &resolved_slices {
+                                    if let Err(err) = paint_slice_strokes(
+                                        &mut off_t,
+                                        SliceStrokeArgs {
+                                            base_scale: ctx.base_scale,
+                                            rect_p: s.rect_p,
+                                            radii_p: s.radii_p,
+                                            outer: s.outer,
+                                            closed_path: &s.fill_path,
+                                            stroke_p,
+                                            stroke_c: s.stroke_c,
+                                            op_a: 1.0,
+                                            op_b: 1.0,
+                                            p_geom: p_split,
+                                            p_color: t_sub,
+                                        },
+                                    ) {
+                                        res = Err(err);
+                                        break;
+                                    }
+                                }
+                            }
+                            off_t.finish();
+                            res?;
+                        }
+
+                        let blit_paint = PixmapPaint {
+                            opacity: op_group.clamp(0.0, 1.0) as f32,
+                            blend_mode: BlendMode::SourceOver,
+                            quality: FilterQuality::Nearest,
+                        };
+                        ct.pixmap.draw_pixmap(
+                            lx0,
+                            ly0,
+                            off_pm.as_ref(),
+                            &blit_paint,
+                            Transform::identity(),
+                            ct.clips.active(),
+                        );
+                        return Ok(());
+                    }
+
+                    // Heterogeneous child opacities (e.g. one segment highlighted at 1.0 while peers dim):
+                    // paint disjoint fills with `BlendMode::Plus` at individual `(op_parent, child_op)`,
+                    // blit at `opacity: 1.0`, then paint strokes onto `ct`.
+                    if any_fill {
+                        let mut acc = BboxAccum::new();
+                        for s in &resolved_slices {
+                            acc.include_bbox(s.rect_p.to_bbox_f32());
+                        }
+                        if let Some(page_bbox) = acc.finish()
+                            && let Some(px_bounds) =
+                                transform_bbox_corners(ct.page_transform(), page_bbox)
+                            && let Some((lx0, ly0, lw, lh)) =
+                                allocate_tight_actor_rect(ct, px_bounds)?
+                        {
+                            let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
+                                .pre_concat(ct.page_transform());
+                            let mut off_pm =
+                        Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                            reason: format!(
+                                "failed to allocate chart split/merge fill layer ({lw}x{lh})"
+                            ),
+                        })?;
+                            {
+                                let mut off_t = RenderTarget::with_transform(
+                                    &mut off_pm,
+                                    ct.mask_pool,
+                                    ctx.base_scale,
+                                    off_ts,
+                                    false,
+                                );
+                                for s in &resolved_slices {
+                                    if fill_p.is_none() && s.fill_c.is_none() {
+                                        continue;
+                                    }
+                                    let color_p = lerp_premul_rgba_weighted(
+                                        fill_p.unwrap_or(TRANSPARENT_RGBA),
+                                        op_parent,
+                                        s.fill_c.unwrap_or(TRANSPARENT_RGBA),
+                                        s.op_c,
+                                        t_split,
+                                    );
+                                    if color_p.a > 0 {
+                                        let mut paint = solid_paint(color_p);
+                                        paint.blend_mode = BlendMode::Plus;
+                                        off_t.fill_path_in_page(
+                                            &s.fill_path,
+                                            &paint,
+                                            FillRule::Winding,
+                                        );
+                                    }
+                                }
+                                off_t.finish();
+                            }
+                            let blit_paint = PixmapPaint {
+                                opacity: 1.0,
+                                blend_mode: BlendMode::SourceOver,
+                                quality: FilterQuality::Nearest,
+                            };
+                            ct.pixmap.draw_pixmap(
+                                lx0,
+                                ly0,
+                                off_pm.as_ref(),
+                                &blit_paint,
+                                Transform::identity(),
+                                ct.clips.active(),
+                            );
+                        }
+                    }
+
+                    if any_stroke {
+                        for s in &resolved_slices {
+                            paint_slice_strokes(
+                                ct,
+                                SliceStrokeArgs {
+                                    base_scale: ctx.base_scale,
+                                    rect_p: s.rect_p,
+                                    radii_p: s.radii_p,
+                                    outer: s.outer,
+                                    closed_path: &s.fill_path,
+                                    stroke_p,
+                                    stroke_c: s.stroke_c,
+                                    op_a: op_parent,
+                                    op_b: s.op_c,
+                                    p_geom: p_split,
+                                    p_color: t_split,
+                                },
+                            )?;
+                        }
+                    }
+                    return Ok(());
+                }
+
+                // Non-guillotine KD-tree fallback: direct `SourceOver` in resting `child_group_idx` order.
+                for s in &resolved_slices {
+                    let op_slice = lerp_f64(op_parent, s.op_c, t_split);
+                    if !op_slice.is_finite() || op_slice <= 0.0 {
+                        continue;
+                    }
+                    let has_fill = fill_p.is_some() || s.fill_c.is_some();
+                    let has_stroke = stroke_p.is_some() || s.stroke_c.is_some();
+                    if !has_fill && !has_stroke {
+                        continue;
+                    }
+
+                    if has_fill && has_stroke && op_slice < 1.0 {
+                        let t_sub_slice = if op_parent.to_bits() == s.op_c.to_bits() {
+                            t_split
+                        } else {
+                            ((t_split * s.op_c) / op_slice).clamp(0.0, 1.0)
+                        };
+                        let max_w = stroke_p
+                            .map_or(0.0_f32, |st| st.width.get())
+                            .max(s.stroke_c.map_or(0.0_f32, |st| st.width.get()));
+                        let pad = max_w * 5.0 + 1.0;
+                        let bounds = s.fill_path.bounds();
+                        let layer_bbox = [
+                            bounds.left() - pad,
+                            bounds.top() - pad,
+                            bounds.right() + pad,
+                            bounds.bottom() + pad,
+                        ];
+                        ct.with_opacity_layer(op_slice.clamp(0.0, 1.0) as f32, layer_bbox, |lt| {
                             let color_p = lerp_premul_rgba_weighted(
                                 fill_p.unwrap_or(TRANSPARENT_RGBA),
                                 1.0,
                                 s.fill_c.unwrap_or(TRANSPARENT_RGBA),
                                 1.0,
-                                t_sub,
+                                t_sub_slice,
                             );
                             if color_p.a > 0 {
-                                let mut paint = solid_paint(color_p);
-                                paint.blend_mode = BlendMode::Plus;
-                                off_t.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
+                                let paint = solid_paint(color_p);
+                                lt.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
                             }
-                        }
-                    }
-                    if any_stroke {
-                        for s in &resolved_slices {
-                            if let Err(err) = paint_slice_strokes(
-                                &mut off_t,
+                            paint_slice_strokes(
+                                lt,
                                 SliceStrokeArgs {
                                     base_scale: ctx.base_scale,
                                     rect_p: s.rect_p,
@@ -2395,66 +4992,12 @@ pub(super) fn render_split_merge_group(
                                     op_a: 1.0,
                                     op_b: 1.0,
                                     p_geom: p_split,
-                                    p_color: t_sub,
+                                    p_color: t_sub_slice,
                                 },
-                            ) {
-                                res = Err(err);
-                                break;
-                            }
-                        }
-                    }
-                    off_t.finish();
-                    res?;
-                }
-
-                let blit_paint = PixmapPaint {
-                    opacity: op_group.clamp(0.0, 1.0) as f32,
-                    blend_mode: BlendMode::SourceOver,
-                    quality: FilterQuality::Nearest,
-                };
-                ct.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    off_pm.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    ct.clips.active(),
-                );
-                return Ok(());
-            }
-
-            // Heterogeneous child opacities (e.g. one segment highlighted at 1.0 while peers dim):
-            // paint disjoint fills with `BlendMode::Plus` at individual `(op_parent, child_op)`,
-            // blit at `opacity: 1.0`, then paint strokes onto `ct`.
-            if any_fill {
-                let mut acc = BboxAccum::new();
-                for s in &resolved_slices {
-                    acc.include_bbox(s.rect_p.to_bbox_f32());
-                }
-                if let Some(page_bbox) = acc.finish()
-                    && let Some(px_bounds) = transform_bbox_corners(ct.page_transform(), page_bbox)
-                    && let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(ct, px_bounds)?
-                {
-                    let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-                        .pre_concat(ct.page_transform());
-                    let mut off_pm =
-                        Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                            reason: format!(
-                                "failed to allocate chart split/merge fill layer ({lw}x{lh})"
-                            ),
+                            )
                         })?;
-                    {
-                        let mut off_t = RenderTarget::with_transform(
-                            &mut off_pm,
-                            ct.mask_pool,
-                            ctx.base_scale,
-                            off_ts,
-                            false,
-                        );
-                        for s in &resolved_slices {
-                            if fill_p.is_none() && s.fill_c.is_none() {
-                                continue;
-                            }
+                    } else {
+                        if has_fill {
                             let color_p = lerp_premul_rgba_weighted(
                                 fill_p.unwrap_or(TRANSPARENT_RGBA),
                                 op_parent,
@@ -2463,146 +5006,34 @@ pub(super) fn render_split_merge_group(
                                 t_split,
                             );
                             if color_p.a > 0 {
-                                let mut paint = solid_paint(color_p);
-                                paint.blend_mode = BlendMode::Plus;
-                                off_t.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
+                                let paint = solid_paint(color_p);
+                                ct.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
                             }
                         }
-                        off_t.finish();
+                        if has_stroke {
+                            paint_slice_strokes(
+                                ct,
+                                SliceStrokeArgs {
+                                    base_scale: ctx.base_scale,
+                                    rect_p: s.rect_p,
+                                    radii_p: s.radii_p,
+                                    outer: s.outer,
+                                    closed_path: &s.fill_path,
+                                    stroke_p,
+                                    stroke_c: s.stroke_c,
+                                    op_a: op_parent,
+                                    op_b: s.op_c,
+                                    p_geom: p_split,
+                                    p_color: t_split,
+                                },
+                            )?;
+                        }
                     }
-                    let blit_paint = PixmapPaint {
-                        opacity: 1.0,
-                        blend_mode: BlendMode::SourceOver,
-                        quality: FilterQuality::Nearest,
-                    };
-                    ct.pixmap.draw_pixmap(
-                        lx0,
-                        ly0,
-                        off_pm.as_ref(),
-                        &blit_paint,
-                        Transform::identity(),
-                        ct.clips.active(),
-                    );
                 }
-            }
-
-            if any_stroke {
-                for s in &resolved_slices {
-                    paint_slice_strokes(
-                        ct,
-                        SliceStrokeArgs {
-                            base_scale: ctx.base_scale,
-                            rect_p: s.rect_p,
-                            radii_p: s.radii_p,
-                            outer: s.outer,
-                            closed_path: &s.fill_path,
-                            stroke_p,
-                            stroke_c: s.stroke_c,
-                            op_a: op_parent,
-                            op_b: s.op_c,
-                            p_geom: p_split,
-                            p_color: t_split,
-                        },
-                    )?;
-                }
-            }
-            return Ok(());
+                Ok(())
+            })
         }
-
-        // Non-guillotine KD-tree fallback: direct `SourceOver` in resting `child_group_idx` order.
-        for s in &resolved_slices {
-            let op_slice = lerp_f64(op_parent, s.op_c, t_split);
-            if !op_slice.is_finite() || op_slice <= 0.0 {
-                continue;
-            }
-            let has_fill = fill_p.is_some() || s.fill_c.is_some();
-            let has_stroke = stroke_p.is_some() || s.stroke_c.is_some();
-            if !has_fill && !has_stroke {
-                continue;
-            }
-
-            if has_fill && has_stroke && op_slice < 1.0 {
-                let t_sub_slice = if op_parent.to_bits() == s.op_c.to_bits() {
-                    t_split
-                } else {
-                    ((t_split * s.op_c) / op_slice).clamp(0.0, 1.0)
-                };
-                let max_w = stroke_p
-                    .map_or(0.0_f32, |st| st.width.get())
-                    .max(s.stroke_c.map_or(0.0_f32, |st| st.width.get()));
-                let pad = max_w * 5.0 + 1.0;
-                let bounds = s.fill_path.bounds();
-                let layer_bbox = [
-                    bounds.left() - pad,
-                    bounds.top() - pad,
-                    bounds.right() + pad,
-                    bounds.bottom() + pad,
-                ];
-                ct.with_opacity_layer(op_slice.clamp(0.0, 1.0) as f32, layer_bbox, |lt| {
-                    let color_p = lerp_premul_rgba_weighted(
-                        fill_p.unwrap_or(TRANSPARENT_RGBA),
-                        1.0,
-                        s.fill_c.unwrap_or(TRANSPARENT_RGBA),
-                        1.0,
-                        t_sub_slice,
-                    );
-                    if color_p.a > 0 {
-                        let paint = solid_paint(color_p);
-                        lt.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
-                    }
-                    paint_slice_strokes(
-                        lt,
-                        SliceStrokeArgs {
-                            base_scale: ctx.base_scale,
-                            rect_p: s.rect_p,
-                            radii_p: s.radii_p,
-                            outer: s.outer,
-                            closed_path: &s.fill_path,
-                            stroke_p,
-                            stroke_c: s.stroke_c,
-                            op_a: 1.0,
-                            op_b: 1.0,
-                            p_geom: p_split,
-                            p_color: t_sub_slice,
-                        },
-                    )
-                })?;
-            } else {
-                if has_fill {
-                    let color_p = lerp_premul_rgba_weighted(
-                        fill_p.unwrap_or(TRANSPARENT_RGBA),
-                        op_parent,
-                        s.fill_c.unwrap_or(TRANSPARENT_RGBA),
-                        s.op_c,
-                        t_split,
-                    );
-                    if color_p.a > 0 {
-                        let paint = solid_paint(color_p);
-                        ct.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
-                    }
-                }
-                if has_stroke {
-                    paint_slice_strokes(
-                        ct,
-                        SliceStrokeArgs {
-                            base_scale: ctx.base_scale,
-                            rect_p: s.rect_p,
-                            radii_p: s.radii_p,
-                            outer: s.outer,
-                            closed_path: &s.fill_path,
-                            stroke_p,
-                            stroke_c: s.stroke_c,
-                            op_a: op_parent,
-                            op_b: s.op_c,
-                            p_geom: p_split,
-                            p_color: t_split,
-                        },
-                    )?;
-                }
-            }
-        }
-        Ok(())
-    })
+    }
 }
 
 /// Renders a `SplitTreemapCard` companion behind `DataPrimaryBody` with atomic fill+stroke fade
@@ -2626,9 +5057,7 @@ pub(super) fn render_split_treemap_card(
     ) else {
         return Ok(());
     };
-    let (Some(parent_geom), Some(card_geom)) =
-        (single_rect_prim(parent_grp), single_rect_prim(card_grp))
-    else {
+    let Some(card_geom) = single_rect_prim(card_grp) else {
         return Ok(());
     };
 
@@ -2662,7 +5091,7 @@ pub(super) fn render_split_treemap_card(
         return Ok(());
     }
     let r_p = clamp_radius(
-        lerp_f64(parent_geom.radius, card_geom.radius, p_split) as f32,
+        lerp_f64(card.parent_radius, card_geom.radius, p_split) as f32,
         rect_p[2],
         rect_p[3],
     );
@@ -3679,5 +6108,469 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    fn test_origin() -> ChartOrigin {
+        ChartOrigin {
+            node_id: crate::id::NodeId::new(0),
+            ox: 20.0,
+            oy: 30.0,
+        }
+    }
+
+    fn make_pt(v: f32) -> Pt {
+        Pt::new("test", v).unwrap()
+    }
+
+    fn make_point(x: f64, y: f64) -> Point {
+        Point {
+            x: make_pt(x as f32),
+            y: make_pt(y as f32),
+        }
+    }
+
+    fn push_test_arc(cmds: &mut Vec<PathCommand>, cx: f64, cy: f64, r: f64, a0: f64, a1: f64) {
+        let frac_pi_2 = std::f64::consts::FRAC_PI_2;
+        let mut stops = vec![a0];
+        if a1 > a0 {
+            let mut k = (a0 / frac_pi_2).floor() as i64 + 1;
+            while (k as f64) * frac_pi_2 <= a0 + 1e-12 {
+                k += 1;
+            }
+            while (k as f64) * frac_pi_2 < a1 - 1e-12 {
+                stops.push((k as f64) * frac_pi_2);
+                k += 1;
+            }
+        } else {
+            let mut k = (a0 / frac_pi_2).ceil() as i64 - 1;
+            while (k as f64) * frac_pi_2 >= a0 - 1e-12 {
+                k -= 1;
+            }
+            while (k as f64) * frac_pi_2 > a1 + 1e-12 {
+                stops.push((k as f64) * frac_pi_2);
+                k -= 1;
+            }
+        }
+        stops.push(a1);
+        for w in stops.windows(2) {
+            let (t0, t1) = (w[0], w[1]);
+            let delta = t1 - t0;
+            let alpha = (4.0 / 3.0) * (0.25 * delta).tan();
+            let (c0, s0) = (t0.cos(), t0.sin());
+            let (c1, s1) = (t1.cos(), t1.sin());
+            let (p0x, p0y) = (cx + r * c0, cy + r * s0);
+            let (p3x, p3y) = (cx + r * c1, cy + r * s1);
+            cmds.push(PathCommand::CubicTo {
+                ctrl1: make_point(p0x - r * alpha * s0, p0y + r * alpha * c0),
+                ctrl2: make_point(p3x + r * alpha * s1, p3y - r * alpha * c1),
+                to: make_point(p3x, p3y),
+            });
+        }
+    }
+
+    fn make_pie_wedge_cmds(cx: f64, cy: f64, r: f64, a0: f64, a1: f64) -> Vec<PathCommand> {
+        let mut cmds = vec![
+            PathCommand::MoveTo(make_point(cx, cy)),
+            PathCommand::LineTo(make_point(cx + r * a0.cos(), cy + r * a0.sin())),
+        ];
+        push_test_arc(&mut cmds, cx, cy, r, a0, a1);
+        cmds.push(PathCommand::Close);
+        cmds
+    }
+
+    fn make_donut_wedge_cmds(
+        cx: f64,
+        cy: f64,
+        r_outer: f64,
+        r_inner: f64,
+        a0: f64,
+        a1: f64,
+    ) -> Vec<PathCommand> {
+        let mut cmds = vec![PathCommand::MoveTo(make_point(
+            cx + r_outer * a0.cos(),
+            cy + r_outer * a0.sin(),
+        ))];
+        push_test_arc(&mut cmds, cx, cy, r_outer, a0, a1);
+        cmds.push(PathCommand::LineTo(make_point(
+            cx + r_inner * a1.cos(),
+            cy + r_inner * a1.sin(),
+        )));
+        push_test_arc(&mut cmds, cx, cy, r_inner, a1, a0);
+        cmds.push(PathCommand::Close);
+        cmds
+    }
+
+    fn make_hollow_donut_cmds(cx: f64, cy: f64, r_outer: f64, r_inner: f64) -> Vec<PathCommand> {
+        let start = -std::f64::consts::FRAC_PI_2;
+        let mut cmds = vec![PathCommand::MoveTo(make_point(cx, cy - r_outer))];
+        push_test_arc(
+            &mut cmds,
+            cx,
+            cy,
+            r_outer,
+            start,
+            3.0 * std::f64::consts::FRAC_PI_2,
+        );
+        cmds.push(PathCommand::Close);
+        cmds.push(PathCommand::MoveTo(make_point(cx, cy - r_inner)));
+        push_test_arc(
+            &mut cmds,
+            cx,
+            cy,
+            r_inner,
+            start,
+            -5.0 * std::f64::consts::FRAC_PI_2,
+        );
+        cmds.push(PathCommand::Close);
+        cmds
+    }
+
+    fn make_dummy_child(idx: usize, r: RectF64) -> SampledSplitChild {
+        let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
+        let pts = crate::compiler::emit::raster::contour::resample_closed_polygon(
+            &corners,
+            CONTOUR_SAMPLE_COUNT,
+        )
+        .unwrap();
+        SampledSplitChild {
+            child_group_idx: idx,
+            target_points: pts,
+            target_bbox: r,
+            area: r.area(),
+            fill_c: Some(Rgba {
+                r: 37,
+                g: 99,
+                b: 235,
+                a: 255,
+            }),
+            stroke_c: None,
+            op_c: 1.0,
+        }
+    }
+
+    #[test]
+    fn polar_wedge_parsers_handle_tiny_semicircle_reflex_and_hollow_ring() {
+        let origin = test_origin();
+        let fill = Some(Rgba {
+            r: 37,
+            g: 99,
+            b: 235,
+            a: 255,
+        });
+        let stroke = Some(ChartStroke {
+            color: Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a: 255,
+            },
+            width: Pt::positive("w", 1.5).unwrap(),
+            style: crate::spec::StrokeStyle::Solid,
+        });
+        let start = -std::f64::consts::FRAC_PI_2;
+        let children = vec![
+            make_dummy_child(0, rect(10.0, 10.0, 50.0, 40.0)),
+            make_dummy_child(1, rect(10.0, 50.0, 50.0, 110.0)),
+            make_dummy_child(2, rect(10.0, 120.0, 50.0, 150.0)),
+        ];
+
+        // 1. Multi-slice PieWedge across < 1 deg (0.5°), 90°, 180°, 270°, and 359°.
+        for deg in [0.5_f64, 90.0, 180.0, 270.0, 359.0] {
+            let sweep = deg.to_radians();
+            let cmds = make_pie_wedge_cmds(80.0, 70.0, 55.0, start, start + sweep);
+            let parsed = parse_pie_wedge_parent(origin, &cmds, fill, stroke)
+                .unwrap_or_else(|| panic!("PieWedge {deg}° must parse"));
+            let ParsedSplitParent::PieWedge {
+                center,
+                v_start,
+                v_mid,
+                ..
+            } = &parsed
+            else {
+                panic!("expected PieWedge");
+            };
+            assert!((center.0 - 100.0).abs() < 1e-3 && (center.1 - 100.0).abs() < 1e-3);
+            let dot = v_start.0 * v_mid.0 + v_start.1 * v_mid.1;
+            if deg <= 180.0 {
+                assert!(dot >= -1e-6, "PieWedge {deg}° dot={dot} must be minor/semi");
+            } else {
+                assert!(dot < -1e-6, "PieWedge {deg}° dot={dot} must be reflex");
+            }
+            let slices = slice_parent_into_contours(&parsed, &children, None)
+                .unwrap_or_else(|| panic!("PieWedge {deg}° must slice"));
+            assert_eq!(slices.len(), 3);
+            let total_area: f64 = slices.iter().map(|s| signed_area(&s.start_points)).sum();
+            let expected_area = 0.5 * 55.0 * 55.0 * sweep;
+            assert!(
+                (total_area - expected_area).abs() < expected_area * 0.02 + 0.5,
+                "PieWedge {deg}° sliced area sum {total_area} vs expected {expected_area}"
+            );
+            // Middle slice has zero outer radials (only outer arc is outer), end slices have 1 outer radial each.
+            for s in &slices {
+                assert_eq!(s.start_points.len(), CONTOUR_SAMPLE_COUNT);
+                assert!(has_non_degenerate_area(&s.start_points));
+                assert!(s.edge_is_outer.iter().any(|&f| f));
+                assert!(s.edge_is_outer.iter().any(|&f| !f));
+            }
+        }
+
+        // 2. Multi-slice DonutWedge across < 1 deg (0.5°), exact 180° (no collinear singularity!), 270°, 359°.
+        for deg in [0.5_f64, 180.0, 270.0, 359.0] {
+            let sweep = deg.to_radians();
+            let cmds = make_donut_wedge_cmds(80.0, 70.0, 55.0, 32.0, start, start + sweep);
+            let parsed = parse_donut_wedge_parent(origin, &cmds, fill, stroke)
+                .unwrap_or_else(|| panic!("DonutWedge {deg}° must parse"));
+            let ParsedSplitParent::DonutWedge { center, .. } = &parsed else {
+                panic!("expected DonutWedge");
+            };
+            assert!(
+                (center.0 - 100.0).abs() < 0.05 && (center.1 - 100.0).abs() < 0.05,
+                "DonutWedge {deg}° recovered center {center:?} != (100, 100)"
+            );
+            let slices = slice_parent_into_contours(&parsed, &children, None)
+                .unwrap_or_else(|| panic!("DonutWedge {deg}° must slice"));
+            assert_eq!(slices.len(), 3);
+            let total_area: f64 = slices.iter().map(|s| signed_area(&s.start_points)).sum();
+            let expected_area = 0.5 * (55.0 * 55.0 - 32.0 * 32.0) * sweep;
+            assert!(
+                (total_area - expected_area).abs() < expected_area * 0.03 + 0.5,
+                "DonutWedge {deg}° sliced area sum {total_area} vs expected {expected_area}"
+            );
+        }
+
+        // 3. 1-slice HollowDonutRing: outer CW + inner CCW, center hole preserved across N >= 2 annular wedges.
+        let ring_cmds = make_hollow_donut_cmds(80.0, 70.0, 55.0, 32.0);
+        let parsed_ring = parse_hollow_donut_ring_parent(origin, &ring_cmds, fill, None)
+            .expect("HollowDonutRing must parse");
+        let ring_slices = slice_parent_into_contours(&parsed_ring, &children, None)
+            .expect("HollowDonutRing must slice into 3 annular wedges");
+        assert_eq!(ring_slices.len(), 3);
+        let ring_area: f64 = ring_slices
+            .iter()
+            .map(|s| signed_area(&s.start_points))
+            .sum();
+        let expected_ring_area = std::f64::consts::PI * (55.0 * 55.0 - 32.0 * 32.0);
+        assert!(
+            (ring_area - expected_ring_area).abs() < expected_ring_area * 0.02,
+            "HollowDonutRing sliced area sum {ring_area} vs expected {expected_ring_area}"
+        );
+        // Every vertex of every annular wedge must stay at radius >= r_inner - 0.1 from (100, 100) (hole never collapsed!).
+        for s in &ring_slices {
+            for &(x, y) in &s.start_points {
+                let d = (x - 100.0).hypot(y - 100.0);
+                assert!(
+                    (31.8..=55.2).contains(&d),
+                    "HollowDonutRing vertex ({x},{y}) radius {d} violated annulus [32, 55]"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn star_polygon_plus_preserves_exact_area_and_rejects_non_star() {
+        let origin = test_origin();
+        let fill_rgba = Rgba {
+            r: 220,
+            g: 38,
+            b: 38,
+            a: 255,
+        };
+        let fill = Some(fill_rgba);
+        let children = vec![
+            make_dummy_child(0, rect(150.0, 20.0, 170.0, 40.0)),
+            make_dummy_child(1, rect(150.0, 140.0, 170.0, 160.0)),
+            make_dummy_child(2, rect(30.0, 140.0, 50.0, 160.0)),
+            make_dummy_child(3, rect(30.0, 20.0, 50.0, 40.0)),
+        ];
+
+        // Non-convex Plus marker from charts::scene::marker_primitive.
+        let plus_prim = crate::charts::scene::marker_primitive(
+            crate::charts::ChartMarkerShape::Plus,
+            make_point(80.0, 70.0),
+            make_pt(12.0),
+            fill_rgba,
+            None,
+        )
+        .unwrap();
+        let ChartPrimitive::Polygon { points, .. } = &plus_prim else {
+            panic!("expected Polygon for Plus");
+        };
+        let parsed_plus = parse_star_polygon_parent(origin, points, fill, None)
+            .expect("Plus must parse as StarPolygon");
+        let ParsedSplitParent::StarPolygon { perimeter_pts, .. } = &parsed_plus else {
+            panic!("expected StarPolygon");
+        };
+        let exact_plus_area = signed_area(perimeter_pts);
+        let slices = slice_parent_into_contours(&parsed_plus, &children, None)
+            .expect("Plus must slice into 4 fan sectors");
+        assert_eq!(slices.len(), 4);
+        let sliced_area_sum: f64 = slices.iter().map(|s| signed_area(&s.start_points)).sum();
+        assert!(
+            (sliced_area_sum - exact_plus_area).abs() < 1e-6,
+            "corner-pinned Plus fan sectors must have exact 0.0 area error: {sliced_area_sum} vs {exact_plus_area}"
+        );
+        // All 4 Diamond/TriangleUp/TriangleDown shapes also parse cleanly.
+        for shape in [
+            crate::charts::ChartMarkerShape::Diamond,
+            crate::charts::ChartMarkerShape::TriangleUp,
+            crate::charts::ChartMarkerShape::TriangleDown,
+        ] {
+            let prim = crate::charts::scene::marker_primitive(
+                shape,
+                make_point(80.0, 70.0),
+                make_pt(10.0),
+                fill_rgba,
+                None,
+            )
+            .unwrap();
+            let ChartPrimitive::Polygon { points, .. } = &prim else {
+                panic!("expected Polygon");
+            };
+            assert!(
+                parse_star_polygon_parent(origin, points, fill, None).is_some(),
+                "{shape:?} must parse as StarPolygon"
+            );
+        }
+
+        // Non-star-shaped U-shape polygon whose centroid lies in the concave notch must be rejected!
+        let u_shape = vec![
+            make_point(0.0, 0.0),
+            make_point(10.0, 0.0),
+            make_point(10.0, 40.0),
+            make_point(40.0, 40.0),
+            make_point(40.0, 0.0),
+            make_point(50.0, 0.0),
+            make_point(50.0, 50.0),
+            make_point(0.0, 50.0),
+        ];
+        assert!(
+            parse_star_polygon_parent(origin, &u_shape, fill, None).is_none(),
+            "non-star-shaped U-polygon must be rejected"
+        );
+    }
+
+    #[test]
+    fn diamond_angle_cw_and_collinear_vs_2d_ordering_are_monotonic() {
+        // 1. diamond_angle_cw increases strictly monotonically around the clock from 12 o'clock.
+        let u12 = (0.0, -1.0);
+        let dirs = [
+            (0.0, -1.0),   // 12:00 -> 0.0
+            (1.0, -1.0),   // 1:30  -> 0.5
+            (1.0, 0.0),    // 3:00  -> 1.0
+            (1.0, 1.0),    // 4:30  -> 1.5
+            (0.0, 1.0),    // 6:00  -> 2.0
+            (-1.0, 1.0),   // 7:30  -> 2.5
+            (-1.0, 0.0),   // 9:00  -> 3.0
+            (-1.0, -1.0),  // 10:30 -> 3.5
+            (-0.01, -1.0), // 11:59 -> ~3.99
+        ];
+        let angles: Vec<f64> = dirs
+            .iter()
+            .map(|&(dx, dy)| diamond_angle_cw(dx, dy, u12))
+            .collect();
+        for w in angles.windows(2) {
+            assert!(
+                w[0] < w[1],
+                "diamond_angle_cw must be strictly increasing: {angles:?}"
+            );
+        }
+        assert_eq!(diamond_angle_cw(0.0, 0.0, u12), 0.0);
+
+        // 2. Full 360° with vertical 1D collinear stacked targets -> monotonic ascending Y (never scrambled!).
+        let vertical_targets = vec![
+            make_dummy_child(0, rect(100.0, 150.0, 140.0, 200.0)), // bottom
+            make_dummy_child(1, rect(100.0, 50.0, 140.0, 100.0)),  // top
+            make_dummy_child(2, rect(100.0, 100.0, 140.0, 150.0)), // middle
+        ];
+        let ord_1d_v = order_contour_children(&vertical_targets, ContourOrderGeometry::Full360);
+        assert_eq!(ord_1d_v, vec![1, 2, 0]);
+
+        // 3. Reflex wedge with t_mid orthogonal to vertical 1D line_axis (v_mid = (0, 1), t_mid = (-1, 0))
+        //    must fall back to v_mid -> monotonic ascending Y!
+        let ord_reflex_ortho = order_contour_children(
+            &vertical_targets,
+            ContourOrderGeometry::PolarWedge {
+                center: (50.0, 100.0),
+                v_start: (
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    -std::f64::consts::FRAC_1_SQRT_2,
+                ),
+                v_mid: (0.0, 1.0), // dot(v_start, v_mid) = -0.707 < -1e-6 (reflex), t_mid = (-1, 0) ortho to (0, 1)
+            },
+        );
+        assert_eq!(ord_reflex_ortho, vec![1, 2, 0]);
+
+        // 4. Genuine 2D targets on Full 360° -> clockwise starting from 12 o'clock (NE, SE, SW, NW).
+        let quad_2d = vec![
+            make_dummy_child(0, rect(0.0, 0.0, 40.0, 40.0)), // NW (10:30 -> 3.5)
+            make_dummy_child(1, rect(0.0, 60.0, 40.0, 100.0)), // SW (7:30  -> 2.5)
+            make_dummy_child(2, rect(60.0, 0.0, 100.0, 40.0)), // NE (1:30  -> 0.5)
+            make_dummy_child(3, rect(60.0, 60.0, 100.0, 100.0)), // SE (4:30  -> 1.5)
+        ];
+        let ord_2d = order_contour_children(&quad_2d, ContourOrderGeometry::Full360);
+        assert_eq!(ord_2d, vec![2, 3, 1, 0]);
+
+        // 5. Minor (<180°) and semicircular (180°) polar wedge chord ordering (`dot_start_mid >= -1e-6`):
+        //    a) 90° minor wedge from 12:00 to 3:00 -> v_mid = (+0.707, -0.707), t_mid = (+0.707, +0.707).
+        //       Projecting onto t_mid sorts ascending by (dx + dy), tie-broken by radial dot(d, v_mid).
+        let minor_targets = vec![
+            make_dummy_child(0, rect(90.0, 10.0, 110.0, 30.0)), // (100,20): d=(50,-80) -> p_t=-30, r=+130
+            make_dummy_child(1, rect(110.0, 110.0, 130.0, 130.0)), // (120,120): d=(70,20) -> p_t=+90
+            make_dummy_child(2, rect(50.0, 50.0, 70.0, 70.0)), // (60,60): d=(10,-40) -> p_t=-30, r=+50
+            make_dummy_child(3, rect(80.0, 60.0, 100.0, 80.0)), // (90,70): d=(40,-30) -> p_t=+10
+        ];
+        let ord_minor = order_contour_children(
+            &minor_targets,
+            ContourOrderGeometry::PolarWedge {
+                center: (50.0, 100.0),
+                v_start: (0.0, -1.0),
+                v_mid: (
+                    std::f64::consts::FRAC_1_SQRT_2,
+                    -std::f64::consts::FRAC_1_SQRT_2,
+                ),
+            },
+        );
+        assert_eq!(ord_minor, vec![2, 0, 3, 1]);
+
+        //    b) Exact 180° semicircle (12:00 -> 6:00, v_mid = (1, 0), dot_start_mid == 0.0 >= -1e-6):
+        //       t_mid = (0, 1) sorts strictly ascending by Y, tie-broken ascending by X (`v_mid`).
+        let semi_targets = vec![
+            make_dummy_child(0, rect(120.0, 60.0, 140.0, 80.0)), // y=70, x=130
+            make_dummy_child(1, rect(80.0, 120.0, 100.0, 140.0)), // y=130, x=90
+            make_dummy_child(2, rect(80.0, 60.0, 100.0, 80.0)), // y=70, x=90 (same Y as 0, smaller X)
+            make_dummy_child(3, rect(100.0, 10.0, 120.0, 30.0)), // y=20, x=110
+        ];
+        let ord_semi = order_contour_children(
+            &semi_targets,
+            ContourOrderGeometry::PolarWedge {
+                center: (50.0, 100.0),
+                v_start: (0.0, -1.0),
+                v_mid: (1.0, 0.0),
+            },
+        );
+        assert_eq!(ord_semi, vec![3, 2, 0, 1]);
+
+        // 6. Reflex polar wedge (`dot_start_mid < -1e-6`) with genuine 2D targets (`!is_collinear`):
+        //    270° wedge starting at 3:00 (`v_start = (1, 0)`, `v_mid = (-0.707, +0.707)`) sweeps
+        //    clockwise from 3:00 -> SE (3), SW (1), NW (0), NE (2), distinct from 12:00 Full360!
+        let ord_reflex_2d = order_contour_children(
+            &quad_2d,
+            ContourOrderGeometry::PolarWedge {
+                center: (50.0, 50.0),
+                v_start: (1.0, 0.0),
+                v_mid: (
+                    -std::f64::consts::FRAC_1_SQRT_2,
+                    std::f64::consts::FRAC_1_SQRT_2,
+                ),
+            },
+        );
+        assert_eq!(ord_reflex_2d, vec![3, 1, 0, 2]);
+
+        // 7. Extreme area ratio (1e-10 vs 1.0) keeps MIN_CONTOUR_SLICE_SHARE floor > 0.
+        let cuts = compute_area_intervals(&[1e-10, 1.0]);
+        assert_eq!(cuts.len(), 3);
+        assert_eq!(cuts[0], 0.0);
+        assert_eq!(cuts[2], 1.0);
+        assert!(cuts[1] >= 0.99e-4 && cuts[1] < 1.0);
     }
 }

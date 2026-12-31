@@ -2476,6 +2476,75 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       );
     }
 
+    // 6f. Morph chart 1-to-N contour split & N-to-1 merge native-vs-WASM SIMD128 parity (Spec 9 Scenario 6).
+    const morphSplitContourSpec = readOracleUtf8(
+      "fixtures",
+      "morph_chart_split_contour",
+      "spec.json",
+    );
+    using splitContourDoc = defaultMod.compile(
+      morphSplitContourSpec,
+      fonts,
+      images,
+    );
+    using splitContourSess = splitContourDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const contourRgbaByCase = new Map();
+    for (const [caseName, fromPage, toPage] of [
+      ["split_polar_early", '"polar-a"', '"polar-b"'],
+      ["split_polar_mid", '"polar-a"', '"polar-b"'],
+      ["merge_polar_rev", '"polar-b"', '"polar-a"'],
+      ["split_bubble_mid", '"bubble-a"', '"bubble-b"'],
+      ["split_bubble_dimmed", '"bubble-a"', '"bubble-b"'],
+      ["merge_bubble_rev", '"bubble-b"', '"bubble-a"'],
+    ]) {
+      const transJson = readOracleUtf8(
+        "fixtures",
+        "morph_chart_split_contour",
+        `${caseName}.json`,
+      );
+      const expectedRgba = readOracleBytes(
+        "fixtures",
+        "morph_chart_split_contour",
+        `${caseName}.rgba`,
+      );
+      const expectedPng = readOracleBytes(
+        "fixtures",
+        "morph_chart_split_contour",
+        `${caseName}.png`,
+      );
+      const actualRgba = splitContourSess.renderTransition(
+        fromPage,
+        toPage,
+        transJson,
+      );
+      assert.strictEqual(splitContourSess.lastFrameWidth(), 640);
+      assert.strictEqual(splitContourSess.lastFrameHeight(), 360);
+      assertBytesEqual(
+        actualRgba,
+        expectedRgba,
+        `${caseName} RGBA8 parity`,
+      );
+      assertBytesEqual(
+        splitContourSess.renderTransitionPng(fromPage, toPage, transJson),
+        expectedPng,
+        `${caseName} PNG parity`,
+      );
+      contourRgbaByCase.set(caseName, actualRgba);
+    }
+    // Verify time-reversal symmetry inside WASM SIMD128 as well.
+    assertBytesEqual(
+      contourRgbaByCase.get("split_polar_mid"),
+      contourRgbaByCase.get("merge_polar_rev"),
+      "WASM polar Split(0.5) == Merge(0.5) symmetry",
+    );
+    assertBytesEqual(
+      contourRgbaByCase.get("split_bubble_dimmed"),
+      contourRgbaByCase.get("merge_bubble_rev"),
+      "WASM dimmed bubble Split(0.75) == Merge(0.25) symmetry",
+    );
+
     // 7. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
     assert.strictEqual(minimalMod.hasRasterSupport(), false);
     using minFonts = new minimalMod.FontSet();
