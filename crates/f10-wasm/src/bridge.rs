@@ -13,6 +13,15 @@ pub(crate) struct PixelSizePayload {
     pub height: u32,
 }
 
+pub(crate) fn parse_blob_index(index: f64) -> Result<usize, WasmErrorPayload> {
+    if !index.is_finite() || index < 0.0 || index.fract() != 0.0 || index > f64::from(u32::MAX) {
+        return Err(WasmErrorPayload::invalid_blob_index(index));
+    }
+    let normalized = if index == 0.0 { 0.0 } else { index };
+    let raw = normalized as u32;
+    usize::try_from(raw).map_err(|_| WasmErrorPayload::invalid_blob_index(index))
+}
+
 pub(crate) fn parse_markdown_view(view: &str) -> Result<MarkdownView, WasmErrorPayload> {
     serde_json::from_value::<MarkdownView>(serde_json::Value::String(view.to_owned()))
         .map_err(|err| WasmErrorPayload::invalid_markdown_view(view, &err))
@@ -129,10 +138,44 @@ mod tests {
     use indexmap::IndexMap;
 
     use crate::bridge::{
-        PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
-        parse_frame_state, parse_markdown_options, parse_markdown_view, parse_page_selector,
-        parse_pptx_options, parse_raster_options, parse_transition_spec, serialize_json,
+        PixelSizePayload, format_number_value, format_signed_delta_value, parse_blob_index,
+        parse_debug_pdf_options, parse_frame_state, parse_markdown_options, parse_markdown_view,
+        parse_page_selector, parse_pptx_options, parse_raster_options, parse_transition_spec,
+        serialize_json,
     };
+
+    #[test]
+    fn parse_blob_index_accepts_u32_integers_and_rejects_invalid_numbers() {
+        assert_eq!(parse_blob_index(0.0), Ok(0));
+        assert_eq!(parse_blob_index(-0.0), Ok(0));
+        assert_eq!(parse_blob_index(1.0), Ok(1));
+        assert_eq!(parse_blob_index(42.0), Ok(42));
+        let Ok(max_index) = usize::try_from(u32::MAX) else {
+            panic!("u32::MAX fits in usize");
+        };
+        assert_eq!(parse_blob_index(f64::from(u32::MAX)), Ok(max_index));
+
+        for bad in [
+            -1.0,
+            -0.5,
+            -f64::MIN_POSITIVE,
+            0.5,
+            1.5,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::from(u32::MAX) + 1.0,
+            f64::MAX,
+            f64::MIN,
+        ] {
+            let Err(err) = parse_blob_index(bad) else {
+                panic!("expected INVALID_VALUE for blob index {bad:?}");
+            };
+            assert_eq!(err.code, ErrorCode::InvalidValue);
+            assert_eq!(err.ast_path, None);
+            assert!(!err.message.is_empty());
+        }
+    }
 
     #[test]
     fn parse_markdown_view_accepts_layout_and_rejects_others() {

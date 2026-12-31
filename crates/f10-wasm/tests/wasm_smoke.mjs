@@ -427,6 +427,41 @@ describe("f10-wasm S15 acceptance scenarios", () => {
           axes: newsreaderAxes,
         },
       ]);
+
+      // On-demand FontSet.blobBytes(index): exact bytes, plain Uint8Array isolation, -0/u32::MAX bounds, and strict index validation.
+      const manifest = JSON.parse(readOracleUtf8("fonts", "manifest.json"));
+      const negZeroBlob = bundled.blobBytes(-0);
+      assert.strictEqual(Buffer.isBuffer(negZeroBlob), false);
+      assertBytesEqual(
+        negZeroBlob,
+        readOracleBytes("fonts", manifest[0]),
+        "bundled blobBytes(-0)",
+      );
+      negZeroBlob.fill(0);
+      for (let i = 0; i < manifest.length; i += 1) {
+        const blob = bundled.blobBytes(i);
+        assert.strictEqual(Buffer.isBuffer(blob), false);
+        assertBytesEqual(
+          blob,
+          readOracleBytes("fonts", manifest[i]),
+          `bundled blobBytes(${i})`,
+        );
+      }
+      assert.strictEqual(bundled.blobBytes(manifest.length), undefined);
+      assert.strictEqual(bundled.blobBytes(0xffffffff), undefined);
+      for (const badIndex of [
+        -1,
+        -0.5,
+        0.5,
+        1.5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        2 ** 32,
+        undefined,
+      ]) {
+        assertF10Error(() => bundled.blobBytes(badIndex), "INVALID_VALUE");
+      }
     } finally {
       bundled.free();
     }
@@ -434,6 +469,9 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     const manual = new defaultMod.FontSet();
     try {
       assert.strictEqual(manual.blobCount(), 0);
+      assert.strictEqual(manual.blobBytes(0), undefined);
+      assert.strictEqual(manual.blobBytes(-0), undefined);
+      assert.strictEqual(manual.blobBytes(0xffffffff), undefined);
       assert.strictEqual(manual.faceCount(), 0);
       assert.deepStrictEqual(manual.familyNames(), []);
       assert.strictEqual(manual.faces(), "[]");
@@ -465,9 +503,8 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.deepStrictEqual(JSON.parse(manual.faces()), addedFirst);
 
       // Exercise Node Buffer (Uint8Array subclass) with stripped static fixture omitting `axes`.
-      const staticMonoBuffer = Buffer.from(
-        readOracleBytes("fonts", "static_mono.ttf"),
-      );
+      const staticMonoBytes = readOracleBytes("fonts", "static_mono.ttf");
+      const staticMonoBuffer = Buffer.from(staticMonoBytes);
       const addedSecond = JSON.parse(manual.register(staticMonoBuffer));
       assert.deepStrictEqual(addedSecond, [
         {
@@ -484,6 +521,14 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         ...addedFirst,
         ...addedSecond,
       ]);
+
+      const exportedFirst = manual.blobBytes(0);
+      const exportedSecond = manual.blobBytes(1);
+      assert.strictEqual(Buffer.isBuffer(exportedFirst), false);
+      assert.strictEqual(Buffer.isBuffer(exportedSecond), false);
+      assertBytesEqual(exportedFirst, regularBytes, "manual blobBytes(0)");
+      assertBytesEqual(exportedSecond, staticMonoBytes, "manual blobBytes(1)");
+      assert.strictEqual(manual.blobBytes(2), undefined);
 
       const snapshotBlobs = manual.blobCount();
       const snapshotFacesCount = manual.faceCount();
@@ -660,6 +705,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(images.len(), 0);
       assert.strictEqual(images.isEmpty(), true);
       assert.strictEqual(images.containsKey("hero"), false);
+      assert.strictEqual(images.get("hero"), undefined);
       assert.deepStrictEqual(images.keys(), []);
 
       const pngBytes = readOracleBytes("assets", "photo_png.png");
@@ -673,6 +719,15 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(images.isEmpty(), false);
       assert.strictEqual(images.containsKey("hero"), true);
       assert.deepStrictEqual(images.keys(), ["hero"]);
+      const firstHero = images.get("hero");
+      assert.strictEqual(Buffer.isBuffer(firstHero), false);
+      assertBytesEqual(firstHero, pngBytes, "ImageAssets.get('hero') PNG");
+      firstHero.fill(0);
+      assertBytesEqual(
+        images.get("hero"),
+        pngBytes,
+        "ImageAssets.get('hero') isolated from caller mutation",
+      );
 
       images.insert("badge", webpBuffer);
       images.insert("unused-raw", new Uint8Array([1, 2, 3]));
@@ -683,6 +738,12 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       images.insert("hero", jpegBytes);
       assert.strictEqual(images.len(), 3);
       assert.deepStrictEqual(images.keys(), ["hero", "badge", "unused-raw"]);
+      assertBytesEqual(
+        images.get("hero"),
+        jpegBytes,
+        "ImageAssets.get('hero') after overwrite",
+      );
+      assert.strictEqual(images.get("missing"), undefined);
 
       for (const badArg of makeInvalidByteInputs()) {
         assertF10Error(() => images.insert("bad", badArg), "INVALID_VALUE");
@@ -702,6 +763,33 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(images.len(), 7);
       assert.strictEqual(images.containsKey("empty-valid"), true);
       assert.strictEqual(images.containsKey("empty-rab"), true);
+
+      // 0-byte entry must return standalone Uint8Array(0), distinct from missing-key `undefined`.
+      const emptyGot = images.get("empty-valid");
+      assert.ok(emptyGot instanceof Uint8Array);
+      assert.strictEqual(Buffer.isBuffer(emptyGot), false);
+      assert.strictEqual(emptyGot.byteLength, 0);
+
+      // Prototype and empty-string keys remain prototype-safe and preserve insertion order.
+      const specialEntries = [
+        ["", new Uint8Array([11])],
+        ["__proto__", new Uint8Array([22, 23])],
+        ["toString", new Uint8Array([33])],
+        ["constructor", new Uint8Array([44, 45])],
+      ];
+      for (const [k, v] of specialEntries) {
+        images.insert(k, v);
+      }
+      for (const [k, v] of specialEntries) {
+        assert.strictEqual(images.containsKey(k), true);
+        const got = images.get(k);
+        assert.strictEqual(Buffer.isBuffer(got), false);
+        assertBytesEqual(got, v, `ImageAssets.get(${JSON.stringify(k)})`);
+      }
+      assert.deepStrictEqual(
+        images.keys().slice(-specialEntries.length),
+        specialEntries.map(([k]) => k),
+      );
 
       const heroSpec = readOracleUtf8("fixtures", "hero_spec.json");
       const expectedHeroPdf = readOracleBytes("fixtures", "hero_jpeg.pdf");
@@ -738,7 +826,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(images.containsKey("wasm-mem-alias"), true);
 
       images.insert("post-error-png", pngBytes);
-      assert.strictEqual(images.len(), 9);
+      assert.strictEqual(images.len(), 13);
       assert.strictEqual(images.containsKey("post-error-png"), true);
     } finally {
       images.free();
@@ -888,7 +976,9 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     fonts.free();
     images.free();
     assert.throws(() => fonts.blobCount(), Error);
+    assert.throws(() => fonts.blobBytes(0), Error);
     assert.throws(() => images.len(), Error);
+    assert.throws(() => images.get("photo_png"), Error);
     assertBytesEqual(
       doc1.emitPdf(),
       pdf1Initial,
@@ -1161,6 +1251,10 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     );
     assert.match(defaultDts, /static withBundledLatin\(\): FontSet;/);
     assert.doesNotMatch(minimalDts, /withBundledLatin/);
+    assert.match(defaultDts, /blobBytes\(index: number\): Uint8Array \| undefined;/);
+    assert.match(minimalDts, /blobBytes\(index: number\): Uint8Array \| undefined;/);
+    assert.match(defaultDts, /get\(key: string\): Uint8Array \| undefined;/);
+    assert.match(minimalDts, /get\(key: string\): Uint8Array \| undefined;/);
     assert.match(defaultDts, /export function hasPptxSupport\(\): boolean;/);
     assert.match(minimalDts, /export function hasPptxSupport\(\): boolean;/);
     assert.match(defaultDts, /export function hasRasterSupport\(\): boolean;/);
@@ -1195,6 +1289,18 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       }
       assert.strictEqual(fonts.blobCount(), 6);
       assert.strictEqual(fonts.faceCount(), 6);
+      assertBytesEqual(
+        fonts.blobBytes(0),
+        readOracleBytes("fonts", manifest[0]),
+        "minimal FontSet.blobBytes(0)",
+      );
+      assert.strictEqual(fonts.blobBytes(6), undefined);
+      assertBytesEqual(
+        images.get("photo_png"),
+        readOracleBytes("assets", "photo_png.png"),
+        "minimal ImageAssets.get('photo_png')",
+      );
+      assert.strictEqual(images.get("missing"), undefined);
 
       const rasterSpec = readOracleUtf8("fixtures", "raster", "spec.json");
       const doc = minimalMod.compile(rasterSpec, fonts, images);
@@ -1497,7 +1603,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
   test("Scenario 10: WASM SIMD128 verification, bit-for-bit RGBA8/PNG parity, lifetime independence, and raster error contracts", () => {
     assert.strictEqual(defaultMod.hasRasterSupport(), true);
 
-    // Verify `simd128` is recorded in the compiled dev .wasm `target_features` custom section.
+    // Verify `simd128` is recorded in the compiled .wasm `target_features` custom section.
     const defaultWasmBytes = fs.readFileSync(
       path.join(defaultPkgDir, "f10_wasm_bg.wasm"),
     );
@@ -2554,6 +2660,107 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       minFonts.register(readOracleBytes("fonts", file));
     }
     using minDoc = minimalMod.compile(morphSpec, minFonts, minImages);
+    assertF10Error(() => minDoc.rasterSession(), "RASTER_EMIT_FAILED");
+  });
+
+  test("Scenario 13: charts_parity 6-preset + log10 native-vs-WASM bit-for-bit parity across default and minimal builds", () => {
+    const specJson = readOracleUtf8("fixtures", "charts_parity", "spec.json");
+    const expectedDiagnostics = readOracleUtf8(
+      "fixtures",
+      "charts_parity",
+      "diagnostics.json",
+    );
+    const expectedSummary = readOracleUtf8(
+      "fixtures",
+      "charts_parity",
+      "summary.json",
+    );
+    const expectedTargets = readOracleUtf8(
+      "fixtures",
+      "charts_parity",
+      "targets.json",
+    );
+    const expectedPdf = readOracleBytes(
+      "fixtures",
+      "charts_parity",
+      "output.pdf",
+    );
+    const expectedPptx = readOracleBytes(
+      "fixtures",
+      "charts_parity",
+      "output.pptx",
+    );
+    const expectedSizeJson = readOracleUtf8(
+      "fixtures",
+      "charts_parity",
+      "raster_scale1_size.json",
+    );
+    const expectedSize = JSON.parse(expectedSizeJson);
+    const expectedRgba = readOracleBytes(
+      "fixtures",
+      "charts_parity",
+      "raster_scale1.rgba",
+    );
+    const expectedPng = readOracleBytes(
+      "fixtures",
+      "charts_parity",
+      "raster_scale1.png",
+    );
+
+    // 1. Default build: audit, targets, PDF, PPTX, and SIMD128 RGBA8/PNG parity.
+    using fonts = defaultMod.FontSet.withBundledLatin();
+    using images = new defaultMod.ImageAssets();
+    using doc = defaultMod.compile(specJson, fonts, images);
+    assert.strictEqual(doc.diagnostics(), expectedDiagnostics);
+    assert.strictEqual(doc.diagnostics(), "[]");
+    assert.strictEqual(doc.summary(), expectedSummary);
+    const actualTargets = doc.targets();
+    assert.strictEqual(actualTargets, expectedTargets);
+    const parsedTargets = JSON.parse(actualTargets);
+    const chartPresets = parsedTargets.pages[0].nodes
+      .filter((n) => n.kind === "chart")
+      .map((n) => n.detail.preset);
+    assert.deepStrictEqual(chartPresets, [
+      "horizontalBars",
+      "groupedHorizontalBars",
+      "stackedHorizontalBars",
+      "footballField",
+      "scatter",
+      "xyLines",
+    ]);
+
+    assertBytesEqual(doc.emitPdf(), expectedPdf, "charts_parity emitPdf()");
+    assertBytesEqual(doc.emitPptx(), expectedPptx, "charts_parity emitPptx()");
+
+    using sess = doc.rasterSession('{"size":{"type":"scale","scale":1}}');
+    assert.strictEqual(sess.pagePixelSize("1"), expectedSizeJson);
+    const actualRgba = sess.renderFrame("1");
+    assert.strictEqual(sess.lastFrameWidth(), expectedSize.width);
+    assert.strictEqual(sess.lastFrameHeight(), expectedSize.height);
+    assertBytesEqual(actualRgba, expectedRgba, "charts_parity RGBA8 parity");
+    assertBytesEqual(
+      sess.renderPng("1"),
+      expectedPng,
+      "charts_parity PNG parity",
+    );
+
+    // 2. Minimal (--no-default-features) build: audit, targets, PDF parity + feature-gate rejections.
+    using minFonts = new minimalMod.FontSet();
+    using minImages = new minimalMod.ImageAssets();
+    const manifest = JSON.parse(readOracleUtf8("fonts", "manifest.json"));
+    for (const fileName of manifest) {
+      minFonts.register(readOracleBytes("fonts", fileName));
+    }
+    using minDoc = minimalMod.compile(specJson, minFonts, minImages);
+    assert.strictEqual(minDoc.diagnostics(), expectedDiagnostics);
+    assert.strictEqual(minDoc.summary(), expectedSummary);
+    assert.strictEqual(minDoc.targets(), expectedTargets);
+    assertBytesEqual(
+      minDoc.emitPdf(),
+      expectedPdf,
+      "minimal charts_parity emitPdf()",
+    );
+    assertF10Error(() => minDoc.emitPptx(), "PPTX_EMIT_FAILED");
     assertF10Error(() => minDoc.rasterSession(), "RASTER_EMIT_FAILED");
   });
 });

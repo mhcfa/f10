@@ -13,7 +13,7 @@ const WASM_MAGIC_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
  * @param {number} offset
  * @returns {{ value: number; nextOffset: number }}
  */
-function readLeb128U32(bytes, offset) {
+export function readLeb128U32(bytes, offset) {
   let value = 0;
   let shift = 0;
   let pos = offset;
@@ -22,6 +22,9 @@ function readLeb128U32(bytes, offset) {
     const byte = bytes[pos];
     if (byte === undefined) {
       throw new Error(`Unexpected EOF while decoding LEB128 at byte ${pos}`);
+    }
+    if (i === 4 && (byte & 0xf0) !== 0) {
+      throw new Error(`Invalid LEB128 u32 at byte ${offset}`);
     }
     pos += 1;
     value |= (byte & 0x7f) << shift;
@@ -40,7 +43,7 @@ function readLeb128U32(bytes, offset) {
  * @param {Uint8Array} bytes
  * @returns {Uint8Array}
  */
-function stripWasmNameSection(bytes) {
+export function stripWasmNameSection(bytes) {
   if (bytes.length < WASM_MAGIC_HEADER.length) {
     throw new Error("Invalid WASM binary: shorter than 8-byte header");
   }
@@ -70,12 +73,16 @@ function stripWasmNameSection(bytes) {
 
     let dropSection = false;
     if (sectionId === 0) {
-      const { value: nameLen, nextOffset: nameStart } = readLeb128U32(bytes, payloadStart);
+      if (payloadSize === 0) {
+        throw new Error(`WASM custom section at byte ${sectionStart} has empty payload`);
+      }
+      const payload = bytes.subarray(payloadStart, sectionEnd);
+      const { value: nameLen, nextOffset: nameStart } = readLeb128U32(payload, 0);
       const nameEnd = nameStart + nameLen;
-      if (nameEnd > sectionEnd) {
+      if (nameEnd > payload.length) {
         throw new Error(`WASM custom section name exceeds section bounds at byte ${payloadStart}`);
       }
-      const sectionName = decoder.decode(bytes.subarray(nameStart, nameEnd));
+      const sectionName = decoder.decode(payload.subarray(nameStart, nameEnd));
       if (sectionName === "name") {
         dropSection = true;
       }
@@ -100,50 +107,67 @@ function stripWasmNameSection(bytes) {
   return output;
 }
 
-const args = process.argv.slice(2);
-let profileFlag = "--release";
+/**
+ * Returns `true` when this script is invoked directly as the Node CLI entrypoint.
+ * @returns {boolean}
+ */
+function isMainEntrypoint() {
+  return (
+    typeof process.argv[1] === "string" &&
+    resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+  );
+}
 
-for (const arg of args) {
-  if (arg === "--dev") {
-    profileFlag = "--dev";
-  } else if (arg === "--release") {
-    profileFlag = "--release";
-  } else {
-    console.error(`Unknown argument: ${arg}. Expected --dev or --release.`);
+function main() {
+  const args = process.argv.slice(2);
+  let profileFlag = "--release";
+
+  for (const arg of args) {
+    if (arg === "--dev") {
+      profileFlag = "--dev";
+    } else if (arg === "--release") {
+      profileFlag = "--release";
+    } else {
+      console.error(`Unknown argument: ${arg}. Expected --dev or --release.`);
+      process.exit(1);
+    }
+  }
+
+  const wasmPackArgs = [
+    "build",
+    "crates/f10-wasm",
+    "--target",
+    "web",
+    "--no-opt",
+    profileFlag,
+    "--out-dir",
+    "../../dist/wasm",
+  ];
+
+  const result = spawnSync("wasm-pack", wasmPackArgs, {
+    cwd: REPO_ROOT,
+    stdio: "inherit",
+  });
+
+  if (result.error !== undefined) {
+    console.error(`Failed to invoke wasm-pack: ${result.error.message}`);
     process.exit(1);
   }
+
+  if (result.status !== 0) {
+    process.exit(result.status ?? 1);
+  }
+
+  if (profileFlag === "--release") {
+    const wasmPath = join(WASM_OUT_DIR, "f10_wasm_bg.wasm");
+    const stripped = stripWasmNameSection(new Uint8Array(readFileSync(wasmPath)));
+    writeFileSync(wasmPath, stripped);
+  }
+
+  rmSync(join(WASM_OUT_DIR, ".gitignore"), { force: true });
+  rmSync(join(WASM_OUT_DIR, "package.json"), { force: true });
 }
 
-const wasmPackArgs = [
-  "build",
-  "crates/f10-wasm",
-  "--target",
-  "web",
-  "--no-opt",
-  profileFlag,
-  "--out-dir",
-  "../../dist/wasm",
-];
-
-const result = spawnSync("wasm-pack", wasmPackArgs, {
-  cwd: REPO_ROOT,
-  stdio: "inherit",
-});
-
-if (result.error !== undefined) {
-  console.error(`Failed to invoke wasm-pack: ${result.error.message}`);
-  process.exit(1);
+if (isMainEntrypoint()) {
+  main();
 }
-
-if (result.status !== 0) {
-  process.exit(result.status ?? 1);
-}
-
-if (profileFlag === "--release") {
-  const wasmPath = join(WASM_OUT_DIR, "f10_wasm_bg.wasm");
-  const stripped = stripWasmNameSection(new Uint8Array(readFileSync(wasmPath)));
-  writeFileSync(wasmPath, stripped);
-}
-
-rmSync(join(WASM_OUT_DIR, ".gitignore"), { force: true });
-rmSync(join(WASM_OUT_DIR, "package.json"), { force: true });

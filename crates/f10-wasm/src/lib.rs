@@ -8,9 +8,10 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{JsValue, wasm_bindgen};
 
 use crate::bridge::{
-    PixelSizePayload, format_number_value, format_signed_delta_value, parse_debug_pdf_options,
-    parse_frame_state, parse_markdown_options, parse_markdown_view, parse_page_selector,
-    parse_pptx_options, parse_raster_options, parse_transition_spec, serialize_json,
+    PixelSizePayload, format_number_value, format_signed_delta_value, parse_blob_index,
+    parse_debug_pdf_options, parse_frame_state, parse_markdown_options, parse_markdown_view,
+    parse_page_selector, parse_pptx_options, parse_raster_options, parse_transition_spec,
+    serialize_json,
 };
 use crate::error::WasmErrorPayload;
 
@@ -189,6 +190,13 @@ impl FontSet {
         self.inner.blob_count()
     }
 
+    /// Returns a standalone copy of the registered font blob at 0-based `index`, or `undefined` if out of bounds.
+    #[wasm_bindgen(js_name = blobBytes)]
+    pub fn blob_bytes(&self, index: f64) -> Result<Option<Vec<u8>>, JsValue> {
+        let idx = parse_blob_index(index).map_err(WasmErrorPayload::into_js_error)?;
+        Ok(self.inner.blob_at(idx).map(<[u8]>::to_vec))
+    }
+
     #[wasm_bindgen(js_name = faceCount)]
     pub fn face_count(&self) -> usize {
         self.inner.face_count()
@@ -262,6 +270,11 @@ impl ImageAssets {
     #[wasm_bindgen(js_name = containsKey)]
     pub fn contains_key(&self, key: &str) -> bool {
         self.inner.contains_key(key)
+    }
+
+    /// Returns a standalone copy of the raw image bytes stored under `key`, or `undefined` if absent.
+    pub fn get(&self, key: &str) -> Option<Vec<u8>> {
+        self.inner.get(key).map(<[u8]>::to_vec)
     }
 
     pub fn keys(&self) -> Vec<String> {
@@ -515,6 +528,9 @@ mod tests {
     fn empty_handles_start_empty_and_hermetic() {
         let fonts = FontSet::default();
         assert_eq!(fonts.blob_count(), 0);
+        assert_eq!(fonts.blob_bytes(0.0).ok(), Some(None));
+        assert_eq!(fonts.blob_bytes(-0.0).ok(), Some(None));
+        assert_eq!(fonts.blob_bytes(f64::from(u32::MAX)).ok(), Some(None));
         assert_eq!(fonts.face_count(), 0);
         assert!(!fonts.has_family("Instrument Sans"));
         assert!(!fonts.has_family("Arial"));
@@ -528,7 +544,66 @@ mod tests {
         assert_eq!(images.len(), 0);
         assert!(images.is_empty());
         assert!(!images.contains_key("hero"));
+        assert_eq!(images.get("hero"), None);
         assert!(images.keys().is_empty());
+    }
+
+    #[test]
+    fn image_assets_get_returns_exact_bytes_including_empty_and_prototype_keys() {
+        let mut images = ImageAssets::new();
+        images.inner.insert("hero", vec![1_u8, 2, 3]);
+        images.inner.insert("empty", Vec::<u8>::new());
+        images.inner.insert("", vec![9_u8]);
+        images.inner.insert("__proto__", vec![4_u8, 5]);
+        images.inner.insert("toString", vec![6_u8]);
+        images.inner.insert("constructor", vec![7_u8, 8]);
+        images.inner.insert("hero", vec![10_u8, 20]);
+
+        assert_eq!(
+            images.keys(),
+            vec![
+                "hero".to_owned(),
+                "empty".to_owned(),
+                String::new(),
+                "__proto__".to_owned(),
+                "toString".to_owned(),
+                "constructor".to_owned(),
+            ]
+        );
+        assert_eq!(images.get("hero"), Some(vec![10_u8, 20]));
+        assert_eq!(images.get("empty"), Some(Vec::new()));
+        assert_eq!(images.get(""), Some(vec![9_u8]));
+        assert_eq!(images.get("__proto__"), Some(vec![4_u8, 5]));
+        assert_eq!(images.get("toString"), Some(vec![6_u8]));
+        assert_eq!(images.get("constructor"), Some(vec![7_u8, 8]));
+        assert_eq!(images.get("missing"), None);
+    }
+
+    #[cfg(feature = "bundled-fonts")]
+    #[test]
+    fn bundled_latin_font_set_blob_bytes_returns_exact_blobs_and_none_out_of_bounds() {
+        let Ok(fonts) = FontSet::with_bundled_latin() else {
+            panic!("bundled Latin fonts should load");
+        };
+        let expected_first = f10_fonts::DEFAULT_LATIN_FONTS[0].bytes;
+        assert_eq!(
+            fonts.blob_bytes(-0.0).ok(),
+            Some(Some(expected_first.to_vec()))
+        );
+        for (idx, bundled) in f10_fonts::DEFAULT_LATIN_FONTS.iter().enumerate() {
+            let Ok(idx_u32) = u32::try_from(idx) else {
+                panic!("bundled index fits u32");
+            };
+            assert_eq!(
+                fonts.blob_bytes(f64::from(idx_u32)).ok(),
+                Some(Some(bundled.bytes.to_vec()))
+            );
+        }
+        let Ok(bundled_len) = u32::try_from(f10_fonts::DEFAULT_LATIN_FONTS.len()) else {
+            panic!("bundled length fits u32");
+        };
+        assert_eq!(fonts.blob_bytes(f64::from(bundled_len)).ok(), Some(None));
+        assert_eq!(fonts.blob_bytes(f64::from(u32::MAX)).ok(), Some(None));
     }
 
     #[cfg(feature = "bundled-fonts")]

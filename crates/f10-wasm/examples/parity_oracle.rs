@@ -106,6 +106,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     write_raster_fixture(&fixtures_dir.join("raster"), &fonts, &raster_images)?;
+    write_charts_parity_fixture(&fixtures_dir.join("charts_parity"), &fonts)?;
     write_animation_fixture(&fixtures_dir.join("animation"), &fonts)?;
     write_morph_fixture(&fixtures_dir.join("morph"), &fonts)?;
     #[cfg(all(feature = "raster", feature = "svg"))]
@@ -4780,8 +4781,7 @@ fn write_pptx_fixture(
     Ok(())
 }
 
-#[cfg(feature = "pptx")]
-fn build_pptx_themes() -> Value {
+fn build_chart_themes() -> Value {
     let mut themes = standard_themes();
     let chart_theme = json!({
         "fontRole": "sans",
@@ -4822,6 +4822,213 @@ fn build_pptx_themes() -> Value {
         light.insert("chart".to_owned(), chart_theme);
     }
     themes
+}
+
+fn build_charts_parity_spec() -> Value {
+    let cell = |col: u32, row: u32, id: &str, spec: Value| -> Value {
+        json!({
+            "col": col,
+            "row": row,
+            "node": {
+                "type": "box",
+                "padding": { "top": 8.0, "right": 8.0, "bottom": 8.0, "left": 8.0 },
+                "fill": { "type": "solid", "color": "surface" },
+                "radius": 6.0,
+                "child": {
+                    "type": "chart",
+                    "id": id,
+                    "spec": spec
+                }
+            }
+        })
+    };
+
+    let hbars = json!({
+        "type": "horizontalBars",
+        "categories": ["Cloud", "Platform", "Services"],
+        "values": [420.0, 285.0, -45.0],
+        "colorMode": "bySign",
+        "valueFmt": "${:,.0f}M"
+    });
+    let ghbars = json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["EMEA", "APAC", "AMER"],
+        "series": [
+            { "name": "FY24", "values": [120.0, 95.0, 180.0] },
+            { "name": "FY25", "values": [145.0, 130.0, 215.0] }
+        ],
+        "valueFmt": "{:,.0f}"
+    });
+    let shbars = json!({
+        "type": "stackedHorizontalBars",
+        "categories": ["Q1", "Q2", "Q3"],
+        "series": [
+            { "name": "Core", "values": [80.0, 95.0, 110.0] },
+            { "name": "Add-on", "values": [35.0, 40.0, 50.0] }
+        ],
+        "segmentLabels": "fit",
+        "valueFmt": "{:,.0f}"
+    });
+    let ffield = json!({
+        "type": "footballField",
+        "ranges": [
+            { "label": "DCF", "low": 42.0, "high": 58.0, "midpoint": 50.0 },
+            { "label": "Comps", "low": 38.0, "high": 52.0, "midpoint": 45.0 },
+            { "label": "LBO", "low": 36.0, "high": 49.0 }
+        ],
+        "valueFmt": "${:,.0f}"
+    });
+    let scatter_logx = json!({
+        "type": "scatter",
+        "xScale": "log10",
+        "xAxisLabel": "Scale (log10)",
+        "yAxisLabel": "Margin",
+        "series": [
+            {
+                "name": "Tier A",
+                "points": [
+                    { "x": 10.0, "y": 14.0, "label": "A1" },
+                    { "x": 100.0, "y": 24.0, "label": "A2" },
+                    { "x": 1000.0, "y": 32.0, "label": "A3" }
+                ]
+            },
+            {
+                "name": "Tier B",
+                "points": [
+                    { "x": 25.0, "y": 10.0 },
+                    { "x": 250.0, "y": 19.0 }
+                ]
+            }
+        ]
+    });
+    let xylines_logy = json!({
+        "type": "xyLines",
+        "yScale": "log10",
+        "xAxisLabel": "Year",
+        "yAxisLabel": "ARR (log10)",
+        "endLabels": "name",
+        "series": [
+            {
+                "name": "Base",
+                "points": [
+                    { "x": 1.0, "y": 10.0 },
+                    { "x": 2.0, "y": 45.0 },
+                    { "x": 3.0, "y": 220.0 },
+                    { "x": 4.0, "y": 950.0 }
+                ]
+            },
+            {
+                "name": "Upside",
+                "points": [
+                    { "x": 1.0, "y": 12.0 },
+                    { "x": 2.0, "y": 90.0 },
+                    { "x": 3.0, "y": 540.0 },
+                    { "x": 4.0, "y": 2400.0 }
+                ]
+            }
+        ]
+    });
+
+    let children = vec![
+        cell(0, 0, "chart-hbars", hbars),
+        cell(1, 0, "chart-ghbars", ghbars),
+        cell(2, 0, "chart-shbars", shbars),
+        cell(0, 1, "chart-ffield", ffield),
+        cell(1, 1, "chart-scatter-logx", scatter_logx),
+        cell(2, 1, "chart-xylines-logy", xylines_logy),
+    ];
+
+    json!({
+        "metadata": {
+            "title": "f10 WASM Charts Parity Matrix",
+            "author": "f10-wasm"
+        },
+        "defaultPageSize": { "width": 960.0, "height": 600.0 },
+        "themes": build_chart_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "charts-parity",
+                "fill": { "type": "solid", "color": "bg" },
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                    "child": {
+                        "type": "grid",
+                        "columns": [
+                            { "type": "fr", "weight": 1.0 },
+                            { "type": "fr", "weight": 1.0 },
+                            { "type": "fr", "weight": 1.0 }
+                        ],
+                        "rows": [
+                            { "type": "pt", "value": 272.0 },
+                            { "type": "pt", "value": 272.0 }
+                        ],
+                        "colGap": 16.0,
+                        "rowGap": 16.0,
+                        "align": "stretch",
+                        "valign": "stretch",
+                        "children": children
+                    }
+                }
+            }
+        ]
+    })
+}
+
+fn write_charts_parity_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let spec_json = serde_json::to_string(&build_charts_parity_spec())?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+
+    if !compiled.diagnostics().is_empty() {
+        return Err(format!(
+            "charts_parity fixture unexpectedly produced diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+
+    fs::write(dir.join("spec.json"), &spec_json)?;
+    fs::write(
+        dir.join("diagnostics.json"),
+        serde_json::to_string(compiled.diagnostics())?,
+    )?;
+    fs::write(
+        dir.join("summary.json"),
+        serde_json::to_string(&compiled.summary())?,
+    )?;
+    fs::write(
+        dir.join("targets.json"),
+        serde_json::to_string(&compiled.targets())?,
+    )?;
+    fs::write(dir.join("output.pdf"), compiled.emit_pdf()?)?;
+
+    #[cfg(feature = "pptx")]
+    {
+        fs::write(
+            dir.join("output.pptx"),
+            compiled.emit_pptx(&PptxOptions::default())?,
+        )?;
+    }
+
+    #[cfg(feature = "raster")]
+    {
+        let p1 = PageSelector::Number(NonZeroU32::MIN);
+        write_raster_oracle(
+            dir,
+            &compiled,
+            "raster_scale1",
+            &p1,
+            &RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            },
+        )?;
+    }
+
+    Ok(())
 }
 
 #[cfg(feature = "pptx")]
@@ -4986,7 +5193,7 @@ fn build_pptx_spec(include_svg: bool) -> Value {
             "keywords": ["f10", "wasm", "pptx", "parity"]
         },
         "defaultPageSize": { "width": 792.0, "height": 612.0 },
-        "themes": build_pptx_themes(),
+        "themes": build_chart_themes(),
         "defaultTheme": "light",
         "pages": [
             build_cover_page(),

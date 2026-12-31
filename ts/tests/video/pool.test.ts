@@ -289,6 +289,106 @@ describe("Scenario 1: FontSet/ImageAssets snapshotting, compileSpecJson fidelity
     }
   });
 
+  it("handles empty, non-bundled, bundled-only, 0-byte, prototype-key, non-handle, and forged-prototype snapshot boundaries", () => {
+    const rawFont1 = new Uint8Array(readFileSync(SAMPLE_FONT_PATH_1));
+    const rawFont2 = new Uint8Array(readFileSync(SAMPLE_FONT_PATH_2));
+
+    // Empty non-bundled FontSet.
+    const emptyFonts = new FontSet();
+    try {
+      expect(snapshotFontSet(emptyFonts)).toEqual({ bundledLatin: false, blobs: [] });
+
+      // Non-bundled FontSet with registered fonts + failed registration.
+      emptyFonts.register(rawFont1);
+      expect(() => emptyFonts.register(new Uint8Array([9, 8, 7]))).toThrowError(F10Error);
+      emptyFonts.register(rawFont2);
+      const nonBundledSnap = snapshotFontSet(emptyFonts);
+      expect(nonBundledSnap.bundledLatin).toBe(false);
+      expect(nonBundledSnap.blobs).toHaveLength(2);
+      expect(Buffer.isBuffer(nonBundledSnap.blobs[0])).toBe(false);
+      expect(Buffer.isBuffer(nonBundledSnap.blobs[1])).toBe(false);
+      expect(Buffer.compare(nonBundledSnap.blobs[0] ?? new Uint8Array(), rawFont1)).toBe(0);
+      expect(Buffer.compare(nonBundledSnap.blobs[1] ?? new Uint8Array(), rawFont2)).toBe(0);
+    } finally {
+      emptyFonts.dispose();
+    }
+
+    // Bundled-only FontSet exports zero user blobs (bundled blobs are never copied out of WASM).
+    const bundledOnly = FontSet.withBundledLatin();
+    try {
+      expect(bundledOnly.blobCount()).toBeGreaterThan(0);
+      expect(snapshotFontSet(bundledOnly)).toEqual({ bundledLatin: true, blobs: [] });
+    } finally {
+      bundledOnly.dispose();
+    }
+
+    // Empty ImageAssets + 0-byte Uint8Array(0) + empty/prototype keys.
+    const images = new ImageAssets();
+    try {
+      expect(snapshotImageAssets(images)).toEqual([]);
+
+      images.insert("empty", new Uint8Array(0));
+      images.insert("", new Uint8Array([1]));
+      images.insert("__proto__", new Uint8Array([2, 3]));
+      images.insert("toString", new Uint8Array([4]));
+      images.insert("constructor", new Uint8Array([5, 6]));
+      // Overwrite preserves insertion order.
+      images.insert("__proto__", new Uint8Array([7, 8, 9]));
+
+      const snap = snapshotImageAssets(images);
+      expect(snap.map(([k]) => k)).toEqual(["empty", "", "__proto__", "toString", "constructor"]);
+      expect(snap[0]?.[1]).toBeInstanceOf(Uint8Array);
+      expect(Buffer.isBuffer(snap[0]?.[1])).toBe(false);
+      expect(snap[0]?.[1].byteLength).toBe(0);
+      expect(snap[1]?.[1]).toEqual(new Uint8Array([1]));
+      expect(snap[2]?.[1]).toEqual(new Uint8Array([7, 8, 9]));
+      expect(snap[3]?.[1]).toEqual(new Uint8Array([4]));
+      expect(snap[4]?.[1]).toEqual(new Uint8Array([5, 6]));
+    } finally {
+      images.dispose();
+    }
+
+    // Non-handle arguments reject with F10Error("INVALID_VALUE").
+    const liveFonts = new FontSet();
+    const liveImages = new ImageAssets();
+    try {
+      for (const bad of [null, undefined, {}, 42, "fonts", liveImages]) {
+        expect(() => {
+          Reflect.apply(snapshotFontSet, undefined, [bad]);
+        }).toThrowError(F10Error);
+        try {
+          Reflect.apply(snapshotFontSet, undefined, [bad]);
+        } catch (err: unknown) {
+          expect(err).toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+        }
+      }
+      for (const bad of [null, undefined, {}, 42, "images", liveFonts]) {
+        expect(() => {
+          Reflect.apply(snapshotImageAssets, undefined, [bad]);
+        }).toThrowError(F10Error);
+        try {
+          Reflect.apply(snapshotImageAssets, undefined, [bad]);
+        } catch (err: unknown) {
+          expect(err).toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+        }
+      }
+    } finally {
+      liveImages.dispose();
+      liveFonts.dispose();
+    }
+
+    // Forged prototype objects fail JS private-field brand checks with TypeError.
+    const forgedFonts: unknown = Object.create(FontSet.prototype);
+    expect(() => {
+      Reflect.apply(snapshotFontSet, undefined, [forgedFonts]);
+    }).toThrow(TypeError);
+
+    const forgedImages: unknown = Object.create(ImageAssets.prototype);
+    expect(() => {
+      Reflect.apply(snapshotImageAssets, undefined, [forgedImages]);
+    }).toThrow(TypeError);
+  });
+
   it("derives draft configs accurately across all presets and rejects invalid VideoConfig inputs", () => {
     expect(DEFAULT_RASTER_WORKERS).toBe(4);
     expect(DEFAULT_MAX_IN_FLIGHT).toBe(8);

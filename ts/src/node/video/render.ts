@@ -15,6 +15,8 @@ import {
   CompiledDocument,
   FontSet,
   ImageAssets,
+  assertLiveFontSet,
+  assertLiveImageAssets,
   compileSpecJson,
   extractBuiltDocumentInput,
   hasRasterSupport,
@@ -339,13 +341,11 @@ export async function renderVideoInput(
   }
 
   // Validate caller handles upfront so disposed handles fail fast with HANDLE_DISPOSED.
-  let fontSnapshot: FontSetSnapshot | undefined;
   if (fontsOpt !== undefined) {
-    fontSnapshot = snapshotFontSet(fontsOpt);
+    assertLiveFontSet(fontsOpt);
   }
-  let imageEntries: readonly (readonly [string, Uint8Array])[] | undefined;
   if (imagesOpt !== undefined) {
-    imageEntries = snapshotImageAssets(imagesOpt);
+    assertLiveImageAssets(imagesOpt);
   }
 
   const extracted = extractBuiltDocumentInput(documentInput, {
@@ -434,12 +434,11 @@ export async function renderVideoInput(
   let vttCommitted = false;
 
   try {
+    const useBundledLatin = extracted.bundledLatin ?? true;
     let activeFonts: FontSet;
     if (fontsOpt !== undefined) {
       activeFonts = fontsOpt;
-      fontSnapshot ??= snapshotFontSet(activeFonts);
     } else {
-      const useBundledLatin = extracted.bundledLatin ?? true;
       ownedFonts = useBundledLatin ? FontSet.withBundledLatin() : new FontSet();
       if (resolvedBuiltFonts !== undefined) {
         for (const bytes of resolvedBuiltFonts) {
@@ -447,13 +446,11 @@ export async function renderVideoInput(
         }
       }
       activeFonts = ownedFonts;
-      fontSnapshot = snapshotFontSet(ownedFonts);
     }
 
     let activeImages: ImageAssets;
     if (imagesOpt !== undefined) {
       activeImages = imagesOpt;
-      imageEntries ??= snapshotImageAssets(activeImages);
     } else {
       ownedImages = new ImageAssets();
       if (resolvedBuiltAssets !== undefined) {
@@ -462,12 +459,35 @@ export async function renderVideoInput(
         }
       }
       activeImages = ownedImages;
-      imageEntries = snapshotImageAssets(ownedImages);
     }
 
     compiled = compileSpecJson(specJson, activeFonts, activeImages);
 
-    // Temporary owned FontSet/ImageAssets are no longer needed once compiled & snapshotted.
+    // Snapshot BuiltDocument buffers directly in JS into tight standalone Uint8Array copies
+    // synchronously after compile (before onRenderProgress and async audio I/O) so caller
+    // mutations/detachments cannot race with worker spawn and workerData structured cloning never
+    // copies oversized subarray or slab-pooled Buffer backing stores.
+    const fontSnapshot: FontSetSnapshot =
+      fontsOpt !== undefined
+        ? snapshotFontSet(activeFonts)
+        : {
+            bundledLatin: useBundledLatin,
+            blobs:
+              resolvedBuiltFonts !== undefined
+                ? resolvedBuiltFonts.map((blob) => new Uint8Array(blob))
+                : [],
+          };
+    const imageEntries: readonly (readonly [string, Uint8Array])[] =
+      imagesOpt !== undefined
+        ? snapshotImageAssets(activeImages)
+        : resolvedBuiltAssets !== undefined
+          ? resolvedBuiltAssets.map(([key, bytes]): readonly [string, Uint8Array] => [
+              key,
+              new Uint8Array(bytes),
+            ])
+          : [];
+
+    // Temporary owned FontSet/ImageAssets are no longer needed once compiled.
     ownedImages?.dispose();
     ownedImages = null;
     ownedFonts?.dispose();
