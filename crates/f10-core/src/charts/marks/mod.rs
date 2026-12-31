@@ -60,7 +60,7 @@ pub(crate) use self::line_overlay::has_secondary_line_overlay;
 use self::line_overlay::resolve_line_overlay_style;
 pub(crate) use self::point_marker::{
     POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT, POINT_MARKER_RADIUS_REGULAR_PT,
-    point_marker_label_candidates,
+    point_marker_label_candidates, point_marker_obstacle_aabb, point_marker_radius_f64,
 };
 pub(crate) use self::reference_line::{
     REF_LINE_AVOID_PAD_PT, REF_LINE_WIDTH_REGULAR, count_vertical_ref_line_crossings,

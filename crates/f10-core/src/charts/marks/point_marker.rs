@@ -105,7 +105,7 @@ pub(crate) fn point_marker_label_candidates(
     resolve_raw_label_candidates("point_marker_label", raw)
 }
 
-pub(super) const fn point_marker_radius_f64(is_compact: bool) -> f64 {
+pub(crate) const fn point_marker_radius_f64(is_compact: bool) -> f64 {
     if is_compact {
         POINT_MARKER_RADIUS_COMPACT_PT
     } else {
@@ -113,7 +113,7 @@ pub(super) const fn point_marker_radius_f64(is_compact: bool) -> f64 {
     }
 }
 
-pub(super) fn point_marker_obstacle_aabb(
+pub(crate) fn point_marker_obstacle_aabb(
     shape: ChartMarkerShape,
     anchor_x_pt: Pt,
     anchor_y_pt: Pt,

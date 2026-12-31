@@ -74,7 +74,7 @@ fn validate_polar_common(
         });
     }
 
-    let (_total, shares) = accumulate_polar_slices(&values).map_err(|err| {
+    let accum = accumulate_polar_slices(&values).map_err(|err| {
         let val_path = format!("{slices_path}[{}].value", err.slice_idx);
         let reason = match err.kind {
             PolarSliceAccumErrorKind::SumOverflow => format!(
@@ -83,6 +83,10 @@ fn validate_polar_common(
             ),
             PolarSliceAccumErrorKind::ShareUnderflow => format!(
                 "{preset_name} slice {} share underflows to 0 relative to total",
+                err.slice_idx
+            ),
+            PolarSliceAccumErrorKind::SweepUnderflow => format!(
+                "{preset_name} slice {} angular sweep underflows minimum representable arc",
                 err.slice_idx
             ),
         };
@@ -103,7 +107,7 @@ fn validate_polar_common(
 
     let percent_fmt =
         validate_optional_value_fmt(raw_percent_fmt, "percentFmt", spec_path, |parsed| {
-            for (idx, &share) in shares.iter().enumerate() {
+            for (idx, &share) in accum.shares.iter().enumerate() {
                 check_formatted_value(parsed.format(share), "percentFmt", || {
                     format!("{slices_path}[{idx}].value")
                 })?;

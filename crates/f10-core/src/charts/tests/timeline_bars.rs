@@ -2754,3 +2754,157 @@ fn lollipop_scenario_4_compact_sizing_narrow_band_capping_diagonal_callout_and_f
         assert!((dot_r - exp_dot).abs() < 1e-3);
     }
 }
+
+#[test]
+fn phase2_scenario_4_timeline_bars_sub_threshold_linear_ticks_compact_scientific() {
+    use serde_json::json;
+
+    use crate::compiler::compile;
+    use crate::images::ImageAssets;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(500.0), pt(300.0)).unwrap();
+
+    // 1. Exact Scenario 4 case: `[1e-105, 2e-105]` with `show_values: false` produces exact
+    //    distinct compact ticks `["0", "5e-106", "1e-105", "1.5e-105", "2e-105", "2.5e-105"]`
+    //    without `CHART_TOO_SMALL`.
+    let spec = TimelineBarsInput {
+        style: crate::spec::BarStyle::Bar,
+        categories: vec!["A".to_owned(), "B".to_owned()],
+        values: vec![1e-105, 2e-105],
+        forecast_start: None,
+        actual_color: None,
+        forecast_color: None,
+        actual_label: None,
+        forecast_label: None,
+        highlights: Vec::new(),
+        axis_label: None,
+        value_fmt: None,
+        y_lim: None,
+        value_label_mode: crate::charts::ValueLabelMode::None,
+        value_labels: None,
+        category_tick_step: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        chrome: crate::charts::CartesianChrome::default(),
+        marks: Vec::new(),
+    };
+    let out = render_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        out.diagnostics.is_empty(),
+        "expected zero diagnostics on [1e-105, 2e-105], got {:?}",
+        out.diagnostics
+    );
+    let plot_left = out.scene.plot_box.x().get();
+    let mut y_ticks: Vec<(f32, &str)> = out
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) if t.tnum && t.position.x.get() < plot_left => {
+                Some((t.position.y.get(), t.content.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    // Sort bottom-to-top (largest y to smallest y).
+    y_ticks.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let labels: Vec<&str> = y_ticks.into_iter().map(|(_, s)| s).collect();
+    assert_eq!(
+        labels,
+        vec!["0", "5e-106", "1e-105", "1.5e-105", "2e-105", "2.5e-105"]
+    );
+
+    // 2. Additional extreme sub-threshold ranges: `[1e-100, 5e-100]`, `[1e-307, 2e-307]`,
+    //    symmetric `[-2.5e-105, 2.5e-105]`, and explicit fallback `[1.12345e-105, 1.12346e-105]`.
+    for (vals, y_lim) in [
+        (vec![1e-100, 5e-100], None),
+        (vec![1e-307, 2e-307], None),
+        (vec![-2.5e-105, 2.5e-105], None),
+        (
+            vec![1.12345e-105, 1.12346e-105],
+            Some((1.12345e-105, 1.12346e-105)),
+        ),
+    ] {
+        let out_case = render_timeline_bars(
+            &TimelineBarsInput {
+                values: vals.clone(),
+                y_lim,
+                ..spec.clone()
+            },
+            vp,
+            &theme,
+            &shaper,
+        )
+        .unwrap();
+        assert!(
+            out_case.diagnostics.is_empty(),
+            "extreme timelineBars {vals:?} failed: {:?}",
+            out_case.diagnostics
+        );
+    }
+
+    // 3. Full E2E `compile()` on `500x300pt` page with `[1e-105, 2e-105]`.
+    let doc_json = json!({
+        "defaultPageSize": { "width": 500.0, "height": 300.0 },
+        "defaultTheme": "light",
+        "themes": {
+            "light": {
+                "colors": { "canvas": "#FFFFFF", "ink": "#0F172A", "accent": "#2563EB" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 1.3, "color": "ink" }
+                },
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "sans",
+                    "series": ["accent", "#10B981"],
+                    "actualColor": "#1E3A8A",
+                    "forecastColor": "#93C5FD",
+                    "positiveColor": "#166534",
+                    "negativeColor": "#991B1B",
+                    "mutedBarColor": "#A1A1A1",
+                    "axisColor": "#64748B",
+                    "gridColor": "#E2E8F0",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "#475569",
+                    "forecastZoneFill": "#F1F5F9B4",
+                    "legendCardFill": "#FFFFFFEB",
+                    "legendCardBorder": "#CBD5E1",
+                    "calloutFill": "#FFFFFF",
+                    "referenceLineColor": "#64748B",
+                    "markerHaloColor": "#FFFFFF",
+                    "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+                    "minPlotSize": { "width": 80.0, "height": 50.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                        "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+                    }
+                }
+            }
+        },
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "fill": { "type": "solid", "color": "canvas" },
+            "root": {
+                "type": "chart",
+                "id": "ch1",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["A", "B"],
+                    "values": [1e-105, 2e-105],
+                    "showValues": false
+                }
+            }
+        }]
+    })
+    .to_string();
+    let compiled = compile(&doc_json, &fonts, &ImageAssets::new()).unwrap();
+    assert!(
+        compiled.diagnostics().is_empty(),
+        "E2E compile diagnostics: {:?}",
+        compiled.diagnostics()
+    );
+}

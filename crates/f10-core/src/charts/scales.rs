@@ -1,9 +1,48 @@
 //! `f64` Cartesian linear/log10/band scales, nice-domain snapping, and step-aware tick formatting.
 
 use crate::charts::scene::{ChartAxisBounds, ChartError, pt_from_f64, pt_non_neg_from_f64};
-use crate::format::{MAX_FORMAT_DECIMALS, ValueFormatSpec, format_fixed_grouped, format_number};
+use crate::format::{
+    FormatError, ValueFormatSpec, format_fixed_grouped, format_number,
+    format_scientific_at_decimals,
+};
 use crate::geometry::{Pt, normalize_f64_zero};
 use crate::spec::{NumericScaleKind, TickUnitMode};
+
+/// Maximum fixed decimal places emitted by linear auto tick formatting before switching to
+/// compact scientific notation.
+pub(crate) const MAX_AUTO_FIXED_DECIMALS: u16 = 16;
+
+/// Canonical automatic tick/sample formatting policy for a `NiceLinearDomain`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinearAutoFormat {
+    Fixed { decimals: u8 },
+    Scientific { decimals: u16 },
+}
+
+impl LinearAutoFormat {
+    pub(crate) fn from_raw_decimals(raw: i32) -> Self {
+        if raw <= 0 {
+            Self::Fixed { decimals: 0 }
+        } else if raw <= i32::from(MAX_AUTO_FIXED_DECIMALS) {
+            Self::Fixed {
+                decimals: raw as u8,
+            }
+        } else {
+            Self::Scientific {
+                decimals: raw.min(i32::from(u16::MAX)) as u16,
+            }
+        }
+    }
+
+    pub(crate) fn format_value(self, value: f64) -> Result<String, FormatError> {
+        match self {
+            Self::Fixed { decimals } => format_fixed_grouped(value, usize::from(decimals)),
+            Self::Scientific { decimals } => {
+                format_scientific_at_decimals(value, usize::from(decimals))
+            }
+        }
+    }
+}
 
 /// Largest power-of-ten exponent representable finitely in IEEE-754 `f64`.
 const MAX_DECIMAL_EXP: i32 = 308;
@@ -28,13 +67,13 @@ const LADDER_125_DIGITS: [u8; 3] = [1, 2, 5];
 /// Relative tolerance guarding `log10` / ratio boundary drift at exact nice multiples.
 const NICE_BOUNDARY_REL_TOL: f64 = 1e-12;
 
-/// Resolved nice linear axis domain, step size, uniform auto decimal count, and tick positions.
+/// Resolved nice linear axis domain, step size, uniform auto format, and tick positions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NiceLinearDomain {
     pub min: f64,
     pub max: f64,
     pub step: f64,
-    pub auto_decimals: u8,
+    pub auto_format: LinearAutoFormat,
     pub ticks: Vec<f64>,
 }
 
@@ -147,12 +186,12 @@ impl NiceMantissa {
         }
     }
 
-    fn auto_decimals(self, exp: i32) -> u8 {
+    fn auto_format(self, exp: i32) -> LinearAutoFormat {
         let raw = match self {
             Self::TwoPointFive => 1_i32.saturating_sub(exp),
             Self::One | Self::Two | Self::Five => 0_i32.saturating_sub(exp),
         };
-        clamp_decimals_u8(raw)
+        LinearAutoFormat::from_raw_decimals(raw)
     }
 
     /// Largest integer index magnitude keeping `|idx| * mantissa_int_factor <= 2^53`
@@ -217,7 +256,7 @@ pub fn compute_explicit_linear_ticks(
             min: lo,
             max: hi,
             step: nice.step,
-            auto_decimals: nice.auto_decimals,
+            auto_format: nice.auto_format,
             ticks: interior,
         });
     }
@@ -233,7 +272,7 @@ pub fn compute_explicit_linear_ticks(
             min: lo,
             max: hi,
             step,
-            auto_decimals: down_m.auto_decimals(down_exp),
+            auto_format: down_m.auto_format(down_exp),
             ticks: down_ticks,
         });
     }
@@ -242,13 +281,13 @@ pub fn compute_explicit_linear_ticks(
         min: lo,
         max: hi,
         step: span,
-        auto_decimals: fallback_endpoint_decimals(lo, hi),
+        auto_format: fallback_endpoint_auto_format(lo, hi),
         ticks: vec![lo, hi],
     })
 }
 
 /// Formats every tick in `domain` with either an explicit `ValueFormatSpec` or uniform
-/// `domain.auto_decimals` grouped decimals, repeating unit affixes on every tick.
+/// `domain.auto_format` precision, repeating unit affixes on every tick.
 #[cfg(test)]
 pub fn format_ticks(
     domain: &NiceLinearDomain,
@@ -284,9 +323,8 @@ pub fn format_ticks_with_mode(
             }
         }
         None => {
-            let decimals = usize::from(domain.auto_decimals);
             for &tick in &domain.ticks {
-                formatted.push(format_fixed_grouped(tick, decimals)?);
+                formatted.push(domain.auto_format.format_value(tick)?);
             }
         }
     }
@@ -1194,7 +1232,7 @@ fn compute_nice_linear_domain_with_step(
                         min: d_min,
                         max: d_max,
                         step,
-                        auto_decimals: mantissa.auto_decimals(exp),
+                        auto_format: mantissa.auto_format(exp),
                         ticks,
                     };
                     return Ok((domain, mantissa, exp));
@@ -1239,12 +1277,13 @@ fn compute_two_tick_symmetric_domain(
                         message: "snapped domain span overflows finite f64 range".to_owned(),
                     });
                 }
-                let auto_decimals = clamp_decimals_u8(dec_offset.saturating_sub(exp));
+                let auto_format =
+                    LinearAutoFormat::from_raw_decimals(dec_offset.saturating_sub(exp));
                 let domain = NiceLinearDomain {
                     min: d_min,
                     max: half,
                     step,
-                    auto_decimals,
+                    auto_format,
                     ticks: vec![d_min, half],
                 };
                 return Ok((domain, step_m, step_exp));
@@ -1262,12 +1301,12 @@ fn compute_two_tick_symmetric_domain(
             message: "snapped domain span overflows finite f64 range".to_owned(),
         });
     }
-    let auto_decimals = clamp_decimals_u8(0_i32.saturating_sub(exp));
+    let auto_format = LinearAutoFormat::from_raw_decimals(0_i32.saturating_sub(exp));
     let domain = NiceLinearDomain {
         min: d_min,
         max: half,
         step,
-        auto_decimals,
+        auto_format,
         ticks: vec![d_min, half],
     };
     Ok((domain, NiceMantissa::Two, exp))
@@ -1461,22 +1500,28 @@ fn pow10_f64(exp: i32) -> Result<f64, ChartError> {
     Ok(val)
 }
 
-fn fallback_endpoint_decimals(lo: f64, hi: f64) -> u8 {
-    let dec_lo = decimal_places_of(lo);
-    let dec_hi = decimal_places_of(hi);
-    dec_lo.max(dec_hi).min(MAX_FORMAT_DECIMALS as u8)
+fn fallback_endpoint_auto_format(lo: f64, hi: f64) -> LinearAutoFormat {
+    let raw = decimal_places_of(lo).max(decimal_places_of(hi));
+    LinearAutoFormat::from_raw_decimals(raw)
 }
 
-fn decimal_places_of(value: f64) -> u8 {
-    let s = format!("{}", value.abs());
-    match s.split_once('.') {
-        Some((_, frac)) => frac.len().min(MAX_FORMAT_DECIMALS) as u8,
-        None => 0,
+fn decimal_places_of(value: f64) -> i32 {
+    let abs_val = value.abs();
+    if abs_val == 0.0 || !abs_val.is_finite() {
+        return 0;
     }
-}
-
-fn clamp_decimals_u8(raw: i32) -> u8 {
-    raw.clamp(0, MAX_FORMAT_DECIMALS as i32) as u8
+    let sci = format!("{abs_val:e}");
+    let Some((mantissa, exp_str)) = sci.split_once('e') else {
+        return 0;
+    };
+    let Ok(exp10) = exp_str.parse::<i32>() else {
+        return 0;
+    };
+    let frac_digits = match mantissa.split_once('.') {
+        Some((_, frac)) => i32::try_from(frac.trim_end_matches('0').len()).unwrap_or(i32::MAX),
+        None => 0,
+    };
+    frac_digits.saturating_sub(exp10).max(0)
 }
 
 const fn floor_div_euclid_i64(a: i64, s: i64) -> i64 {
@@ -1683,7 +1728,7 @@ fn compute_log10_minor_ticks(
 #[cfg(test)]
 mod tests {
     use crate::charts::scales::{
-        BandScale, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
+        BandScale, LinearAutoFormat, LinearScale, NiceLinearDomain, compute_explicit_linear_ticks,
         compute_nice_linear_domain, format_ticks,
     };
     use crate::charts::scene::ChartError;
@@ -1743,7 +1788,7 @@ mod tests {
         // Exact step-aware uniform auto decimals: step = 2.5 -> 1 decimal across every tick.
         let quarter = compute_nice_linear_domain(0.0, 10.0, 5).unwrap();
         assert_eq!(quarter.step, 2.5);
-        assert_eq!(quarter.auto_decimals, 1);
+        assert_eq!(quarter.auto_format, LinearAutoFormat::Fixed { decimals: 1 });
         assert_eq!(quarter.ticks, vec![0.0, 2.5, 5.0, 7.5, 10.0]);
         assert_eq!(
             format_ticks(&quarter, None).unwrap(),
@@ -1755,7 +1800,7 @@ mod tests {
         assert_eq!(tiny.min, 0.0);
         assert_eq!(tiny.max, 3e-12);
         assert_eq!(tiny.step, 1e-12);
-        assert_eq!(tiny.auto_decimals, 12);
+        assert_eq!(tiny.auto_format, LinearAutoFormat::Fixed { decimals: 12 });
         assert_eq!(tiny.ticks, vec![0.0, 1e-12, 2e-12, 3e-12]);
         assert_eq!(
             format_ticks(&tiny, None).unwrap(),
@@ -1767,7 +1812,7 @@ mod tests {
             ]
         );
 
-        // Explicit ValueFormatSpec overrides auto_decimals.
+        // Explicit ValueFormatSpec overrides auto_format.
         let fmt = ValueFormatSpec::parse("${:,.1f}M").unwrap();
         assert_eq!(
             format_ticks(&quarter, Some(&fmt)).unwrap(),
@@ -1781,7 +1826,10 @@ mod tests {
         assert_eq!(explicit.min, 15.0);
         assert_eq!(explicit.max, 85.0);
         assert_eq!(explicit.step, 20.0);
-        assert_eq!(explicit.auto_decimals, 0);
+        assert_eq!(
+            explicit.auto_format,
+            LinearAutoFormat::Fixed { decimals: 0 }
+        );
         assert_eq!(explicit.ticks, vec![20.0, 40.0, 60.0, 80.0]);
         assert!(explicit.ticks.iter().all(|&t| (15.0..=85.0).contains(&t)));
 
@@ -1797,7 +1845,10 @@ mod tests {
         assert_eq!(fallback.min, 15.25);
         assert_eq!(fallback.max, 16.5);
         assert_eq!(fallback.ticks, vec![15.25, 16.5]);
-        assert_eq!(fallback.auto_decimals, 2);
+        assert_eq!(
+            fallback.auto_format,
+            LinearAutoFormat::Fixed { decimals: 2 }
+        );
         assert_eq!(
             format_ticks(&fallback, None).unwrap(),
             vec!["15.25", "16.50"]
@@ -1943,7 +1994,7 @@ mod tests {
             min: 0.0,
             max: 1.0,
             step: 1.0,
-            auto_decimals: 0,
+            auto_format: LinearAutoFormat::Fixed { decimals: 0 },
             ticks: vec![0.0, f64::NAN],
         };
         assert!(matches!(
@@ -2017,7 +2068,10 @@ mod tests {
 
         let explicit = compute_explicit_linear_ticks(100_000.0, 100_000.8, 5).unwrap();
         assert_eq!(explicit.step, 0.2);
-        assert_eq!(explicit.auto_decimals, 1);
+        assert_eq!(
+            explicit.auto_format,
+            LinearAutoFormat::Fixed { decimals: 1 }
+        );
         assert_eq!(
             explicit.ticks,
             vec![100_000.0, 100_000.2, 100_000.4, 100_000.6, 100_000.8]
@@ -2182,7 +2236,7 @@ mod tests {
             min: 5.0,
             max: 5.0,
             step: 1.0,
-            auto_decimals: 0,
+            auto_format: LinearAutoFormat::Fixed { decimals: 0 },
             ticks: vec![5.0],
         };
         assert_eq!(
@@ -2201,7 +2255,7 @@ mod tests {
             min: 0.0,
             max: 1e308,
             step: 5e307,
-            auto_decimals: 0,
+            auto_format: LinearAutoFormat::Fixed { decimals: 0 },
             ticks: vec![1e307, 1e308],
         };
         assert!(matches!(
@@ -2505,5 +2559,168 @@ mod tests {
             format_axis_ticks_with_mode(&huge_log, Some(&pct), TickUnitMode::TopOnly),
             Err(ChartError::Format(_))
         ));
+    }
+
+    #[test]
+    fn phase2_scenario_4_linear_auto_format_boundaries_and_scientific_ticks() {
+        use std::collections::BTreeSet;
+
+        use crate::charts::scales::{MAX_AUTO_FIXED_DECIMALS, format_ticks_with_mode};
+        use crate::spec::TickUnitMode;
+
+        assert_eq!(MAX_AUTO_FIXED_DECIMALS, 16);
+
+        // 1. Fixed-point parity at <= 16 decimals: 0..4e-16, 0.5..0.5.next_up(),
+        //    1.0..1.0.next_up() nice (15) & explicit fallback (16).
+        let fixed_16 = compute_nice_linear_domain(0.0, 4e-16, 5).unwrap();
+        assert_eq!(
+            fixed_16.auto_format,
+            LinearAutoFormat::Fixed { decimals: 16 }
+        );
+        assert_eq!(
+            format_ticks(&fixed_16, None).unwrap(),
+            vec![
+                "0.0000000000000000",
+                "0.0000000000000001",
+                "0.0000000000000002",
+                "0.0000000000000003",
+                "0.0000000000000004",
+            ]
+        );
+
+        let half_ulp = compute_nice_linear_domain(0.5, 0.5_f64.next_up(), 2).unwrap();
+        assert_eq!(
+            half_ulp.auto_format,
+            LinearAutoFormat::Fixed { decimals: 16 }
+        );
+        let half_labels = format_ticks(&half_ulp, None).unwrap();
+        assert!(half_labels.iter().all(|s| !s.contains('e')));
+
+        let one_ulp_nice = compute_nice_linear_domain(1.0, 1.0_f64.next_up(), 2).unwrap();
+        assert_eq!(
+            one_ulp_nice.auto_format,
+            LinearAutoFormat::Fixed { decimals: 15 }
+        );
+        let one_ulp_explicit = compute_explicit_linear_ticks(1.0, 1.0_f64.next_up(), 2).unwrap();
+        assert_eq!(
+            one_ulp_explicit.auto_format,
+            LinearAutoFormat::Fixed { decimals: 16 }
+        );
+        let one_ulp_labels = format_ticks(&one_ulp_explicit, None).unwrap();
+        assert_eq!(
+            one_ulp_labels,
+            vec!["1.0000000000000000", "1.0000000000000002"]
+        );
+
+        // 2. Boundary transition at 17 decimals -> Scientific.
+        let sci_17 = compute_nice_linear_domain(0.0, 4e-17, 5).unwrap();
+        assert_eq!(
+            sci_17.auto_format,
+            LinearAutoFormat::Scientific { decimals: 17 }
+        );
+        assert_eq!(
+            format_ticks(&sci_17, None).unwrap(),
+            vec!["0", "1e-17", "2e-17", "3e-17", "4e-17"]
+        );
+
+        // 3. Sub-5e-101, 1e-100, and 1e-307 domains emit compact distinct scientific labels.
+        let tiny_105 = compute_nice_linear_domain(0.0, 2.24e-105, 6).unwrap();
+        assert_eq!(
+            tiny_105.auto_format,
+            LinearAutoFormat::Scientific { decimals: 106 }
+        );
+        assert_eq!(
+            format_ticks(&tiny_105, None).unwrap(),
+            vec!["0", "5e-106", "1e-105", "1.5e-105", "2e-105", "2.5e-105"]
+        );
+
+        for (lo, hi, max_ticks) in [
+            (0.0, 5e-100, 6),
+            (1e-100, 5e-100, 6),
+            (0.0, 2e-307, 5),
+            (1e-307, 2e-307, 5),
+            (1e-105, 1.000002e-105, 5),
+        ] {
+            let d = compute_nice_linear_domain(lo, hi, max_ticks).unwrap();
+            assert!(matches!(d.auto_format, LinearAutoFormat::Scientific { .. }));
+            let labels = format_ticks(&d, None).unwrap();
+            let unique: BTreeSet<&str> = labels.iter().map(String::as_str).collect();
+            assert_eq!(
+                unique.len(),
+                labels.len(),
+                "duplicate ticks for ({lo}, {hi}): {labels:?}"
+            );
+            assert!(
+                labels.iter().all(|s| s.len() <= 20),
+                "non-compact scientific tick for ({lo}, {hi}): {labels:?}"
+            );
+            // TopOnly == All when value_fmt is None.
+            assert_eq!(
+                format_ticks_with_mode(&d, None, TickUnitMode::TopOnly).unwrap(),
+                labels
+            );
+        }
+
+        // 4. Two-tick symmetric negative-to-positive scientific domains.
+        let sym_25 = compute_nice_linear_domain(-2.4e-105, 2.4e-105, 2).unwrap();
+        assert_eq!(
+            sym_25.auto_format,
+            LinearAutoFormat::Scientific { decimals: 106 }
+        );
+        assert_eq!(
+            format_ticks(&sym_25, None).unwrap(),
+            vec!["-2.5e-105", "2.5e-105"]
+        );
+
+        let sym_50 = compute_nice_linear_domain(-2.5e-105, 2.5e-105, 2).unwrap();
+        assert!(matches!(
+            sym_50.auto_format,
+            LinearAutoFormat::Scientific { .. }
+        ));
+        let sym_50_labels = format_ticks(&sym_50, None).unwrap();
+        assert_eq!(sym_50_labels.len(), 2);
+        assert_ne!(sym_50_labels[0], sym_50_labels[1]);
+        assert!(sym_50_labels[0].starts_with('-') && sym_50_labels[0].contains("e-105"));
+        assert!(sym_50_labels[1].contains("e-105"));
+
+        let sym_carry = compute_nice_linear_domain(-6e-105, 6e-105, 2).unwrap();
+        assert_eq!(
+            sym_carry.auto_format,
+            LinearAutoFormat::Scientific { decimals: 104 }
+        );
+        assert_eq!(
+            format_ticks(&sym_carry, None).unwrap(),
+            vec!["-1e-104", "1e-104"]
+        );
+
+        // 5. Explicit endpoint fallbacks (`[1.12345e-105, 1.12346e-105]` and `[6e-18, 1.9]`).
+        let fb_tiny = compute_explicit_linear_ticks(1.12345e-105, 1.12346e-105, 2).unwrap();
+        assert_eq!(fb_tiny.ticks, vec![1.12345e-105, 1.12346e-105]);
+        assert_eq!(
+            fb_tiny.auto_format,
+            LinearAutoFormat::Scientific { decimals: 110 }
+        );
+        assert_eq!(
+            format_ticks(&fb_tiny, None).unwrap(),
+            vec!["1.12345e-105", "1.12346e-105"]
+        );
+
+        let fb_mixed = compute_explicit_linear_ticks(6e-18, 1.9, 2).unwrap();
+        assert_eq!(fb_mixed.ticks, vec![6e-18, 1.9]);
+        assert_eq!(
+            fb_mixed.auto_format,
+            LinearAutoFormat::Scientific { decimals: 18 }
+        );
+        assert_eq!(
+            format_ticks(&fb_mixed, None).unwrap(),
+            vec!["6e-18", "1.9e0"]
+        );
+
+        // 6. Explicit ValueFormatSpec still overrides Scientific LinearAutoFormat cleanly.
+        let explicit_fmt = ValueFormatSpec::parse("${:.2f}").unwrap();
+        assert_eq!(
+            format_ticks_with_mode(&tiny_105, Some(&explicit_fmt), TickUnitMode::TopOnly).unwrap(),
+            vec!["0.00", "0.00", "0.00", "0.00", "0.00", "$0.00"]
+        );
     }
 }

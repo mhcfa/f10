@@ -324,12 +324,12 @@ fn t2a_scenario_2_stacked_timeline_bars_diverging_zero_clipped_hidden_axis_and_g
     let theme = sample_theme();
     let vp = ChartViewport::new(pt(480.0), pt(260.0)).unwrap();
 
-    // Diverging stack with:
-    // - Series 0 (+20) & Series 1 (+20) -> positive stack, clamped to y_lim max 15 -> tied at top!
-    //   Sign-aware tie-break puts Series 1 strictly above Series 0 (smaller y).
-    // - Series 2 (0.0 at last bar) -> NO end-label, and default legend stays VISIBLE!
-    // - Series 3 (-10) & Series 4 (-20) -> negative stack, clamped to y_lim min -5 -> tied at bottom!
-    //   Sign-aware tie-break puts Series 3 strictly above Series 4 (smaller y).
+    // Diverging stack under y_lim (-5, 15):
+    // - Series 0 (+20 -> [0, 20]): partially clipped to [0, 15] -> emits end-label.
+    // - Series 1 (+20 -> [20, 40]): completely clipped above 15 -> NO end-label.
+    // - Series 2 (0.0 at last bar): zero -> NO end-label, and default legend stays VISIBLE!
+    // - Series 3 (-10 -> [-10, 0]): partially clipped to [-5, 0] -> emits end-label.
+    // - Series 4 (-20 -> [-30, -10]): completely clipped below -5 -> NO end-label.
     // Plus hidden valueAxis, showTotals: false, and a growthArrow to verify right_pad preservation.
     let spec = StackedTimelineBarsInput {
         categories: vec!["Q1".into(), "Q2".into(), "Q3".into()],
@@ -400,27 +400,30 @@ fn t2a_scenario_2_stacked_timeline_bars_diverging_zero_clipped_hidden_axis_and_g
         out.diagnostics
     );
     assert_eq!(out.scene.clip_state, ChartClipState::Clipped);
-    // Zero-final series keeps default legend visible.
+    // Zero-final and clipped-out series keep default legend visible.
     assert!(
         out.scene.legend.is_some(),
-        "expected default legend retained when a series has 0.0 at final category"
+        "expected default legend retained when a series has 0.0 or is clipped out at final category"
     );
-    let stats = out.scene.end_labels.expect("expected 4 end labels");
-    assert_eq!(stats.total(), 4);
+    let stats = out.scene.end_labels.expect("expected 2 visible end labels");
+    assert_eq!(stats.total(), 2);
 
-    // Series 2 (0.0 at last bar) must NOT have an end-label.
-    assert!(
-        texts_for_target(
-            &out.scene.primitives,
-            &ChartTarget::StackedSegment {
-                category_index: 2,
-                series_index: 2,
-            }
-        )
-        .is_empty()
-    );
+    // Completely clipped (PosHi=1, NegLo=4) and zero-final (ZeroEnd=2) series omit end-labels.
+    for omitted_idx in [1_usize, 2, 4] {
+        assert!(
+            texts_for_target(
+                &out.scene.primitives,
+                &ChartTarget::StackedSegment {
+                    category_index: 2,
+                    series_index: omitted_idx,
+                }
+            )
+            .is_empty(),
+            "expected omitted end label for series {omitted_idx}"
+        );
+    }
 
-    // Physical vertical order: PosHi (s1) < PosLo (s0) < NegHi (s3) < NegLo (s4).
+    // Physical vertical order of visible partially-clipped segments: PosLo (s0) < NegHi (s3).
     let y_of = |s_idx: usize| -> f32 {
         let lbls = texts_for_target(
             &out.scene.primitives,
@@ -432,15 +435,13 @@ fn t2a_scenario_2_stacked_timeline_bars_diverging_zero_clipped_hidden_axis_and_g
         assert_eq!(lbls.len(), 1);
         lbls[0].position.y.get()
     };
-    let y_pos_hi = y_of(1);
     let y_pos_lo = y_of(0);
     let y_neg_hi = y_of(3);
-    let y_neg_lo = y_of(4);
     assert!(
-        y_pos_hi < y_pos_lo && y_pos_lo < y_neg_hi && y_neg_hi < y_neg_lo,
-        "wrong diverging order: PosHi={y_pos_hi}, PosLo={y_pos_lo}, NegHi={y_neg_hi}, NegLo={y_neg_lo}"
+        y_pos_lo < y_neg_hi,
+        "wrong diverging order: PosLo={y_pos_lo}, NegHi={y_neg_hi}"
     );
-    assert!(y_pos_hi >= 0.0, "topmost end-label escaped viewport top");
+    assert!(y_pos_lo >= 0.0, "topmost end-label escaped viewport top");
 
     // Too-small viewport with missing glyph in end-label must surface BOTH CHART_TOO_SMALL & MISSING_GLYPH.
     let small_vp = ChartViewport::new(pt(70.0), pt(45.0)).unwrap();

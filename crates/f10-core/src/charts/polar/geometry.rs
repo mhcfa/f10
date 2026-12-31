@@ -9,7 +9,7 @@ use crate::charts::scene::{
 use crate::spec::Rgba;
 
 const CARDINAL_EPS: f64 = 1e-12;
-const ARC_ANGLE_EPS: f64 = 1e-12;
+pub(super) const ARC_ANGLE_EPS: f64 = 1e-12;
 const CIRCLE_CLEAR_EPS: f64 = 1e-6;
 const CIRCLE_CONTAIN_EPS: f64 = 1e-9;
 

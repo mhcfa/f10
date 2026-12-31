@@ -12,8 +12,8 @@ use crate::charts::legend::{
     format_too_small_axis,
 };
 use crate::charts::scales::{
-    flatten_multiline_for_legend, validate_multiline_chart_text, validate_optional_chart_text,
-    validate_optional_multiline_chart_text,
+    CompensatedSum, flatten_multiline_for_legend, validate_multiline_chart_text,
+    validate_optional_chart_text, validate_optional_multiline_chart_text,
 };
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
@@ -29,7 +29,8 @@ use crate::spec::{PieLegendLoc, Rgba, SliceLabelMode, SliceLabelPlacement, Strok
 use crate::text::{FontMeasurer, TextMeasureStyle, format_missing_glyphs_message};
 
 use self::geometry::{
-    SliceCardinality, WedgeSpec, build_donut_wedge_primitive, build_pie_wedge_primitive,
+    ARC_ANGLE_EPS, SliceCardinality, WedgeSpec, build_donut_wedge_primitive,
+    build_pie_wedge_primitive,
 };
 use self::labels::{
     PolarDensity, PolarLabelEmitEnv, PreparedCenterText, PreparedSlice, SLICE_LABEL_WEIGHT,
@@ -84,6 +85,7 @@ pub struct DonutInput {
 pub(crate) enum PolarSliceAccumErrorKind {
     SumOverflow,
     ShareUnderflow,
+    SweepUnderflow,
 }
 
 /// Structured accumulation error with exact offending slice index shared by Pass 1 and polar rendering.
@@ -93,20 +95,38 @@ pub(crate) struct PolarSliceAccumError {
     pub(crate) kind: PolarSliceAccumErrorKind,
 }
 
-/// Sums strictly positive finite slice values and validates every normalized share `value / total > 0`.
+/// Canonical validated slice shares and clockwise angular spans shared by Pass 1 and polar rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PolarSliceAccum {
+    pub(crate) shares: Vec<f64>,
+    pub(crate) angles_cw: Vec<(f64, f64)>,
+}
+
+/// Sums strictly positive finite slice values with Neumaier compensation, validates every
+/// normalized share `value / total > 0`, and computes canonical clockwise angular spans
+/// `(start_cw, end_cw)` ensuring every slice's unshifted and `FRAC_PI_2`-shifted angular sweep
+/// strictly exceeds `ARC_ANGLE_EPS`.
 pub(crate) fn accumulate_polar_slices(
     values: &[f64],
-) -> Result<(f64, Vec<f64>), PolarSliceAccumError> {
-    let mut total = 0.0_f64;
+) -> Result<PolarSliceAccum, PolarSliceAccumError> {
+    if values.is_empty() {
+        return Ok(PolarSliceAccum {
+            shares: Vec::new(),
+            angles_cw: Vec::new(),
+        });
+    }
+
+    let mut total_acc = CompensatedSum::default();
     for (idx, &val) in values.iter().enumerate() {
-        total += val;
-        if !total.is_finite() {
+        if total_acc.add(val).is_none() {
             return Err(PolarSliceAccumError {
                 slice_idx: idx,
                 kind: PolarSliceAccumErrorKind::SumOverflow,
             });
         }
     }
+    let total = total_acc.total();
+
     let mut shares = Vec::with_capacity(values.len());
     for (idx, &val) in values.iter().enumerate() {
         let share = val / total;
@@ -118,7 +138,37 @@ pub(crate) fn accumulate_polar_slices(
         }
         shares.push(share);
     }
-    Ok((total, shares))
+
+    let slice_count = values.len();
+    let mut angles_cw = Vec::with_capacity(slice_count);
+    let mut prefix_acc = CompensatedSum::default();
+    let mut prev_end = 0.0_f64;
+    for (idx, &val) in values.iter().enumerate() {
+        let Some(cum_val) = prefix_acc.add(val) else {
+            return Err(PolarSliceAccumError {
+                slice_idx: idx,
+                kind: PolarSliceAccumErrorKind::SumOverflow,
+            });
+        };
+        let start_cw = prev_end;
+        let end_cw = if idx + 1 == slice_count {
+            TAU
+        } else {
+            (TAU * (cum_val / total)).clamp(start_cw, TAU)
+        };
+        let start_theta = start_cw - FRAC_PI_2;
+        let end_theta = end_cw - FRAC_PI_2;
+        if end_cw - start_cw <= ARC_ANGLE_EPS || end_theta - start_theta <= ARC_ANGLE_EPS {
+            return Err(PolarSliceAccumError {
+                slice_idx: idx,
+                kind: PolarSliceAccumErrorKind::SweepUnderflow,
+            });
+        }
+        angles_cw.push((start_cw, end_cw));
+        prev_end = end_cw;
+    }
+
+    Ok(PolarSliceAccum { shares, angles_cw })
 }
 
 /// Renders a solid `pie` polar chart into a backend-neutral `ChartOutput`.
@@ -242,7 +292,7 @@ fn render_polar(
         raw_values.push(slice.value);
     }
 
-    let (total, shares) = accumulate_polar_slices(&raw_values).map_err(|err| match err.kind {
+    let accum = accumulate_polar_slices(&raw_values).map_err(|err| match err.kind {
         PolarSliceAccumErrorKind::SumOverflow => ChartError::InvalidInput {
             field: "slices",
             message: format!(
@@ -253,6 +303,13 @@ fn render_polar(
         PolarSliceAccumErrorKind::ShareUnderflow => ChartError::InvalidInput {
             field: "slices",
             message: format!("slices[{}] share underflows to 0", err.slice_idx),
+        },
+        PolarSliceAccumErrorKind::SweepUnderflow => ChartError::InvalidInput {
+            field: "slices",
+            message: format!(
+                "slices[{}] angular sweep underflows minimum representable arc",
+                err.slice_idx
+            ),
         },
     })?;
 
@@ -340,7 +397,7 @@ fn render_polar(
 
     let measured_slice_labels = format_and_measure_slice_labels(
         &common,
-        &shares,
+        &accum.shares,
         &slice_label_style,
         fonts,
         &mut missing_glyphs,
@@ -391,25 +448,14 @@ fn render_polar(
     // Build clockwise slices starting from 12 o'clock (-PI / 2) in exact input order.
     let slice_count = common.slices.len();
     let mut prepared_slices = Vec::with_capacity(slice_count);
-    let mut cum_val = 0.0_f64;
-    for (idx, ((slice, &color), label)) in common
+    for (idx, (((slice, &color), label), (start_cw, end_cw))) in common
         .slices
         .iter()
         .zip(&slice_colors)
         .zip(measured_slice_labels)
+        .zip(accum.angles_cw)
         .enumerate()
     {
-        let start_cw = if idx == 0 {
-            0.0
-        } else {
-            (TAU * (cum_val / total)).clamp(0.0, TAU)
-        };
-        cum_val += slice.value;
-        let end_cw = if idx + 1 == slice_count {
-            TAU
-        } else {
-            (TAU * (cum_val / total)).clamp(start_cw, TAU)
-        };
         let mid_cw = 0.5 * (start_cw + end_cw);
         prepared_slices.push(PreparedSlice {
             idx,

@@ -42,6 +42,7 @@ use crate::text::{FontMeasurer, TextMeasureStyle};
 pub const VARIANCE_BRIDGE_BAND_PADDING: f64 = 0.34;
 
 const CONNECTOR_WIDTH_PT: f64 = 0.75;
+const BRIDGE_TOTAL_CONTINUITY_REL_TOL: f64 = 1e-9;
 const ZERO_SPINE_CLEARANCE_PT: f64 = 1.0;
 const DEFAULT_TOTAL_LABEL: &str = "Total";
 const DEFAULT_POSITIVE_LABEL: &str = "Positive";
@@ -155,6 +156,12 @@ where
     }
 
     Ok(AccumulatedBridge { steps: accumulated })
+}
+
+fn bridge_total_matches_cursor(prev_end: f64, total_value: f64, domain_span: f64) -> bool {
+    let diff = (prev_end - total_value).abs();
+    let scale = prev_end.abs().max(total_value.abs()).max(domain_span);
+    diff <= scale * BRIDGE_TOTAL_CONTINUITY_REL_TOL
 }
 
 const fn step_label_weight(kind: BridgeStepKind) -> u16 {
@@ -587,13 +594,25 @@ pub fn render_variance_bridge(
                 style: StrokeStyle::Dotted,
             };
             for idx in 0..accumulated.steps.len().saturating_sub(1) {
-                let (Some(step), Some(&bar_x), Some(&next_bar_x)) = (
+                let (Some(step), Some(next_step), Some(&bar_x), Some(&next_bar_x)) = (
                     accumulated.steps.get(idx),
+                    accumulated.steps.get(idx + 1),
                     bar_lefts.get(idx),
                     bar_lefts.get(idx + 1),
                 ) else {
                     continue;
                 };
+                let connects = match next_step.kind {
+                    BridgeStepKind::Delta => true,
+                    BridgeStepKind::Total => bridge_total_matches_cursor(
+                        step.end,
+                        next_step.value,
+                        bounds.d_max - bounds.d_min,
+                    ),
+                };
+                if !connects {
+                    continue;
+                }
                 if step.end < bounds.d_min || step.end > bounds.d_max {
                     continue;
                 }

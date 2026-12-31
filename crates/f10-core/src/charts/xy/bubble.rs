@@ -7,14 +7,16 @@ use crate::charts::cartesian::{
     ValueDomainMode, XyCartesianFrameSpec, XyChrome, render_xy_cartesian_frame_with_premeasured,
 };
 use crate::charts::marks::{
-    Aabb, AxisLimitKind, MIN_VISIBLE_BAND_SWATCH_OPACITY, PresetLegendDefault, Segment2D,
-    SeriesObstacles, XyAxisLimitKinds, XyChartMark, callout_dot_outer_radius_pt,
-    callout_has_anchor_visual, collect_xy_hard_obstacles, collect_xy_mark_domain_values,
-    finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt, resolve_xy_chart_legend,
-    scale_rgba_alpha, validate_xy_marks,
+    Aabb, AxisLimitKind, DEFAULT_POINT_MARKER_SHAPE, MIN_VISIBLE_BAND_SWATCH_OPACITY,
+    PresetLegendDefault, Segment2D, SeriesObstacles, XyAxisLimitKinds, XyChartMark,
+    callout_dot_outer_radius_pt, callout_has_anchor_visual, collect_xy_hard_obstacles,
+    collect_xy_mark_domain_values, finalize_xy_overlay_marks_and_collisions, mark_label_gap_pt,
+    point_marker_obstacle_aabb, point_marker_radius_f64, resolve_xy_chart_legend, scale_rgba_alpha,
+    validate_xy_marks,
 };
 use crate::charts::scales::{
-    compute_explicit_linear_ticks, validate_optional_chart_text, validate_series_name,
+    LinearAutoFormat, compute_explicit_linear_ticks, validate_optional_chart_text,
+    validate_series_name,
 };
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartTextAnchor,
@@ -23,7 +25,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color};
-use crate::format::{ValueFormatSpec, format_fixed_grouped};
+use crate::format::ValueFormatSpec;
 use crate::geometry::{Point, Pt, normalize_f64_zero};
 use crate::spec::{
     BubbleSizeLegendLoc, BubbleSizeLegendStyle, NumericScaleKind, Rgba, StrokeStyle,
@@ -94,11 +96,11 @@ pub struct BubbleInput {
     pub marks: Vec<XyChartMark>,
 }
 
-/// Pure deterministic sample values and auto-decimal precision for the inline bubble size legend.
+/// Pure deterministic sample values and auto format for the inline bubble size legend.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BubbleSizeLegendSamples {
     pub(crate) values: Vec<f64>,
-    pub(crate) auto_decimals: u8,
+    pub(crate) auto_format: LinearAutoFormat,
 }
 
 /// Computes zero-anchored proportional-area bubble radius clamped to density visibility floor.
@@ -144,7 +146,7 @@ pub(crate) fn compute_bubble_size_legend_samples(
     if min_data_size == size_scale_max {
         return Ok(BubbleSizeLegendSamples {
             values: vec![size_scale_max],
-            auto_decimals: domain.auto_decimals,
+            auto_format: domain.auto_format,
         });
     }
 
@@ -167,11 +169,11 @@ pub(crate) fn compute_bubble_size_legend_samples(
 
     Ok(BubbleSizeLegendSamples {
         values,
-        auto_decimals: domain.auto_decimals,
+        auto_format: domain.auto_format,
     })
 }
 
-/// Formats bubble size legend sample values via explicit `size_fmt` or `format_fixed_grouped`.
+/// Formats bubble size legend sample values via explicit `size_fmt` or `LinearAutoFormat`.
 pub(crate) fn format_bubble_size_samples(
     samples: &BubbleSizeLegendSamples,
     size_fmt: Option<&ValueFormatSpec>,
@@ -184,9 +186,8 @@ pub(crate) fn format_bubble_size_samples(
             }
         }
         None => {
-            let decimals = usize::from(samples.auto_decimals);
             for &val in &samples.values {
-                out.push(format_fixed_grouped(val, decimals)?);
+                out.push(samples.auto_format.format_value(val)?);
             }
         }
     }
@@ -539,17 +540,14 @@ pub fn render_bubble(
             let mut primary_label_boxes = Vec::with_capacity(labeled_visible);
             let mut placed_leaders: Vec<Segment2D> = Vec::new();
             {
-                let label_env = PointLabelEnv {
-                    plot_aabb,
-                    viewport_aabb,
-                    series_obstacles: &series_obstacles,
-                };
-
-                // Collect mapped in-domain `xyCallout` anchors without mutating `ctx.clip_state`
-                // (clipping ownership stays solely in `render_xy_overlay_marks`).
+                // Collect mapped in-domain `xyCallout` anchors and `xyPointMarker` obstacle AABBs
+                // without mutating `ctx.clip_state` (clipping ownership stays solely in
+                // `render_xy_overlay_marks`).
                 let (x_min, x_max) = ctx.x_scale.domain();
                 let (y_min, y_max) = ctx.y_scale.domain();
+                let pm_radius = point_marker_radius_f64(is_compact);
                 let mut callout_anchors: Vec<(f64, f64)> = Vec::new();
+                let mut point_marker_aabbs: Vec<Aabb> = Vec::new();
                 for mark in &spec.marks {
                     match mark {
                         XyChartMark::Callout(co) => {
@@ -564,11 +562,33 @@ pub fn render_bubble(
                                 callout_anchors.push((ax, ay));
                             }
                         }
-                        XyChartMark::ReferenceLine(_)
-                        | XyChartMark::Band(_)
-                        | XyChartMark::PointMarker(_) => {}
+                        XyChartMark::PointMarker(pm) => {
+                            let x = normalize_f64_zero(pm.x);
+                            let y = normalize_f64_zero(pm.y);
+                            if x >= x_min && x <= x_max && y >= y_min && y <= y_max {
+                                let ax_pt = ctx.x_scale.map(x)?;
+                                let ay_pt = ctx.y_scale.map(y)?;
+                                let shape = pm.shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE);
+                                if let Some(aabb) = point_marker_obstacle_aabb(
+                                    shape, ax_pt, ay_pt, pm_radius, plot_aabb,
+                                ) {
+                                    point_marker_aabbs.push(aabb);
+                                }
+                            }
+                        }
+                        XyChartMark::ReferenceLine(_) | XyChartMark::Band(_) => {}
                     }
                 }
+                let perimeter_obstacles = (!point_marker_aabbs.is_empty()).then(|| {
+                    let mut obs = series_obstacles.clone();
+                    obs.rects.extend(point_marker_aabbs.iter().copied());
+                    obs
+                });
+                let label_env = PointLabelEnv {
+                    plot_aabb,
+                    viewport_aabb,
+                    series_obstacles: perimeter_obstacles.as_ref().unwrap_or(&series_obstacles),
+                };
                 let callout_dot_r = callout_dot_outer_radius_pt(is_compact);
 
                 for (idx, bubble) in visible_bubbles.iter().enumerate() {
@@ -610,6 +630,9 @@ pub fn render_bubble(
                     let hit_by_callout_dot = callout_anchors
                         .iter()
                         .any(|&(ax, ay)| centered_aabb.intersects_circle(ax, ay, callout_dot_r));
+                    let hit_by_point_marker = point_marker_aabbs
+                        .iter()
+                        .any(|&pm_aabb| centered_aabb.overlaps(pm_aabb));
 
                     let target = ChartTarget::XyPoint {
                         series_index: bubble.series_idx,
@@ -620,6 +643,7 @@ pub fn render_bubble(
                         && clear_of_hard
                         && !covered_by_later
                         && !hit_by_callout_dot
+                        && !hit_by_point_marker
                     {
                         let text_color = choose_contrasting_color(
                             bubble.fill_color,

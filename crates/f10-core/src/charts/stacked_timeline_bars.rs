@@ -38,7 +38,7 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{NumericSignMode, ValueFormatSpec};
-use crate::geometry::{Point, Pt, normalize_f64_zero};
+use crate::geometry::{Point, Pt};
 use crate::spec::{EndLabelMode, Rgba, SegmentLabelMode, SeriesEmphasis, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -70,6 +70,13 @@ struct DrawnSegment {
     rect: Aabb,
     color: Rgba,
     did_label: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VisibleLastCategorySegment {
+    series_idx: usize,
+    val: f64,
+    drawn_rect: Aabb,
 }
 
 fn total_label_placement(pos_sum: f64, neg_sum: f64) -> VerticalLabelPlacement {
@@ -141,10 +148,41 @@ fn premeasure_stacked_end_labels(
     let mut max_right_top_offset = 0.0_f64;
     let mut max_right_bot_offset = 0.0_f64;
     let mut any_end_label = false;
+    let mut pos_cursor = CompensatedSum::default();
+    let mut neg_cursor = CompensatedSum::default();
 
-    for s in series {
+    for (s_idx, s) in series.iter().enumerate() {
         let last_val = s.values.get(last_cat_idx).copied().unwrap_or(0.0);
         if last_val == 0.0 {
+            labels.push(None);
+            continue;
+        }
+        let (seg_lo, seg_hi) = if last_val > 0.0 {
+            let lo = pos_cursor.total();
+            let hi = pos_cursor.add(last_val).ok_or_else(|| ChartError::InvalidInput {
+                field: "series",
+                message: format!(
+                    "series[{s_idx}].values[{last_cat_idx}] causes cumulative positive sum overflow at category {last_cat_idx}"
+                ),
+            })?;
+            (lo, hi.max(lo))
+        } else {
+            let hi = neg_cursor.total();
+            let lo = neg_cursor.add(last_val).ok_or_else(|| ChartError::InvalidInput {
+                field: "series",
+                message: format!(
+                    "series[{s_idx}].values[{last_cat_idx}] causes cumulative negative sum overflow at category {last_cat_idx}"
+                ),
+            })?;
+            (lo.min(hi), hi)
+        };
+        if seg_hi <= seg_lo {
+            labels.push(None);
+            continue;
+        }
+        if let Some((d_min, d_max)) = y_lim
+            && (seg_hi <= d_min || seg_lo >= d_max)
+        {
             labels.push(None);
             continue;
         }
@@ -352,10 +390,9 @@ pub fn render_stacked_timeline_bars(
         .missing_glyphs
         .extend(premeasured_end_labels.missing_glyphs.iter().copied());
 
-    let all_nonzero_last = prepared_series
-        .iter()
-        .all(|s| s.values.get(last_cat_idx).copied().unwrap_or(0.0) != 0.0);
-    let legend_default = if spec.end_labels != EndLabelMode::None && all_nonzero_last {
+    let all_end_labeled = !premeasured_end_labels.labels.is_empty()
+        && premeasured_end_labels.labels.iter().all(Option::is_some);
+    let legend_default = if all_end_labeled {
         PresetLegendDefault::SuppressByDefault
     } else {
         PresetLegendDefault::ShowWhenNonEmpty
@@ -469,7 +506,7 @@ pub fn render_stacked_timeline_bars(
             let mut series_obstacles = SeriesObstacles::default();
             let mut seg_stats = ChartSegmentLabelStats::ZERO;
             let mut last_bar_right: Option<f64> = None;
-            let mut last_cat_segments: Vec<(usize, f64, f64, f64)> = Vec::new();
+            let mut last_cat_segments: Vec<VisibleLastCategorySegment> = Vec::new();
 
             for (c_idx, ((&pos_sum, &neg_sum), &net_total)) in stacked
                 .pos_sums
@@ -534,10 +571,6 @@ pub fn render_stacked_timeline_bars(
                         (lo.min(hi), hi, StackSign::Negative)
                     };
 
-                    if c_idx == last_cat_idx {
-                        last_cat_segments.push((s_idx, val, seg_lo, seg_hi));
-                    }
-
                     if has_explicit_ylim && (seg_lo < bounds.d_min || seg_hi > bounds.d_max) {
                         ctx.clip_state = ChartClipState::Clipped;
                     }
@@ -562,6 +595,14 @@ pub fn render_stacked_timeline_bars(
                     else {
                         continue;
                     };
+
+                    if c_idx == last_cat_idx {
+                        last_cat_segments.push(VisibleLastCategorySegment {
+                            series_idx: s_idx,
+                            val,
+                            drawn_rect,
+                        });
+                    }
 
                     let did_label = match spec.segment_labels {
                         SegmentLabelMode::None => false,
@@ -727,31 +768,28 @@ pub fn render_stacked_timeline_bars(
                 && !last_cat_segments.is_empty()
             {
                 let mut right_edge_items = Vec::with_capacity(last_cat_segments.len());
-                for &(s_idx, val, seg_lo, seg_hi) in &last_cat_segments {
+                for &seg in &last_cat_segments {
                     let Some(label) = premeasured_end_labels
                         .labels
-                        .get(s_idx)
+                        .get(seg.series_idx)
                         .and_then(Option::as_ref)
                     else {
                         continue;
                     };
-                    let vis_lo = seg_lo.clamp(bounds.d_min, bounds.d_max);
-                    let vis_hi = seg_hi.clamp(bounds.d_min, bounds.d_max);
-                    let mid_val = normalize_f64_zero(vis_lo + 0.5 * (vis_hi - vis_lo));
-                    let target_y = f64::from(ctx.value_scale.map(mid_val)?.get());
-                    let tie_key = if val > 0.0 {
-                        -(s_idx as isize) - 1
+                    let target_y = 0.5 * (seg.drawn_rect.top + seg.drawn_rect.bottom);
+                    let tie_key = if seg.val > 0.0 {
+                        -(seg.series_idx as isize) - 1
                     } else {
-                        (s_idx as isize) + 1
+                        (seg.series_idx as isize) + 1
                     };
                     let color = prepared_series
-                        .get(s_idx)
+                        .get(seg.series_idx)
                         .map_or(ctx.theme.label_color, |s| s.color);
                     right_edge_items.push(RightEdgeEndLabelItem {
-                        series_idx: s_idx,
+                        series_idx: seg.series_idx,
                         target: ChartTarget::StackedSegment {
                             category_index: last_cat_idx,
-                            series_index: s_idx,
+                            series_index: seg.series_idx,
                         },
                         tie_key,
                         text: &label.label.text,

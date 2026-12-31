@@ -1413,7 +1413,7 @@ pub(super) fn detect_polar_label_collisions(
 
 #[cfg(test)]
 mod tests {
-    use std::f64::consts::{FRAC_PI_2, TAU};
+    use std::f64::consts::FRAC_PI_2;
 
     use super::{
         PolarDensity, PreparedSlice, SLICE_LABEL_WEIGHT, classify_outside_mask,
@@ -1450,7 +1450,7 @@ mod tests {
             })
             .collect();
         let raw_values: Vec<f64> = slices_in.iter().map(|s| s.value).collect();
-        let (total, shares) = accumulate_polar_slices(&raw_values).unwrap();
+        let accum = accumulate_polar_slices(&raw_values).unwrap();
         let common = PolarCommonInput {
             slices: &slices_in,
             value_fmt: None,
@@ -1462,23 +1462,16 @@ mod tests {
         };
         let mut missing = Vec::new();
         let measured =
-            format_and_measure_slice_labels(&common, &shares, &style, &shaper, &mut missing)
+            format_and_measure_slice_labels(&common, &accum.shares, &style, &shaper, &mut missing)
                 .unwrap();
 
         let mut prepared = Vec::with_capacity(slices_in.len());
-        let mut cum = 0.0_f64;
-        for (idx, (s, lbl)) in slices_in.iter().zip(measured).enumerate() {
-            let start_cw = if idx == 0 {
-                0.0
-            } else {
-                (TAU * (cum / total)).clamp(0.0, TAU)
-            };
-            cum += s.value;
-            let end_cw = if idx + 1 == slices_in.len() {
-                TAU
-            } else {
-                (TAU * (cum / total)).clamp(start_cw, TAU)
-            };
+        for (idx, ((s, lbl), (start_cw, end_cw))) in slices_in
+            .iter()
+            .zip(measured)
+            .zip(accum.angles_cw)
+            .enumerate()
+        {
             let mid_cw = 0.5 * (start_cw + end_cw);
             prepared.push(PreparedSlice {
                 idx,

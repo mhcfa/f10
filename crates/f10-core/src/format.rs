@@ -443,6 +443,60 @@ pub(crate) fn format_fixed_grouped(value: f64, decimals: usize) -> Result<String
     )
 }
 
+/// Shared crate-internal compact scientific formatter rounding half-away-from-zero at
+/// `10^-decimals` without clamping precision at `MAX_FORMAT_DECIMALS`.
+pub(crate) fn format_scientific_at_decimals(
+    value: f64,
+    decimals: usize,
+) -> Result<String, FormatError> {
+    if !value.is_finite() {
+        return Err(FormatError::NonFiniteValue);
+    }
+    let abs_val = value.abs();
+    if abs_val == 0.0 {
+        return Ok("0".to_owned());
+    }
+    let Some((mut digits, mut exp10)) = extract_scientific_digits(abs_val) else {
+        return Ok("0".to_owned());
+    };
+
+    let dec_i64 = i64::try_from(decimals).unwrap_or(i64::MAX);
+    let keep_signed = i64::from(exp10).saturating_add(dec_i64).saturating_add(1);
+    if keep_signed < 0 {
+        return Ok("0".to_owned());
+    }
+    if keep_signed == 0 {
+        if digits.first().copied().is_some_and(|d| d >= b'5') {
+            digits.clear();
+            digits.push(b'1');
+            exp10 = exp10.saturating_add(1);
+        } else {
+            return Ok("0".to_owned());
+        }
+    } else {
+        let keep = usize::try_from(keep_signed).unwrap_or(usize::MAX);
+        round_sig_figs_half_away(&mut digits, &mut exp10, keep);
+    }
+
+    let Some((&first, rest)) = digits.split_first() else {
+        return Ok("0".to_owned());
+    };
+    let mut out = String::with_capacity(digits.len() + 8);
+    if value < 0.0 {
+        out.push('-');
+    }
+    out.push(char::from(first));
+    if !rest.is_empty() {
+        out.push('.');
+        for &b in rest {
+            out.push(char::from(b));
+        }
+    }
+    out.push('e');
+    out.push_str(&exp10.to_string());
+    Ok(out)
+}
+
 /// Overflow-safe, endpoint-exact, `-0.0`-normalized `f64` linear interpolation for `p in [0, 1]`.
 #[cfg(any(feature = "raster", test))]
 pub(crate) fn lerp_numeric_f64(a: f64, b: f64, p: f64) -> f64 {
@@ -1629,5 +1683,104 @@ mod tests {
             format_number_max_decimals(1.25, None, usize::MAX, NumericSignMode::Standard).unwrap(),
             "1.25"
         );
+    }
+
+    #[test]
+    fn phase2_format_scientific_at_decimals_handles_zero_rounding_carry_subnormal_and_non_finite() {
+        use super::format_scientific_at_decimals;
+        // Zero and -0.0 format identically as "0".
+        assert_eq!(format_scientific_at_decimals(0.0, 106).unwrap(), "0");
+        assert_eq!(format_scientific_at_decimals(-0.0, 106).unwrap(), "0");
+
+        // Sub-1e-100 compact values with trailing fractional zero stripping.
+        assert_eq!(
+            format_scientific_at_decimals(5e-106, 106).unwrap(),
+            "5e-106"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(1e-105, 106).unwrap(),
+            "1e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(1.5e-105, 106).unwrap(),
+            "1.5e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(-1.5e-105, 106).unwrap(),
+            "-1.5e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(1.0000005e-105, 112).unwrap(),
+            "1.0000005e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(1.0000005e-105, 111).unwrap(),
+            "1.000001e-105"
+        );
+
+        // Half-away-from-zero rounding at `keep_signed == 0` and post-rounding zero normalization.
+        assert_eq!(
+            format_scientific_at_decimals(5e-106, 105).unwrap(),
+            "1e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(-5e-106, 105).unwrap(),
+            "-1e-105"
+        );
+        assert_eq!(format_scientific_at_decimals(4e-106, 105).unwrap(), "0");
+        assert_eq!(format_scientific_at_decimals(-4e-106, 105).unwrap(), "0");
+        assert_eq!(
+            format_scientific_at_decimals(1.25e-105, 106).unwrap(),
+            "1.3e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(-1.25e-105, 106).unwrap(),
+            "-1.3e-105"
+        );
+
+        // All-9 carry increments exponent cleanly.
+        assert_eq!(
+            format_scientific_at_decimals(9.99e-105, 106).unwrap(),
+            "1e-104"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(-9.995e-105, 107).unwrap(),
+            "-1e-104"
+        );
+
+        // Subnormal 5e-324 without 100-decimal clamping.
+        assert_eq!(
+            format_scientific_at_decimals(5e-324, 324).unwrap(),
+            "5e-324"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(5e-324, 323).unwrap(),
+            "1e-323"
+        );
+        assert_eq!(format_scientific_at_decimals(5e-324, 322).unwrap(), "0");
+        assert_eq!(format_scientific_at_decimals(-5e-324, 322).unwrap(), "0");
+
+        // Non-negative exponents (`exp10 >= 0`) include `e0` / `eN` without `+`.
+        assert_eq!(format_scientific_at_decimals(1.9, 18).unwrap(), "1.9e0");
+        assert_eq!(format_scientific_at_decimals(-1.9, 18).unwrap(), "-1.9e0");
+        assert_eq!(format_scientific_at_decimals(100.0, 20).unwrap(), "1e2");
+        assert_eq!(
+            format_scientific_at_decimals(1234.5, 20).unwrap(),
+            "1.2345e3"
+        );
+
+        // Huge decimals budget never panics or overflows.
+        assert_eq!(
+            format_scientific_at_decimals(5e-106, usize::MAX).unwrap(),
+            "5e-106"
+        );
+
+        // Non-finite inputs return `NonFiniteValue`.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                format_scientific_at_decimals(bad, 20).unwrap_err(),
+                FormatError::NonFiniteValue
+            );
+        }
     }
 }
