@@ -72,11 +72,17 @@ export const TOTAL_TWH_2024 = 12_110;
 export const TOTAL_TWH_2030 = 21_830;
 
 /**
- * Single source of truth for Act II regional annual clean capex ($B/yr, 2030E) across Slides 6–8.
- * Exact `(region, source)` pairs match 1:1 across `groupedBars` -> `stackedTimelineBars`
- * -> `groupedTreemap` (`tiling: "columns"`) via unified `SeriesItem(region, source)` semantic keys.
+ * Single source of truth for Act II regional annual clean capex ($B/yr, 2024 -> 2030E) across
+ * Slides 6–10. Exact region labels pair 1-to-N (`timelineBars` -> `stackedTimelineBars`,
+ * `donut` -> `groupedBars`) and N-to-1 (`stackedTimelineBars` -> `donut`) via Pass 2 Axis 1
+ * split/merge, while `(region, source)` pairs match 1:1 across `groupedBars` -> `groupedTreemap`.
  */
 export const CAPEX_REGIONS = ["Americas", "Europe", "APAC"] as const;
+
+export const CAPEX_REGION_COLORS: readonly SourceColorToken[] = ["storage", "wind", "solar"];
+
+export const CAPEX_TOTALS_2024 = [180, 210, 330] as const;
+export const TOTAL_CAPEX_2024 = 720;
 
 export const CAPEX_SERIES: readonly {
   readonly name: string;
@@ -89,3 +95,4 @@ export const CAPEX_SERIES: readonly {
 ];
 
 export const CAPEX_REGION_TOTALS = [310, 340, 540] as const;
+export const TOTAL_CAPEX_2030 = 1190;

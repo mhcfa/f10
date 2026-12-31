@@ -2188,7 +2188,7 @@ describe("examples/morph-showcase E2E showcase", () => {
       return;
     }
 
-    expect(storyboard.scenes).toHaveLength(10);
+    expect(storyboard.scenes).toHaveLength(12);
 
     using compiled = compile(doc, { baseDir });
     expect(compiled.hasErrors()).toBe(false);
@@ -2203,10 +2203,12 @@ describe("examples/morph-showcase E2E showcase", () => {
     expect(checkResult.videoReport.warningCount).toBe(0);
     expect(checkResult.videoReport.unreferencedTargets).toEqual([]);
     expect(checkResult.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
-    expect(checkResult.captionCues).toHaveLength(11);
+    expect(checkResult.captionCues).toHaveLength(13);
 
-    // Verify marquee morph midpoints across theme/vector, closed-contour charts, optical dolly
-    // camera + Marimekko treemap, and semantic diagram topology render distinctly via WASM.
+    // Verify marquee morph midpoints across Specs 1–9 (theme/vector, live numeric ticking,
+    // closed-contour 1:1, explicit exclude/pairs, 1-to-N rect split + DualStyleLive total ticking,
+    // optical dolly camera + N-to-1 polar contour merge, 1-to-N polar contour split, cross-ID
+    // container pairing, and semantic diagram topology) render distinctly via WASM.
     const tl = solveVideoTimeline({
       storyboard,
       targets: compiled.targets(),
@@ -2220,12 +2222,36 @@ describe("examples/morph-showcase E2E showcase", () => {
       readonly sceneIdx: number;
       readonly fromPageId: string;
       readonly expectFromCamera?: boolean;
+      readonly expectExclude?: readonly string[];
+      readonly expectPairs?: readonly { readonly from: string; readonly to: string }[];
     }[] = [
       { sceneIdx: 0, fromPageId: "cover" },
+      { sceneIdx: 1, fromPageId: "ranking-2024" },
       { sceneIdx: 2, fromPageId: "ranking-2030" },
       { sceneIdx: 3, fromPageId: "share-donut" },
-      { sceneIdx: 6, fromPageId: "capex-stacked", expectFromCamera: true },
-      { sceneIdx: 8, fromPageId: "grid-legacy" },
+      { sceneIdx: 4, fromPageId: "cost-growth-bubble", expectExclude: ["slide-headline"] },
+      {
+        sceneIdx: 5,
+        fromPageId: "capex-totals",
+        expectPairs: [{ from: "capex-totals-chart", to: "capex-stacked-chart" }],
+      },
+      {
+        sceneIdx: 6,
+        fromPageId: "capex-stacked",
+        expectFromCamera: true,
+        expectPairs: [{ from: "capex-stacked-chart", to: "capex-donut-chart" }],
+      },
+      {
+        sceneIdx: 7,
+        fromPageId: "capex-region-donut",
+        expectPairs: [{ from: "capex-donut-chart", to: "capex-grouped-chart" }],
+      },
+      {
+        sceneIdx: 9,
+        fromPageId: "capex-treemap",
+        expectExclude: ["slide-headline"],
+      },
+      { sceneIdx: 10, fromPageId: "grid-legacy" },
     ];
 
     for (const check of marqueeMorphScenes) {
@@ -2242,7 +2268,11 @@ describe("examples/morph-showcase E2E showcase", () => {
       const midUnit = tl.stateAt(midIdx);
       expect(midUnit.type).toBe("transition");
       if (midUnit.type === "transition") {
-        expect(midUnit.transition.kind).toEqual({ type: "morph" });
+        expect(midUnit.transition.kind).toEqual({
+          type: "morph",
+          ...(check.expectExclude !== undefined ? { exclude: check.expectExclude } : {}),
+          ...(check.expectPairs !== undefined ? { pairs: check.expectPairs } : {}),
+        });
         expect(midUnit.transition.progress).toBeGreaterThan(0);
         expect(midUnit.transition.progress).toBeLessThan(1);
         if (check.expectFromCamera === true) {
@@ -2281,7 +2311,7 @@ describe("examples/morph-showcase E2E showcase", () => {
     expect(pdfRender.status, pdfRender.stderr).toBe(0);
     expect(pptxRender.status, pptxRender.stderr).toBe(0);
     expect(readFileSync(pdfPath).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
-    assertValidPptxArchive(readFileSync(pptxPath), 10, { width: 960, height: 540 });
+    assertValidPptxArchive(readFileSync(pptxPath), 12, { width: 960, height: 540 });
 
     // CLI draft MP4 + .srt/.vtt render emits 1280x720 @ 15fps BT.709 H.264/AAC CFR +faststart.
     const mp4Path = join(outDir, "morph-showcase.mp4");
@@ -2304,8 +2334,8 @@ describe("examples/morph-showcase E2E showcase", () => {
     expect(cliRender.stdout).toContain(`Rendered ${mp4Path}`);
     expect(cliRender.stdout).toContain("1280x720 @ 15fps, draft");
     expect(cliRender.stdout).toContain("warnings=0");
-    expect(cliRender.stdout).toContain(`SRT: ${srtPath} (11 cues)`);
-    expect(cliRender.stdout).toContain(`VTT: ${vttPath} (11 cues)`);
+    expect(cliRender.stdout).toContain(`SRT: ${srtPath} (13 cues)`);
+    expect(cliRender.stdout).toContain(`VTT: ${vttPath} (13 cues)`);
 
     assertFaststartMoovBeforeMdat(mp4Path);
     const probe = await probeMp4(mp4Path);

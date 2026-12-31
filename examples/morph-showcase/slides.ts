@@ -44,13 +44,16 @@ import {
 } from "f10-engine";
 import type { BuiltDocument, NodeSpec } from "f10-engine";
 import {
+  CAPEX_REGION_COLORS,
   CAPEX_REGION_TOTALS,
   CAPEX_REGIONS,
   CAPEX_SERIES,
+  CAPEX_TOTALS_2024,
   CLEAN_SOURCES_2024,
   CLEAN_SOURCES_2030,
   COVER_KPIS,
   OUTLOOK,
+  TOTAL_CAPEX_2024,
   TOTAL_TWH_2024,
   TOTAL_TWH_2030,
 } from "./data.ts";
@@ -93,7 +96,7 @@ function slideChrome(opts: {
           row({ gap: 8, valign: "center" }, [
             box({ width: 20, height: 20 }, image("mark", { id: "brand-mark", fit: "contain" })),
             text("brand", OUTLOOK.brand, { id: "brand-wordmark" }),
-            text("footer", `${opts.slideNum} / 10`),
+            text("footer", `${opts.slideNum} / 12`),
           ]),
         ]),
         hRule({ id: "accent-rule", weight: 1.5, color: ruleColor, endArrow: "triangle" }),
@@ -349,7 +352,7 @@ const coverPage = page(
       row({ gap: 12, valign: "center" }, [
         text("footer", OUTLOOK.kicker),
         spring(),
-        text("footer", "10-SLIDE CONTINUOUS MORPH EDITION"),
+        text("footer", "12-SLIDE CONTINUOUS MORPH EDITION"),
       ]),
     ]),
   ),
@@ -566,6 +569,7 @@ const costGrowthBubblePage = page(
     theme: "daylight",
     kicker: "04 · UNIT ECONOMICS · COST VS. VELOCITY",
     title: "Sub-$50/MWh Cost Parity Drives Double-Digit Solar and Wind Velocity",
+    headlineId: "slide-headline",
     slideNum: "05",
     body: row({ gap: 18, valign: "stretch" }, [
       sidebarHeroCard({
@@ -642,26 +646,206 @@ const costGrowthBubblePage = page(
   }),
 );
 
-// ── Slide 6: Regional Capex Grouped Bars (Midnight Dark — Act II) ─────────────
+// ── Slide 6: 2024 Regional Capex Totals (Midnight Dark — Act II Opener) ───────
+const capexTotalsPage = page(
+  {
+    id: "capex-totals",
+    theme: "midnight",
+    fill: "canvas",
+    bookmark: "06 — 2024 Regional Capital Baseline",
+  },
+  slideChrome({
+    theme: "midnight",
+    kicker: "05 · ACT II · 2024 CAPITAL BASELINE",
+    title: "Global Clean Capital Starts at $720B Across Three Core Regions",
+    headlineId: "slide-headline",
+    slideNum: "06",
+    body: row({ gap: 18, valign: "stretch" }, [
+      sidebarHeroCard({
+        dark: true,
+        width: 248,
+        eyebrow: "2024 ANNUAL CAPEX",
+        heroMetric: `$${TOTAL_CAPEX_2024}B`,
+        heroAccent: "solar",
+        heroSub: "Regional clean power deployment before the 2030 scaling wave",
+        narrative: text("body", [
+          "In 2024, ",
+          strong("APAC deploys $330B/yr"),
+          " alongside Europe ($210B) and the Americas ($180B), setting the launchpad for a 65% expansion.",
+        ]),
+        chips: [
+          { label: "APAC (2024)", value: "$330B · 46%", accent: "solar" },
+          { label: "2030E TARGET", value: "$1.19T (+65%)", accent: "wind" },
+        ],
+      }),
+      flex(
+        1,
+        stageExhibitCard({
+          dark: true,
+          title: "2024 Annual Clean Power Capital Deployment by Region ($B/yr)",
+          subtitle: "Regional totals on the 2030E scale (0–$620B) ready to split by technology mix",
+          chartNode: chart(
+            timelineBars({
+              categories: [...CAPEX_REGIONS],
+              values: [...CAPEX_TOTALS_2024],
+              highlights: CAPEX_REGION_COLORS.map((color, i) => barHighlight([i], color)),
+              valueFmt: "${:.0f}B",
+              yLim: [0, 620],
+              axisSpine: "hidden",
+              tickUnits: "topOnly",
+              legendLoc: "none",
+            }),
+            { id: "capex-totals-chart" },
+          ),
+        }),
+      ),
+    ]),
+  }),
+);
+
+// ── Slide 7: Regional Capex Stacked Bars — 1-to-N Rect Split + Live Total Tick
+const capexStackedPage = page(
+  {
+    id: "capex-stacked",
+    theme: "midnight",
+    fill: "canvas",
+    bookmark: "07 — 2030E Regional Capital Stacks",
+  },
+  slideChrome({
+    theme: "midnight",
+    kicker: "06 · REGIONAL DECOMPOSITION · 1-TO-N RECT SPLIT",
+    title: "Each Regional Bar Splits into Solar, Wind & Storage as APAC Hits $540B",
+    slideNum: "07",
+    body: row({ gap: 18, valign: "stretch" }, [
+      sidebarHeroCard({
+        dark: true,
+        width: 248,
+        eyebrow: "APAC REGIONAL TOTAL",
+        heroMetric: "$540B",
+        heroAccent: "solar",
+        heroSub: "45% of global annual clean capex concentrated in Asia-Pacific",
+        narrative: text("body", [
+          "Splitting regional bars by technology reveals ",
+          strong("APAC scaling from $330B to $540B/yr"),
+          ", outpacing Europe ($340B) and the Americas ($310B).",
+        ]),
+        chips: [
+          { label: "EUROPE TOTAL", value: "$340B · 29%", accent: "wind" },
+          { label: "AMERICAS TOTAL", value: "$310B · 26%", accent: "storage" },
+        ],
+      }),
+      flex(
+        1,
+        stageExhibitCard({
+          dark: true,
+          title: "2030E Clean Power Capital Deployment by Region & Technology ($B/yr)",
+          subtitle:
+            "Regional totals split into stacked solar, wind, and storage segments as totals tick up",
+          chartNode: chart(
+            stackedTimelineBars({
+              categories: [...CAPEX_REGIONS],
+              series: CAPEX_SERIES.map((s) => barSeries(s.name, [...s.values], { color: s.color })),
+              valueFmt: "${:.0f}B",
+              yLim: [0, 620],
+              showTotals: true,
+              segmentLabels: "fit",
+              endLabels: "none",
+              axisSpine: "hidden",
+              tickUnits: "topOnly",
+              legendLoc: "top",
+            }),
+            { id: "capex-stacked-chart" },
+          ),
+        }),
+      ),
+    ]),
+  }),
+);
+
+// ── Slide 8: Regional Capex Donut — N-to-1 Polar Contour Merge ───────────────
+const capexRegionDonutPage = page(
+  {
+    id: "capex-region-donut",
+    theme: "midnight",
+    fill: "canvas",
+    bookmark: "08 — Global Capital Share by Region (Donut)",
+  },
+  slideChrome({
+    theme: "midnight",
+    kicker: "07 · REGIONAL SHARE · POLAR CONTOUR MERGE",
+    title: "Asia-Pacific Claims 45% of the $1.19T Clean Power Capital Pool",
+    slideNum: "08",
+    body: row({ gap: 18, valign: "stretch" }, [
+      sidebarHeroCard({
+        dark: true,
+        width: 248,
+        eyebrow: "APAC GLOBAL SHARE",
+        heroMetric: "45.4%",
+        heroAccent: "solar",
+        heroSub: "Stacked regional bars merge into curved shares of the $1.19T pool",
+        narrative: text("body", [
+          "Viewed as a global pool, ",
+          strong("APAC anchors 45% of deployment"),
+          " while Europe (29%) and the Americas (26%) form a balanced Western bloc.",
+        ]),
+        chips: [
+          { label: "APAC POOL", value: "$540B / yr", accent: "solar" },
+          { label: "EUROPE + AMER.", value: "$650B / yr", accent: "wind" },
+        ],
+      }),
+      flex(
+        1,
+        stageExhibitCard({
+          dark: true,
+          title: "Regional Share of Annual Clean Capital Deployment (2030E, $1.19T)",
+          subtitle:
+            "Each region's stacked bars merge into one annular slice before unpacking into grouped bars",
+          chartNode: chart(
+            donut({
+              // Order clockwise `APAC -> Europe -> Americas` so APAC anchors the right arc,
+              // Europe the lower arc, and Americas the left arc — matching the left-to-right
+              // bar positions on Slides 7 & 9 with zero mid-flight crossovers.
+              slices: [...CAPEX_REGIONS].toReversed().map((region, revIdx) => {
+                const i = CAPEX_REGIONS.length - 1 - revIdx;
+                return pieSlice(region, CAPEX_REGION_TOTALS[i] ?? 0, {
+                  color: CAPEX_REGION_COLORS[i] ?? "solar",
+                });
+              }),
+              innerRadiusRatio: 0.56,
+              centerValue: "$1.19T",
+              centerLabel: "2030E CAPEX",
+              sliceLabels: "nameAndPercent",
+              labelPlacement: "outside",
+              legendLoc: "none",
+            }),
+            { id: "capex-donut-chart" },
+          ),
+        }),
+      ),
+    ]),
+  }),
+);
+
+// ── Slide 9: Regional Capex Grouped Bars — 1-to-N Polar Contour Split ────────
 const capexGroupedPage = page(
   {
     id: "capex-grouped",
     theme: "midnight",
     fill: "canvas",
-    bookmark: "06 — Regional Capital Allocation (Grouped)",
+    bookmark: "09 — Regional Technology Mix (Grouped)",
   },
   slideChrome({
     theme: "midnight",
-    kicker: "05 · ACT II · REGIONAL CAPITAL DEPLOYMENT",
-    title: "Annual Clean Investment Reaches $1.19T Across Three Major Regions",
-    slideNum: "06",
+    kicker: "08 · TECHNOLOGY LEADERS · 1-TO-N POLAR SPLIT",
+    title: "Each Regional Slice Unpacks Side by Side: Solar Leads APAC, Wind Leads Europe",
+    slideNum: "09",
     body: row({ gap: 18, valign: "stretch" }, [
       sidebarHeroCard({
         dark: true,
         width: 248,
         eyebrow: "2030E ANNUAL CAPEX",
         heroMetric: "$1.19T",
-        heroAccent: "solar",
+        heroAccent: "wind",
         heroSub: "Solar, wind, and battery deployment across Americas, Europe, and APAC",
         narrative: text("body", [
           "Side-by-side comparison highlights ",
@@ -678,7 +862,8 @@ const capexGroupedPage = page(
         stageExhibitCard({
           dark: true,
           title: "2030E Clean Power Capital Deployment by Region & Technology ($B/yr)",
-          subtitle: "Grouped bars isolate technology leaders within each regional market",
+          subtitle:
+            "Annular regional slices subdivide into clustered bars for direct tech comparison",
           chartNode: chart(
             groupedBars({
               categories: [...CAPEX_REGIONS],
@@ -689,7 +874,7 @@ const capexGroupedPage = page(
               tickUnits: "topOnly",
               legendLoc: "top",
             }),
-            { id: "capex-chart" },
+            { id: "capex-grouped-chart" },
           ),
         }),
       ),
@@ -697,78 +882,20 @@ const capexGroupedPage = page(
   }),
 );
 
-// ── Slide 7: Regional Capex Stacked Bars (Midnight Dark) ──────────────────────
-const capexStackedPage = page(
-  {
-    id: "capex-stacked",
-    theme: "midnight",
-    fill: "canvas",
-    bookmark: "07 — Regional Capital Totals (Stacked)",
-  },
-  slideChrome({
-    theme: "midnight",
-    kicker: "06 · REGIONAL TOTALS · GROUPED -> STACKED",
-    title: "Stacking Capital Reveals APAC Driving 45% of Global Clean Spend",
-    slideNum: "07",
-    body: row({ gap: 18, valign: "stretch" }, [
-      sidebarHeroCard({
-        dark: true,
-        width: 248,
-        eyebrow: "APAC REGIONAL TOTAL",
-        heroMetric: "$540B",
-        heroAccent: "wind",
-        heroSub: "45% of global annual clean capex concentrated in Asia-Pacific",
-        narrative: text("body", [
-          "Combining technologies exposes total regional scale: ",
-          strong("APAC deploys $540B/yr"),
-          ", surpassing Europe ($340B) and the Americas ($310B).",
-        ]),
-        chips: [
-          { label: "EUROPE TOTAL", value: "$340B · 29%", accent: "wind" },
-          { label: "AMERICAS TOTAL", value: "$310B · 26%", accent: "storage" },
-        ],
-      }),
-      flex(
-        1,
-        stageExhibitCard({
-          dark: true,
-          title: "Cumulative Annual Clean Power Investment by Region ($B/yr, 2030E)",
-          subtitle: "Identical regional segments stack cleanly to show total capital concentration",
-          chartNode: chart(
-            stackedTimelineBars({
-              categories: [...CAPEX_REGIONS],
-              series: CAPEX_SERIES.map((s) => barSeries(s.name, [...s.values], { color: s.color })),
-              valueFmt: "${:.0f}B",
-              yLim: [0, 620],
-              showTotals: true,
-              totalLabels: CAPEX_REGION_TOTALS.map((v) => `$${v}B`),
-              segmentLabels: "fit",
-              endLabels: "none",
-              axisSpine: "hidden",
-              tickUnits: "topOnly",
-              legendLoc: "top",
-            }),
-            { id: "capex-chart" },
-          ),
-        }),
-      ),
-    ]),
-  }),
-);
-
-// ── Slide 8: Regional Capex Marimekko Treemap (Midnight Dark) ─────────────────
+// ── Slide 10: Regional Capex Marimekko Treemap (Midnight Dark) ────────────────
 const capexTreemapPage = page(
   {
     id: "capex-treemap",
     theme: "midnight",
     fill: "canvas",
-    bookmark: "08 — Capital Pool Proportions (Marimekko)",
+    bookmark: "10 — Capital Pool Proportions (Marimekko)",
   },
   slideChrome({
     theme: "midnight",
-    kicker: "07 · PROPORTIONAL POOL · STACKED -> MARIMEKKO",
+    kicker: "09 · PROPORTIONAL POOL · GROUPED -> MARIMEKKO",
     title: "Solar Accounts for Over Half of APAC Capex and 47% Worldwide",
-    slideNum: "08",
+    headlineId: "slide-headline",
+    slideNum: "10",
     body: row({ gap: 18, valign: "stretch" }, [
       sidebarHeroCard({
         dark: true,
@@ -778,7 +905,7 @@ const capexTreemapPage = page(
         heroAccent: "solar",
         heroSub: "Proportional column widths map regional spend; heights map tech mix",
         narrative: text("body", [
-          "Reshaping stacked bars into proportional columns shows ",
+          "Reshaping grouped bars into proportional columns shows ",
           strong("solar taking 54% of APAC spend"),
           ", while wind still leads Europe at 43%.",
         ]),
@@ -802,7 +929,7 @@ const capexTreemapPage = page(
               showGroupTotals: true,
               valueFmt: "${:.0f}B",
               // Reverse series order (`Storage -> Wind -> Solar`) so top-to-bottom column order
-              // matches `stackedTimelineBars` vertically with zero crossing segments.
+              // keeps visual balance cleanly while each `(region, source)` tile matches 1:1.
               groups: CAPEX_REGIONS.map((region, rIdx) =>
                 treemapGroup(
                   region,
@@ -813,7 +940,7 @@ const capexTreemapPage = page(
                 ),
               ),
             }),
-            { id: "capex-chart" },
+            { id: "capex-treemap-chart" },
           ),
         }),
       ),
@@ -821,19 +948,20 @@ const capexTreemapPage = page(
   }),
 );
 
-// ── Slide 9: 2024 Legacy One-Way Grid Topology (Midnight Dark — Act III) ──────
+// ── Slide 11: 2024 Legacy One-Way Grid Topology (Midnight Dark — Act III) ─────
 const gridLegacyPage = page(
   {
     id: "grid-legacy",
     theme: "midnight",
     fill: "canvas",
-    bookmark: "09 — 2024 Legacy Grid Architecture",
+    bookmark: "11 — 2024 Legacy Grid Architecture",
   },
   slideChrome({
     theme: "midnight",
-    kicker: "08 · ACT III · LEGACY TRANSMISSION TOPOLOGY",
+    kicker: "10 · ACT III · LEGACY TRANSMISSION TOPOLOGY",
     title: "2024 Grids Were Engineered for One-Way Centralized Dispatch",
-    slideNum: "09",
+    headlineId: "slide-headline",
+    slideNum: "11",
     body: stack({ gap: 12, align: "stretch" }, [
       flex(
         1,
@@ -1004,19 +1132,19 @@ const gridLegacyPage = page(
   }),
 );
 
-// ── Slide 10: 2030 Bidirectional Clean Grid — Semantic Diagram Morph ──────────
+// ── Slide 12: 2030 Bidirectional Clean Grid — Semantic Diagram Morph ──────────
 const gridDistributedPage = page(
   {
     id: "grid-distributed",
     theme: "midnight",
     fill: "canvas",
-    bookmark: "10 — 2030 Bidirectional Clean Grid",
+    bookmark: "12 — 2030 Bidirectional Clean Grid",
   },
   slideChrome({
     theme: "midnight",
-    kicker: "09 · 2030 ARCHITECTURE · SEMANTIC DIAGRAM MORPH",
+    kicker: "11 · 2030 ARCHITECTURE · SEMANTIC DIAGRAM MORPH",
     title: "2030 Grids Rewire Around Clean Primary Power, Storage & AI Loads",
-    slideNum: "10",
+    slideNum: "12",
     body: stack({ gap: 12, align: "stretch" }, [
       flex(
         1,
@@ -1219,8 +1347,10 @@ export const morphShowcaseDoc: BuiltDocument = builtDocument({
       ranking2030Page,
       shareDonutPage,
       costGrowthBubblePage,
-      capexGroupedPage,
+      capexTotalsPage,
       capexStackedPage,
+      capexRegionDonutPage,
+      capexGroupedPage,
       capexTreemapPage,
       gridLegacyPage,
       gridDistributedPage,
