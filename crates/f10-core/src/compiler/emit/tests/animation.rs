@@ -16017,3 +16017,316 @@ fn morph_vector_scenario_7_clip_container_continuity() {
     assert_eq!(px(&f99, 446, 216), [255, 255, 255, 255]);
     assert_eq!(px(&f99, 405, 175), [2, 132, 199, 255]);
 }
+
+#[cfg(feature = "raster")]
+#[test]
+fn diagram_short_stub_z_elbow_trims_cleanly_across_pdf_static_reveal_and_morph_with_zero_pixel_jump()
+ {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Two identical pages with a Z-elbow connector whose final horizontal leg (3pt) is shorter
+    // than its triangle arrowhead length (6pt at weight 1.0):
+    //   `src` right center: (50, 30)
+    //   `dst` left center:  (100, 90)
+    //   `bend: { type: "offset", value: 47.0 }` -> elbow x = 50 + 47 = 97 -> final horizontal stub
+    //   is (97, 90) -> (100, 90) = 3pt (< 6pt arrowhead trim)!
+    let make_page = |id: &str| {
+        json!({
+            "type": "page",
+            "id": id,
+            "fill": { "type": "solid", "color": "#ffffff" },
+            "root": {
+                "type": "diagram",
+                "id": "diag",
+                "child": {
+                    "type": "box",
+                    "width": 160.0,
+                    "height": 120.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "inset": { "top": 15.0, "left": 10.0, "right": 0.0, "bottom": 0.0 },
+                                "node": {
+                                    "type": "box",
+                                    "anchor": "src",
+                                    "width": 40.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "#cbd5e1" }
+                                }
+                            },
+                            {
+                                "inset": { "top": 75.0, "left": 100.0, "right": 0.0, "bottom": 0.0 },
+                                "node": {
+                                    "type": "box",
+                                    "anchor": "dst",
+                                    "width": 40.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "#cbd5e1" }
+                                }
+                            }
+                        ]
+                    }
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "src", "side": "right" },
+                    "to": { "anchor": "dst", "side": "left" },
+                    "route": {
+                        "type": "elbow",
+                        "bend": { "type": "offset", "value": 47.0 }
+                    },
+                    "stroke": { "weight": 1.0, "color": "#dc2626" },
+                    "endArrow": "triangle"
+                }]
+            }
+        })
+    };
+
+    let spec = json!({
+        "defaultPageSize": { "width": 160.0, "height": 120.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [make_page("p1"), make_page("p2")]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors());
+    // PDF emission succeeds cleanly on the same trimmed geometry.
+    let pdf_bytes = compiled.emit_pdf().unwrap();
+    assert!(pdf_bytes.starts_with(b"%PDF-1.7"));
+
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let resting = sess.render_frame(&p1(), None).unwrap();
+    let reveal_full = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(stroke_rev(1.0)),
+                    ..ov(FrameTarget::DiagramConnector {
+                        id: "diag".to_owned(),
+                        index: 0,
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    let morph_001 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.001,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+
+    // 1. Resting t=0 vs stroke_reveal=1.0 vs morph t=0.001 must have ZERO differing pixels.
+    let diff_reveal = resting
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(reveal_full.pixels().as_chunks::<4>().0.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(diff_reveal, 0, "resting vs reveal=1.0 differed");
+
+    let diff_morph = resting
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(morph_001.pixels().as_chunks::<4>().0.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        diff_morph, 0,
+        "identical-page resting t=0 vs morph t=0.001 had {diff_morph} differing pixels"
+    );
+
+    // 2. Verify vertical shaft stops cleanly at y = 87pt (2*87 = 174px) rather than continuing
+    //    down into the 3pt elbow corner at y = 90pt (180px): at scale=2.0, x=97pt (194px),
+    //    the arrowhead base is at x=94pt (188px) with half-width 2.8pt (5.6px -> y in [87.2..92.8pt]
+    //    at x=94pt, tapering linearly to y=90pt at x=100pt, so at x=97pt the arrowhead spans only
+    //    y in [88.6..91.4pt] -> py in [177.2..182.8px]). At y=87.8pt (py=175px) on x=97pt (px=194px),
+    //    old single-vertex trimming drew red shaft right through (194, 176), whereas multi-segment
+    //    trimming ends at y=87pt (174px) leaving (194, 176) pure white!
+    assert_eq!(
+        px(&resting, 194, 176),
+        [255, 255, 255, 255],
+        "shaft must terminate at y=87pt (174px) and not protrude through (194, 176) into the arrowhead"
+    );
+    // Shaft above y=87pt (e.g. y=60pt -> py=120px) is solid red, and arrowhead body at (97, 90) -> (194, 180) is red.
+    assert!(px(&resting, 194, 120)[0] > 180 && px(&resting, 194, 120)[2] < 80);
+    assert!(px(&resting, 194, 180)[0] > 180 && px(&resting, 194, 180)[2] < 80);
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn svg_nested_clip_path_unions_cleanly_across_static_animated_embedded_doubly_nested_and_chained() {
+    use crate::test_support::image_fixtures::encode_base64;
+
+    let fonts = default_latin_fonts();
+
+    // 1. Single-nested `<clipPath>`: rect [0..60] U (<use href="#r2" clip-path="#inner"> = [20..80]) = [0..80].
+    let single_nested_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs>
+            <rect id="r2" x="20" y="0" width="60" height="100"/>
+            <clipPath id="inner"><rect x="20" y="0" width="60" height="100"/></clipPath>
+            <clipPath id="outer">
+                <rect x="0" y="0" width="60" height="100"/>
+                <use href="#r2" clip-path="url(#inner)"/>
+            </clipPath>
+        </defs>
+        <rect id="target" x="0" y="0" width="100" height="100" fill="#ff0000" clip-path="url(#outer)"/>
+    </svg>"##;
+
+    // 2. Embedded `<image href="data:image/svg+xml,...">` wrapping the single-nested SVG.
+    let single_b64 = encode_base64(single_nested_svg.as_bytes());
+    let embedded_nested_svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+            <g id="wrap"><image width="100" height="100" href="data:image/svg+xml;base64,{single_b64}"/></g>
+        </svg>"##
+    );
+
+    // 3. `usvg`-valid doubly-nested clip fixture:
+    //    `r3` ([20..80] clipped by `c3` [30..80] => [30..80]) referenced by `<use href="#r3" clip-path="#c2">`
+    //    (`c2` [25..75] => [30..75]), inside `c1` alongside `<rect x="0..40"/>` => union [0..75].
+    //    - x=15: c1 rect only
+    //    - x=35: DestinationOut overlap of [0..40] and [30..75] (catches Xor hole)
+    //    - x=45, x=70: SourceOver doubly-nested inner region [40..75] (catches hardcoded DestinationOut erasing inner buffer)
+    //    - x=78: clipped out by c2 ([25..75])
+    //    - x=90: outside everything
+    let doubly_nested_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs>
+            <clipPath id="c3"><rect x="30" y="0" width="50" height="100"/></clipPath>
+            <clipPath id="c2"><rect x="25" y="0" width="50" height="100"/></clipPath>
+            <rect id="r3" x="20" y="0" width="60" height="100" clip-path="url(#c3)"/>
+            <clipPath id="c1">
+                <rect x="0" y="0" width="40" height="100"/>
+                <use href="#r3" clip-path="url(#c2)"/>
+            </clipPath>
+        </defs>
+        <rect id="target" x="0" y="0" width="100" height="100" fill="#ff0000" clip-path="url(#c1)"/>
+    </svg>"##;
+
+    // 4. Chained `<clipPath id="child" clip-path="url(#parent)">`: [0..50] ∩ [20..80] = [20..50].
+    let chained_clip_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs>
+            <clipPath id="parent"><rect x="20" y="0" width="60" height="100"/></clipPath>
+            <clipPath id="child" clip-path="url(#parent)"><rect x="0" y="0" width="50" height="100"/></clipPath>
+        </defs>
+        <rect id="target" x="0" y="0" width="100" height="100" fill="#ff0000" clip-path="url(#child)"/>
+    </svg>"##;
+
+    let mut images = ImageAssets::new();
+    images.insert("single", single_nested_svg.as_bytes().to_vec());
+    images.insert("embedded", embedded_nested_svg.as_bytes().to_vec());
+    images.insert("doubly", doubly_nested_svg.as_bytes().to_vec());
+    images.insert("chained", chained_clip_svg.as_bytes().to_vec());
+
+    let render_svg = |key: &str, anim_elem: Option<&str>| -> RasterFrame {
+        let spec = json!({
+            "defaultPageSize": { "width": 100.0, "height": 100.0 },
+            "themes": base_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "image",
+                    "id": "hero",
+                    "key": key,
+                    "fit": "fill"
+                }
+            }]
+        });
+        let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+        assert!(!compiled.has_errors(), "SVG `{key}` had compile errors");
+        let mut sess = compiled
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            })
+            .unwrap();
+        let state = anim_elem.map(|elem_id| FrameState {
+            overrides: vec![TargetOverride {
+                opacity: Some(0.99),
+                ..ov(FrameTarget::SvgElement {
+                    id: "hero".to_owned(),
+                    element_id: elem_id.to_owned(),
+                })
+            }],
+            ..FrameState::default()
+        });
+        sess.render_frame(&p1(), state.as_ref()).unwrap()
+    };
+
+    let assert_solid_red = |frame: &RasterFrame, x: u32, label: &str, animated: bool| {
+        let c = px(frame, x, 50);
+        if animated {
+            assert!(
+                c[0] >= 250 && c[1] <= 5 && c[2] <= 5 && c[3] == 255,
+                "{label} (animated) at x={x}: expected animated red, got {c:?}"
+            );
+        } else {
+            assert_eq!(
+                c,
+                [255, 0, 0, 255],
+                "{label} (static) at x={x}: expected solid red, got {c:?}"
+            );
+        }
+    };
+    let assert_white = |frame: &RasterFrame, x: u32, label: &str| {
+        assert_eq!(
+            px(frame, x, 50),
+            [255, 255, 255, 255],
+            "{label} at x={x}: expected clipped white"
+        );
+    };
+
+    // Single-nested (static & animated) and embedded sub-SVG (static & animated).
+    for (key, elem_id) in [("single", "target"), ("embedded", "wrap")] {
+        for (animated, anim_arg) in [(false, None), (true, Some(elem_id))] {
+            let f = render_svg(key, anim_arg);
+            assert_solid_red(&f, 10, key, animated);
+            assert_solid_red(&f, 40, key, animated);
+            assert_solid_red(&f, 70, key, animated);
+            assert_white(&f, 90, key);
+        }
+    }
+
+    // Doubly-nested clip (static & animated): both DestinationOut overlap (x=35) and SourceOver
+    // inner region (x=45, x=70) must render solid red, while x=78 and x=90 stay clipped white.
+    for (animated, anim_arg) in [(false, None), (true, Some("target"))] {
+        let f = render_svg("doubly", anim_arg);
+        assert_solid_red(&f, 15, "doubly", animated);
+        assert_solid_red(&f, 35, "doubly-overlap", animated);
+        assert_solid_red(&f, 45, "doubly-inner-45", animated);
+        assert_solid_red(&f, 70, "doubly-inner-70", animated);
+        assert_white(&f, 78, "doubly-clipped-by-c2");
+        assert_white(&f, 90, "doubly-outside");
+    }
+
+    // Chained clipPath intersection (static & animated): only [20..50] is red.
+    for (animated, anim_arg) in [(false, None), (true, Some("target"))] {
+        let f = render_svg("chained", anim_arg);
+        assert_white(&f, 10, "chained-left");
+        assert_solid_red(&f, 35, "chained-inside", animated);
+        assert_white(&f, 65, "chained-right");
+    }
+}

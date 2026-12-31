@@ -7,24 +7,24 @@
 //! `ValidatedDiagramOverrides` continuity.
 
 use indexmap::{IndexMap, IndexSet};
-use tiny_skia::{BlendMode, FilterQuality, PathBuilder, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{PathBuilder, Transform};
 
 use crate::compiler::bind::{
     BoundBusConnector, BoundConnector, BoundDiagram, BoundEdgeConnector, BoundStrokeSide,
 };
-use crate::compiler::emit::common::triangle_arrowhead_vertices;
+use crate::compiler::emit::common::{STUB_EPS_PT, trim_connector_polyline_f64};
 use crate::compiler::emit::frame::{ValidatedDiagramOverrides, ValidatedTargetOverride};
 use crate::compiler::emit::raster::morph::{
-    TRANSPARENT_RGBA, allocate_tight_actor_rect, blend_pixmaps_premultiplied_in_place,
-    is_stroke_weight_drawable, lerp_f64, lerp_premul_rgba_weighted, scale_pixmap_by_weight_u32,
-    scale_pixmap_premultiplied, union_bbox,
+    CrossfadeSide, CrossfadeSides, OffscreenCrossfadeSpec, TRANSPARENT_RGBA,
+    allocate_tight_actor_rect, is_stroke_weight_drawable, lerp_f64, lerp_premul_rgba_weighted,
+    render_offscreen_crossfade, scale_pixmap_premultiplied, union_bbox,
 };
 use crate::compiler::emit::raster::paint::{
-    MaskPool, RenderTarget, draw_arrowed_segment, draw_triangle_vertices, make_skia_stroke,
-    solid_paint, transform_bbox_corners,
+    RenderTarget, draw_arrowed_segment, draw_triangle_vertices, make_skia_stroke, solid_paint,
+    transform_bbox_corners,
 };
 use crate::compiler::emit::raster::stroke::{
-    BusCrossbarParams, CrossbarSpan, DashedPathCache, STUB_EPS_PT, build_bus_crossbar_spans,
+    BusCrossbarParams, CrossbarSpan, DashedPathCache, build_bus_crossbar_spans,
     bus_branch_effective_opacity, bus_trunk_opacity, include_segment_bbox,
     paint_bus_crossbar_params,
 };
@@ -36,7 +36,7 @@ use crate::compiler::layout::{LaidOutConnector, LaidOutDiagram};
 use crate::error::{EmitTarget, F10Error};
 use crate::geometry::{Point, Pt};
 use crate::id::NodeId;
-use crate::spec::{AnchorId, ArrowHead, PortSide, Rgba, StrokeStyle};
+use crate::spec::{AnchorId, ArrowHead, PortSide};
 
 /// Single matched `BoundConnector::Edge` index pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,8 +467,8 @@ fn polyline_bbox_f64(pts: &[(f64, f64)], pad: f32) -> Option<[f32; 4]> {
 }
 
 /// Paints a cleaned morphed polyline (`clean_pts` has consecutive vertices separated by `> STUB_EPS_PT`)
-/// with exact arc-length arrowhead shaft trimming so transiently short legs never poke shaft stubs
-/// into arrowheads.
+/// with shared multi-segment arc-length arrowhead shaft trimming so resting `t = 0` and morph frames
+/// match identically and transiently short legs never poke shaft stubs into arrowheads.
 fn paint_morphed_polyline_with_arrows(
     target: &mut RenderTarget<'_>,
     clean_pts: &[(f64, f64)],
@@ -490,106 +490,33 @@ fn paint_morphed_polyline_with_arrows(
         );
     }
 
-    let total_len = polyline_total_len(clean_pts);
-    if !total_len.is_finite() || total_len <= STUB_EPS_PT {
-        return Ok(());
-    }
+    let trimmed = trim_connector_polyline_f64(
+        clean_pts,
+        side.weight.get(),
+        start_arrow,
+        end_arrow,
+        EmitTarget::Raster,
+    )?;
 
-    let ([p0, p1, ..], [.., pm, pn]) = (clean_pts, clean_pts) else {
-        return Ok(());
-    };
-    let sdx = p1.0 - p0.0;
-    let sdy = p1.1 - p0.1;
-    let s_len = sdx.hypot(sdy);
-    let edx = pn.0 - pm.0;
-    let edy = pn.1 - pm.1;
-    let e_len = edx.hypot(edy);
-    if !s_len.is_finite() || !e_len.is_finite() || s_len <= STUB_EPS_PT || e_len <= STUB_EPS_PT {
-        return Ok(());
-    }
-
-    let start_dir = (-sdx / s_len, -sdy / s_len);
-    let end_dir = (edx / e_len, edy / e_len);
-
-    let weight_f64 = f64::from(side.weight.get());
-    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
-    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
-    if !start_trim.is_finite() || !end_trim.is_finite() {
-        return Ok(());
-    }
-
-    if total_len > start_trim + end_trim + STUB_EPS_PT {
-        let s_lo = start_trim;
-        let s_hi = total_len - end_trim;
-        let mut shaft_pts: Vec<(f32, f32)> = Vec::with_capacity(clean_pts.len() + 2);
-        let mut acc = 0.0_f64;
-
-        for pair in clean_pts.windows(2) {
-            let [a, b] = *pair else {
-                continue;
-            };
-            let seg_len = (b.0 - a.0).hypot(b.1 - a.1);
-            let seg_s0 = acc;
-            let seg_s1 = acc + seg_len;
-            acc = seg_s1;
-            if seg_len <= 0.0 || seg_s1 <= s_lo + 1e-12 || seg_s0 >= s_hi - 1e-12 {
-                continue;
-            }
-            let t0 = if seg_s0 < s_lo {
-                ((s_lo - seg_s0) / seg_len).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let t1 = if seg_s1 > s_hi {
-                ((s_hi - seg_s0) / seg_len).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            if t1 <= t0 {
-                continue;
-            }
-            let p_lo = (lerp_f64(a.0, b.0, t0) as f32, lerp_f64(a.1, b.1, t0) as f32);
-            let p_hi = (lerp_f64(a.0, b.0, t1) as f32, lerp_f64(a.1, b.1, t1) as f32);
-            if !p_lo.0.is_finite()
-                || !p_lo.1.is_finite()
-                || !p_hi.0.is_finite()
-                || !p_hi.1.is_finite()
-            {
-                continue;
-            }
-            if shaft_pts.is_empty() {
-                shaft_pts.push(p_lo);
-            }
-            if shaft_pts.last().is_none_or(|&prev| {
-                (f64::from(p_hi.0) - f64::from(prev.0)).hypot(f64::from(p_hi.1) - f64::from(prev.1))
-                    > STUB_EPS_PT
-            }) {
-                shaft_pts.push(p_hi);
-            }
+    if let [first, rest @ ..] = trimmed.shaft_points.as_slice()
+        && !rest.is_empty()
+    {
+        let skia_stroke = make_skia_stroke(side)?;
+        let mut pb = PathBuilder::new();
+        pb.move_to(first.0, first.1);
+        for &(x, y) in rest {
+            pb.line_to(x, y);
         }
-
-        if let [first, rest @ ..] = shaft_pts.as_slice()
-            && !rest.is_empty()
-        {
-            let skia_stroke = make_skia_stroke(side)?;
-            let mut pb = PathBuilder::new();
-            pb.move_to(first.0, first.1);
-            for &(x, y) in rest {
-                pb.line_to(x, y);
-            }
-            if let Some(path) = pb.finish() {
-                let paint = solid_paint(side.color);
-                target.stroke_path_in_page(&path, &paint, &skia_stroke);
-            }
+        if let Some(path) = pb.finish() {
+            let paint = solid_paint(side.color);
+            target.stroke_path_in_page(&path, &paint, &skia_stroke);
         }
     }
 
-    if let Some(dims) = start_arrow.dimensions(weight_f64) {
-        let verts = triangle_arrowhead_vertices(*p0, start_dir, dims, EmitTarget::Raster)?;
+    if let Some(verts) = trimmed.start_head {
         draw_triangle_vertices(target, verts, side.color);
     }
-    if let Some(dims) = end_arrow.dimensions(weight_f64) {
-        let verts = triangle_arrowhead_vertices(*pn, end_dir, dims, EmitTarget::Raster)?;
+    if let Some(verts) = trimmed.end_head {
         draw_triangle_vertices(target, verts, side.color);
     }
 
@@ -725,107 +652,53 @@ fn render_single_connector_endpoint_crossfade(
     } else {
         None
     };
-    let page_bbox = match (bbox_a, bbox_b) {
-        (Some(a), Some(b)) => union_bbox(a, b),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
+    let (sides, page_bbox) = match (bbox_a, bbox_b) {
+        (Some(a), Some(b)) => (CrossfadeSides::Both, union_bbox(a, b)),
+        (Some(a), None) => (CrossfadeSides::FromOnly, a),
+        (None, Some(b)) => (CrossfadeSides::ToOnly, b),
         (None, None) => return Ok(()),
     };
     let Some(px_bounds) = transform_bbox_corners(dst_target.page_transform(), page_bbox) else {
         return Ok(());
     };
-    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
         return Ok(());
     };
     let base_off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
         .pre_concat(dst_target.page_transform());
 
-    let w_b = (f64::from(progress).clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-
-    let render_ep = |pm: &mut Pixmap,
-                     mask_pool: &mut MaskPool,
-                     dp: &mut DashedPathCache,
-                     ep: &ConnectorEndpointFallback<'_>|
-     -> Result<(), F10Error> {
-        let ep_ts = base_off_ts.pre_concat(ep.ts);
-        let mut t = RenderTarget::with_transform(pm, mask_pool, base_scale, ep_ts, false);
-        let res = paint_single_diagram_connector(
-            &mut t,
-            dp,
-            ep.node_id,
-            ep.conn_idx,
-            ep.bound_conn,
-            ep.laid_out_conn,
-            ep.diag_ov,
-        );
-        t.finish();
-        res?;
-        if ep.op < 1.0 {
-            scale_pixmap_premultiplied(pm, ep.op);
-        }
-        Ok(())
-    };
-
-    match (bbox_a.is_some(), bbox_b.is_some()) {
-        (true, true) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate diagram connector crossfade A ({lw}x{lh})"),
-            })?;
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate diagram connector crossfade B ({lw}x{lh})"),
-            })?;
-            render_ep(&mut pm_a, dst_target.mask_pool, dashed_paths, ep_a)?;
-            render_ep(&mut pm_b, dst_target.mask_pool, dashed_paths, ep_b)?;
-            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, progress);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
+    render_offscreen_crossfade(
+        dst_target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides,
+            weight: f64::from(progress),
+            label: "diagram connector crossfade",
+        },
+        |side, pm, mask_pool| {
+            let ep = match side {
+                CrossfadeSide::From => ep_a,
+                CrossfadeSide::To => ep_b,
+            };
+            let ep_ts = base_off_ts.pre_concat(ep.ts);
+            let mut t = RenderTarget::with_transform(pm, mask_pool, base_scale, ep_ts, false);
+            let res = paint_single_diagram_connector(
+                &mut t,
+                dashed_paths,
+                ep.node_id,
+                ep.conn_idx,
+                ep.bound_conn,
+                ep.laid_out_conn,
+                ep.diag_ov,
             );
-        }
-        (true, false) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate diagram connector crossfade A ({lw}x{lh})"),
-            })?;
-            render_ep(&mut pm_a, dst_target.mask_pool, dashed_paths, ep_a)?;
-            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (false, true) => {
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate diagram connector crossfade B ({lw}x{lh})"),
-            })?;
-            render_ep(&mut pm_b, dst_target.mask_pool, dashed_paths, ep_b)?;
-            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_b.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (false, false) => {}
-    }
-
-    Ok(())
+            t.finish();
+            res?;
+            if ep.op < 1.0 {
+                scale_pixmap_premultiplied(pm, ep.op);
+            }
+            Ok(())
+        },
+    )
 }
 
 // ============================================================================
@@ -1122,140 +995,72 @@ fn render_matched_edge(
         } else {
             0.0
         };
+        let sides = match (draw_a, draw_b) {
+            (true, true) => CrossfadeSides::Both,
+            (true, false) => CrossfadeSides::FromOnly,
+            (false, true) => CrossfadeSides::ToOnly,
+            (false, false) => return Ok(()),
+        };
         let Some(edge_bbox) = polyline_bbox_f64(&clean_pts, pad_a.max(pad_b)) else {
             return Ok(());
         };
         let Some(px_bounds) = transform_bbox_corners(dst_target.page_transform(), edge_bbox) else {
             return Ok(());
         };
-        let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
+        let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(dst_target, px_bounds)?
+        else {
             return Ok(());
         };
         let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
             .pre_concat(dst_target.page_transform());
 
-        let w_b = (p.clamp(0.0, 1.0) * 256.0).round() as u32;
-        let w_a = 256_u32.saturating_sub(w_b);
-        let blit_paint = PixmapPaint {
-            opacity: 1.0,
-            blend_mode: BlendMode::SourceOver,
-            quality: FilterQuality::Nearest,
-        };
-
-        let paint_side = |pm: &mut Pixmap,
-                          mask_pool: &mut MaskPool,
-                          color: Rgba,
-                          style: StrokeStyle,
-                          start_arrow: ArrowHead,
-                          end_arrow: ArrowHead,
-                          eff_op: f64|
-         -> Result<(), F10Error> {
-            let side = BoundStrokeSide {
-                weight: weight_pt,
-                color,
-                style,
-            };
-            let mut t = RenderTarget::with_transform(pm, mask_pool, args.base_scale, off_ts, false);
-            let res = paint_morphed_polyline_with_arrows(
-                &mut t,
-                &clean_pts,
-                side,
-                start_arrow,
-                end_arrow,
-            );
-            t.finish();
-            res?;
-            if eff_op < 1.0 {
-                scale_pixmap_premultiplied(pm, eff_op as f32);
-            }
-            Ok(())
-        };
-
-        match (draw_a, draw_b) {
-            (true, true) => {
-                let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate morph edge style A ({lw}x{lh})"),
-                })?;
-                let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate morph edge style B ({lw}x{lh})"),
-                })?;
-                paint_side(
-                    &mut pm_a,
-                    dst_target.mask_pool,
-                    ca,
-                    args.edge_a.stroke.style,
-                    args.edge_a.start_arrow,
-                    args.edge_a.end_arrow,
-                    eff_op_a,
-                )?;
-                paint_side(
-                    &mut pm_b,
-                    dst_target.mask_pool,
-                    cb,
-                    args.edge_b.stroke.style,
-                    args.edge_b.start_arrow,
-                    args.edge_b.end_arrow,
-                    eff_op_b,
-                )?;
-                blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, args.progress);
-                dst_target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_a.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    dst_target.clips.active(),
+        render_offscreen_crossfade(
+            dst_target,
+            OffscreenCrossfadeSpec {
+                rect,
+                sides,
+                weight: p,
+                label: "morph edge style",
+            },
+            |side, pm, mask_pool| {
+                let (color, style, start_arrow, end_arrow, eff_op) = match side {
+                    CrossfadeSide::From => (
+                        ca,
+                        args.edge_a.stroke.style,
+                        args.edge_a.start_arrow,
+                        args.edge_a.end_arrow,
+                        eff_op_a,
+                    ),
+                    CrossfadeSide::To => (
+                        cb,
+                        args.edge_b.stroke.style,
+                        args.edge_b.start_arrow,
+                        args.edge_b.end_arrow,
+                        eff_op_b,
+                    ),
+                };
+                let stroke = BoundStrokeSide {
+                    weight: weight_pt,
+                    color,
+                    style,
+                };
+                let mut t =
+                    RenderTarget::with_transform(pm, mask_pool, args.base_scale, off_ts, false);
+                let res = paint_morphed_polyline_with_arrows(
+                    &mut t,
+                    &clean_pts,
+                    stroke,
+                    start_arrow,
+                    end_arrow,
                 );
-            }
-            (true, false) => {
-                let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate morph edge style A ({lw}x{lh})"),
-                })?;
-                paint_side(
-                    &mut pm_a,
-                    dst_target.mask_pool,
-                    ca,
-                    args.edge_a.stroke.style,
-                    args.edge_a.start_arrow,
-                    args.edge_a.end_arrow,
-                    eff_op_a,
-                )?;
-                scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-                dst_target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_a.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    dst_target.clips.active(),
-                );
-            }
-            (false, true) => {
-                let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate morph edge style B ({lw}x{lh})"),
-                })?;
-                paint_side(
-                    &mut pm_b,
-                    dst_target.mask_pool,
-                    cb,
-                    args.edge_b.stroke.style,
-                    args.edge_b.start_arrow,
-                    args.edge_b.end_arrow,
-                    eff_op_b,
-                )?;
-                scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-                dst_target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_b.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    dst_target.clips.active(),
-                );
-            }
-            (false, false) => {}
-        }
-        Ok(())
+                t.finish();
+                res?;
+                if eff_op < 1.0 {
+                    scale_pixmap_premultiplied(pm, eff_op as f32);
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -2133,28 +1938,20 @@ fn render_matched_bus(
             )
         })
         .flatten();
-    let page_bbox = match (bbox_a, bbox_b) {
-        (Some(a), Some(b)) => union_bbox(a, b),
-        (Some(a), None) => a,
-        (None, Some(b)) => b,
+    let (sides, page_bbox) = match (bbox_a, bbox_b) {
+        (Some(a), Some(b)) => (CrossfadeSides::Both, union_bbox(a, b)),
+        (Some(a), None) => (CrossfadeSides::FromOnly, a),
+        (None, Some(b)) => (CrossfadeSides::ToOnly, b),
         (None, None) => return Ok(()),
     };
     let Some(px_bounds) = transform_bbox_corners(dst_target.page_transform(), page_bbox) else {
         return Ok(());
     };
-    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
         return Ok(());
     };
     let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
         .pre_concat(dst_target.page_transform());
-
-    let w_b = (p.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
 
     let side_a = BoundStrokeSide {
         weight: weight_pt,
@@ -2167,160 +1964,51 @@ fn render_matched_bus(
         style: args.bus_b.stroke.style,
     };
 
-    match (bbox_a.is_some(), bbox_b.is_some()) {
-        (true, true) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph bus crossfade A ({lw}x{lh})"),
-            })?;
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph bus crossfade B ({lw}x{lh})"),
-            })?;
-            {
-                let mut ta = RenderTarget::with_transform(
-                    &mut pm_a,
-                    dst_target.mask_pool,
-                    args.base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_bus_geometry_snapshot(
-                    &mut ta,
-                    args.dashed_paths,
-                    BusSnapshotDrawArgs {
-                        horizontal,
-                        j_coord: j_coord_p,
-                        bar_fixed: bar_p,
-                        trunk_seg: trunk_seg_p,
-                        trunk_fallback_op: raw_trunk_a.clamp(0.0, 1.0) as f32,
-                        drops: &snap_drops_a,
-                        side: side_a,
-                        start_arrow: args.bus_a.start_arrow,
-                        end_arrow: args.bus_a.end_arrow,
-                    },
-                );
-                ta.finish();
-                res?;
-            }
-            {
-                let mut tb = RenderTarget::with_transform(
-                    &mut pm_b,
-                    dst_target.mask_pool,
-                    args.base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_bus_geometry_snapshot(
-                    &mut tb,
-                    args.dashed_paths,
-                    BusSnapshotDrawArgs {
-                        horizontal,
-                        j_coord: j_coord_p,
-                        bar_fixed: bar_p,
-                        trunk_seg: trunk_seg_p,
-                        trunk_fallback_op: raw_trunk_b.clamp(0.0, 1.0) as f32,
-                        drops: &snap_drops_b,
-                        side: side_b,
-                        start_arrow: args.bus_b.start_arrow,
-                        end_arrow: args.bus_b.end_arrow,
-                    },
-                );
-                tb.finish();
-                res?;
-            }
-            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, args.progress);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
+    render_offscreen_crossfade(
+        dst_target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides,
+            weight: p,
+            label: "morph bus crossfade",
+        },
+        |side, pm, mask_pool| {
+            let (trunk_fallback_op, drops, stroke, start_arrow, end_arrow) = match side {
+                CrossfadeSide::From => (
+                    raw_trunk_a.clamp(0.0, 1.0) as f32,
+                    snap_drops_a.as_slice(),
+                    side_a,
+                    args.bus_a.start_arrow,
+                    args.bus_a.end_arrow,
+                ),
+                CrossfadeSide::To => (
+                    raw_trunk_b.clamp(0.0, 1.0) as f32,
+                    snap_drops_b.as_slice(),
+                    side_b,
+                    args.bus_b.start_arrow,
+                    args.bus_b.end_arrow,
+                ),
+            };
+            let mut t = RenderTarget::with_transform(pm, mask_pool, args.base_scale, off_ts, false);
+            let res = paint_bus_geometry_snapshot(
+                &mut t,
+                args.dashed_paths,
+                BusSnapshotDrawArgs {
+                    horizontal,
+                    j_coord: j_coord_p,
+                    bar_fixed: bar_p,
+                    trunk_seg: trunk_seg_p,
+                    trunk_fallback_op,
+                    drops,
+                    side: stroke,
+                    start_arrow,
+                    end_arrow,
+                },
             );
-        }
-        (true, false) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph bus crossfade A ({lw}x{lh})"),
-            })?;
-            {
-                let mut ta = RenderTarget::with_transform(
-                    &mut pm_a,
-                    dst_target.mask_pool,
-                    args.base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_bus_geometry_snapshot(
-                    &mut ta,
-                    args.dashed_paths,
-                    BusSnapshotDrawArgs {
-                        horizontal,
-                        j_coord: j_coord_p,
-                        bar_fixed: bar_p,
-                        trunk_seg: trunk_seg_p,
-                        trunk_fallback_op: raw_trunk_a.clamp(0.0, 1.0) as f32,
-                        drops: &snap_drops_a,
-                        side: side_a,
-                        start_arrow: args.bus_a.start_arrow,
-                        end_arrow: args.bus_a.end_arrow,
-                    },
-                );
-                ta.finish();
-                res?;
-            }
-            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (false, true) => {
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph bus crossfade B ({lw}x{lh})"),
-            })?;
-            {
-                let mut tb = RenderTarget::with_transform(
-                    &mut pm_b,
-                    dst_target.mask_pool,
-                    args.base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_bus_geometry_snapshot(
-                    &mut tb,
-                    args.dashed_paths,
-                    BusSnapshotDrawArgs {
-                        horizontal,
-                        j_coord: j_coord_p,
-                        bar_fixed: bar_p,
-                        trunk_seg: trunk_seg_p,
-                        trunk_fallback_op: raw_trunk_b.clamp(0.0, 1.0) as f32,
-                        drops: &snap_drops_b,
-                        side: side_b,
-                        start_arrow: args.bus_b.start_arrow,
-                        end_arrow: args.bus_b.end_arrow,
-                    },
-                );
-                tb.finish();
-                res?;
-            }
-            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_b.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (false, false) => {}
-    }
-
-    Ok(())
+            t.finish();
+            res
+        },
+    )
 }
 
 // ============================================================================

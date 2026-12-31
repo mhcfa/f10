@@ -644,6 +644,51 @@ fn blend_u8_fixed(a: u8, b: u8, w_a: u32, w_b: u32) -> u8 {
     ((u32::from(a) * w_a + u32::from(b) * w_b + 128) >> 8) as u8
 }
 
+/// Active endpoint side passed to `render_offscreen_crossfade`'s paint callback.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CrossfadeSide {
+    From,
+    To,
+}
+
+/// Non-empty set of active endpoint sides for a tight-bbox offscreen crossfade.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CrossfadeSides {
+    FromOnly,
+    ToOnly,
+    Both,
+}
+
+/// Configuration for `render_offscreen_crossfade`.
+pub(super) struct OffscreenCrossfadeSpec<'a> {
+    pub(super) rect: (i32, i32, u32, u32),
+    pub(super) sides: CrossfadeSides,
+    pub(super) weight: f64,
+    pub(super) label: &'a str,
+}
+
+/// Computes canonical `/ 256` integer crossfade weights `(w_a, w_b)` in `f64` so dual-side
+/// (`Both`) and single-side (`FromOnly`/`ToOnly`) crossfades agree bit-for-bit with `w_a + w_b == 256`.
+#[inline]
+pub(super) fn crossfade_weights_u32(progress: f64) -> (u32, u32) {
+    let w_b = (progress.clamp(0.0, 1.0) * 256.0).round() as u32;
+    let w_a = 256_u32.saturating_sub(w_b);
+    (w_a, w_b)
+}
+
+/// Blends premultiplied RGBA8 `other` into `dst` in place using exact `/ 256` fixed-point weights
+/// `(w_a, w_b)` (preserving `r, g, b <= a`, zero midpoint alpha dip, and native/WASM bit parity).
+pub(super) fn blend_pixmaps_premultiplied_weights(
+    dst: &mut Pixmap,
+    other: &Pixmap,
+    w_a: u32,
+    w_b: u32,
+) {
+    for (a, &b) in dst.data_mut().iter_mut().zip(other.data().iter()) {
+        *a = blend_u8_fixed(*a, b, w_a, w_b);
+    }
+}
+
 /// Blends premultiplied RGBA8 `other` into `dst` in place using exact `/ 256` fixed-point math:
 /// `w_b = round(progress * 256)`, `w_a = 256 - w_b`, preserving `r, g, b <= a`, zero midpoint
 /// alpha dip (`(255, 255) -> 255`), and cross-target native/WASM bit parity.
@@ -652,15 +697,12 @@ pub(super) fn blend_pixmaps_premultiplied_in_place(
     other: &Pixmap,
     progress: f32,
 ) {
-    let w_b = (f64::from(progress).clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-    for (a, &b) in dst.data_mut().iter_mut().zip(other.data().iter()) {
-        *a = blend_u8_fixed(*a, b, w_a, w_b);
-    }
+    let (w_a, w_b) = crossfade_weights_u32(f64::from(progress));
+    blend_pixmaps_premultiplied_weights(dst, other, w_a, w_b);
 }
 
 /// Scales premultiplied RGBA8 bytes in place by an exact `/ 256` integer weight `w` (`0..=256`).
-pub(super) fn scale_pixmap_by_weight_u32(pixmap: &mut Pixmap, w: u32) {
+fn scale_pixmap_by_weight_u32(pixmap: &mut Pixmap, w: u32) {
     if w >= 256 {
         return;
     }
@@ -671,6 +713,76 @@ pub(super) fn scale_pixmap_by_weight_u32(pixmap: &mut Pixmap, w: u32) {
     for byte in pixmap.data_mut() {
         *byte = ((u32::from(*byte) * w + 128) >> 8) as u8;
     }
+}
+
+/// Allocates tight-bbox offscreen `Pixmap`(s) for `spec.sides`, invokes `paint_side` for each
+/// active side, applies exact `f64`-quantized `/ 256` premultiplied blending/scaling, and blits
+/// once onto `target` with `SourceOver`, `FilterQuality::Nearest`, and `target.clips.active()`.
+pub(super) fn render_offscreen_crossfade(
+    target: &mut RenderTarget<'_>,
+    spec: OffscreenCrossfadeSpec<'_>,
+    mut paint_side: impl FnMut(CrossfadeSide, &mut Pixmap, &mut MaskPool) -> Result<(), F10Error>,
+) -> Result<(), F10Error> {
+    let (lx0, ly0, lw, lh) = spec.rect;
+    let (w_a, w_b) = crossfade_weights_u32(spec.weight);
+    let blit_paint = PixmapPaint {
+        opacity: 1.0,
+        blend_mode: BlendMode::SourceOver,
+        quality: FilterQuality::Nearest,
+    };
+
+    match spec.sides {
+        CrossfadeSides::Both => {
+            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                reason: format!("failed to allocate {} A ({lw}x{lh})", spec.label),
+            })?;
+            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                reason: format!("failed to allocate {} B ({lw}x{lh})", spec.label),
+            })?;
+            paint_side(CrossfadeSide::From, &mut pm_a, target.mask_pool)?;
+            paint_side(CrossfadeSide::To, &mut pm_b, target.mask_pool)?;
+            blend_pixmaps_premultiplied_weights(&mut pm_a, &pm_b, w_a, w_b);
+            target.pixmap.draw_pixmap(
+                lx0,
+                ly0,
+                pm_a.as_ref(),
+                &blit_paint,
+                Transform::identity(),
+                target.clips.active(),
+            );
+        }
+        CrossfadeSides::FromOnly => {
+            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                reason: format!("failed to allocate {} A ({lw}x{lh})", spec.label),
+            })?;
+            paint_side(CrossfadeSide::From, &mut pm_a, target.mask_pool)?;
+            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
+            target.pixmap.draw_pixmap(
+                lx0,
+                ly0,
+                pm_a.as_ref(),
+                &blit_paint,
+                Transform::identity(),
+                target.clips.active(),
+            );
+        }
+        CrossfadeSides::ToOnly => {
+            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+                reason: format!("failed to allocate {} B ({lw}x{lh})", spec.label),
+            })?;
+            paint_side(CrossfadeSide::To, &mut pm_b, target.mask_pool)?;
+            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
+            target.pixmap.draw_pixmap(
+                lx0,
+                ly0,
+                pm_b.as_ref(),
+                &blit_paint,
+                Transform::identity(),
+                target.clips.active(),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Scales premultiplied RGBA8 bytes in place by `opacity` using exact `/ 256` fixed-point math,
@@ -2810,111 +2922,76 @@ fn render_view_transition_actor(
     let px_max_x = px_a[2].max(px_b[2]);
     let px_max_y = px_a[3].max(px_b[3]);
 
-    let Some((lx0, ly0, lw, lh)) =
+    let Some(rect @ (lx0, ly0, _, _)) =
         allocate_tight_actor_rect(dst_target, [px_min_x, px_min_y, px_max_x, px_max_y])?
     else {
         return Ok(());
     };
 
-    let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-        reason: format!("failed to allocate morph actor layer A ({lw}x{lh})"),
-    })?;
-    let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-        reason: format!("failed to allocate morph actor layer B ({lw}x{lh})"),
-    })?;
-
-    // Render `from_node` into transparent `pm_a` without outer MediaBox clip.
-    let child_ts_a = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-        .pre_concat(map_a)
-        .pre_concat(env.endpoint_ts_a)
-        .pre_concat(actor.from_state.ancestor_ts);
-    {
-        let mut target_a = RenderTarget::with_transform(
-            &mut pm_a,
-            dst_target.mask_pool,
-            env.vp_from.scale,
-            child_ts_a,
-            false,
-        );
-        let res = {
-            let mut ctx_a = RasterContext {
-                inner: env.inner,
-                page_idx: env.from_idx,
-                glyph_cache: env.glyph_cache,
-                raster_images: env.raster_images,
-                chart_texts: env.chart_texts,
-                dashed_paths: env.dashed_paths,
-                frame: env.active_from,
-                morph_paint: Some(MorphPaintMode::Actor(ActorRenderFilter {
-                    actor_root: actor.from_node,
-                    excluded: env.active_excluded_from,
-                    root_box_part,
-                })),
-                morph_in_foreground: false,
+    let shift_to_pm = Transform::from_translate(-(lx0 as f32), -(ly0 as f32));
+    render_offscreen_crossfade(
+        dst_target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides: CrossfadeSides::Both,
+            weight: f64::from(env.progress),
+            label: "morph actor layer",
+        },
+        |side, pm, mask_pool| {
+            let (page_idx, base_scale, child_ts, frame, excluded, node_id, anc_op) = match side {
+                CrossfadeSide::From => (
+                    env.from_idx,
+                    env.vp_from.scale,
+                    shift_to_pm
+                        .pre_concat(map_a)
+                        .pre_concat(env.endpoint_ts_a)
+                        .pre_concat(actor.from_state.ancestor_ts),
+                    env.active_from,
+                    env.active_excluded_from,
+                    actor.from_node,
+                    actor.from_state.ancestor_opacity,
+                ),
+                CrossfadeSide::To => (
+                    env.to_idx,
+                    env.vp_to.scale,
+                    shift_to_pm
+                        .pre_concat(map_b)
+                        .pre_concat(env.endpoint_ts_b)
+                        .pre_concat(actor.to_state.ancestor_ts),
+                    env.active_to,
+                    env.active_excluded_to,
+                    actor.to_node,
+                    actor.to_state.ancestor_opacity,
+                ),
             };
-            ctx_a.paint_node(&mut target_a, actor.from_node)
-        };
-        target_a.finish();
-        res?;
-    }
-    if actor.from_state.ancestor_opacity < 1.0 {
-        scale_pixmap_premultiplied(&mut pm_a, actor.from_state.ancestor_opacity);
-    }
-
-    // Render `to_node` into transparent `pm_b` without outer MediaBox clip.
-    let child_ts_b = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-        .pre_concat(map_b)
-        .pre_concat(env.endpoint_ts_b)
-        .pre_concat(actor.to_state.ancestor_ts);
-    {
-        let mut target_b = RenderTarget::with_transform(
-            &mut pm_b,
-            dst_target.mask_pool,
-            env.vp_to.scale,
-            child_ts_b,
-            false,
-        );
-        let res = {
-            let mut ctx_b = RasterContext {
-                inner: env.inner,
-                page_idx: env.to_idx,
-                glyph_cache: env.glyph_cache,
-                raster_images: env.raster_images,
-                chart_texts: env.chart_texts,
-                dashed_paths: env.dashed_paths,
-                frame: env.active_to,
-                morph_paint: Some(MorphPaintMode::Actor(ActorRenderFilter {
-                    actor_root: actor.to_node,
-                    excluded: env.active_excluded_to,
-                    root_box_part,
-                })),
-                morph_in_foreground: false,
+            let mut side_target =
+                RenderTarget::with_transform(pm, mask_pool, base_scale, child_ts, false);
+            let res = {
+                let mut ctx = RasterContext {
+                    inner: env.inner,
+                    page_idx,
+                    glyph_cache: env.glyph_cache,
+                    raster_images: env.raster_images,
+                    chart_texts: env.chart_texts,
+                    dashed_paths: env.dashed_paths,
+                    frame,
+                    morph_paint: Some(MorphPaintMode::Actor(ActorRenderFilter {
+                        actor_root: node_id,
+                        excluded,
+                        root_box_part,
+                    })),
+                    morph_in_foreground: false,
+                };
+                ctx.paint_node(&mut side_target, node_id)
             };
-            ctx_b.paint_node(&mut target_b, actor.to_node)
-        };
-        target_b.finish();
-        res?;
-    }
-    if actor.to_state.ancestor_opacity < 1.0 {
-        scale_pixmap_premultiplied(&mut pm_b, actor.to_state.ancestor_opacity);
-    }
-
-    blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, env.progress);
-
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-    dst_target.pixmap.draw_pixmap(
-        lx0,
-        ly0,
-        pm_a.as_ref(),
-        &blit_paint,
-        Transform::identity(),
-        dst_target.clips.active(),
-    );
-    Ok(())
+            side_target.finish();
+            res?;
+            if anc_op < 1.0 {
+                scale_pixmap_premultiplied(pm, anc_op);
+            }
+            Ok(())
+        },
+    )
 }
 
 fn shifted_rule_segment(
@@ -3661,120 +3738,44 @@ fn render_vector_box_fill_crossfade(
     fill_b: Option<&BoundFill>,
     t_eff: f64,
 ) -> Result<(), F10Error> {
+    let sides = match (fill_a.is_some(), fill_b.is_some()) {
+        (true, true) => CrossfadeSides::Both,
+        (true, false) => CrossfadeSides::FromOnly,
+        (false, true) => CrossfadeSides::ToOnly,
+        (false, false) => return Ok(()),
+    };
     let Some(px_bounds) = transform_bbox_corners(target.page_transform(), xywh_to_bbox(rect_p))
     else {
         return Ok(());
     };
-    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(target, px_bounds)? else {
         return Ok(());
     };
     let off_ts =
         Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(target.page_transform());
     let [x_p, y_p, w_p, h_p] = rect_p;
 
-    let w_b = (t_eff.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-
-    match (fill_a, fill_b) {
-        (Some(fa), Some(fb)) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph box fill A ({lw}x{lh})"),
-            })?;
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph box fill B ({lw}x{lh})"),
-            })?;
-            {
-                let mut ta = RenderTarget::with_transform(
-                    &mut pm_a,
-                    target.mask_pool,
-                    base_scale,
-                    off_ts,
-                    false,
-                );
-                paint_rect_fill(&mut ta, x_p, y_p, w_p, h_p, r_p, fa);
-                ta.finish();
+    render_offscreen_crossfade(
+        target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides,
+            weight: t_eff,
+            label: "morph box fill",
+        },
+        |side, pm, mask_pool| {
+            let fill = match side {
+                CrossfadeSide::From => fill_a,
+                CrossfadeSide::To => fill_b,
+            };
+            if let Some(f) = fill {
+                let mut t = RenderTarget::with_transform(pm, mask_pool, base_scale, off_ts, false);
+                paint_rect_fill(&mut t, x_p, y_p, w_p, h_p, r_p, f);
+                t.finish();
             }
-            {
-                let mut tb = RenderTarget::with_transform(
-                    &mut pm_b,
-                    target.mask_pool,
-                    base_scale,
-                    off_ts,
-                    false,
-                );
-                paint_rect_fill(&mut tb, x_p, y_p, w_p, h_p, r_p, fb);
-                tb.finish();
-            }
-            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, t_eff as f32);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-        }
-        (Some(fa), None) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph box fill A ({lw}x{lh})"),
-            })?;
-            {
-                let mut ta = RenderTarget::with_transform(
-                    &mut pm_a,
-                    target.mask_pool,
-                    base_scale,
-                    off_ts,
-                    false,
-                );
-                paint_rect_fill(&mut ta, x_p, y_p, w_p, h_p, r_p, fa);
-                ta.finish();
-            }
-            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-        }
-        (None, Some(fb)) => {
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph box fill B ({lw}x{lh})"),
-            })?;
-            {
-                let mut tb = RenderTarget::with_transform(
-                    &mut pm_b,
-                    target.mask_pool,
-                    base_scale,
-                    off_ts,
-                    false,
-                );
-                paint_rect_fill(&mut tb, x_p, y_p, w_p, h_p, r_p, fb);
-                tb.finish();
-            }
-            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_b.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-        }
-        (None, None) => {}
-    }
-
-    Ok(())
+            Ok(())
+        },
+    )
 }
 
 struct BoxInteriorEndpoint<'a> {
@@ -3897,114 +3898,42 @@ fn render_vector_box_interior(
         None
     };
 
-    if ep_a.is_none() && ep_b.is_none() {
-        return Ok(());
-    }
+    let sides = match (ep_a.is_some(), ep_b.is_some()) {
+        (true, true) => CrossfadeSides::Both,
+        (true, false) => CrossfadeSides::FromOnly,
+        (false, true) => CrossfadeSides::ToOnly,
+        (false, false) => return Ok(()),
+    };
 
     let Some(px_bounds) = transform_bbox_corners(target.page_transform(), interior_page_bbox)
     else {
         return Ok(());
     };
-    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(target, px_bounds)? else {
         return Ok(());
     };
     let clip_ts =
         Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(target.page_transform());
 
-    let w_b = (t_eff.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-
-    match (ep_a, ep_b) {
-        (Some(ea), Some(eb)) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph box interior A ({lw}x{lh})"),
-            })?;
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph box interior B ({lw}x{lh})"),
-            })?;
-            paint_box_interior_endpoint(
-                &mut pm_a,
-                target.mask_pool,
-                env,
-                &ea,
-                rect_p,
-                r_p,
-                clip_ts,
-            )?;
-            paint_box_interior_endpoint(
-                &mut pm_b,
-                target.mask_pool,
-                env,
-                &eb,
-                rect_p,
-                r_p,
-                clip_ts,
-            )?;
-            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, t_eff as f32);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-        }
-        (Some(ea), None) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph box interior A ({lw}x{lh})"),
-            })?;
-            paint_box_interior_endpoint(
-                &mut pm_a,
-                target.mask_pool,
-                env,
-                &ea,
-                rect_p,
-                r_p,
-                clip_ts,
-            )?;
-            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-        }
-        (None, Some(eb)) => {
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph box interior B ({lw}x{lh})"),
-            })?;
-            paint_box_interior_endpoint(
-                &mut pm_b,
-                target.mask_pool,
-                env,
-                &eb,
-                rect_p,
-                r_p,
-                clip_ts,
-            )?;
-            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_b.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-        }
-        (None, None) => {}
-    }
-
-    Ok(())
+    render_offscreen_crossfade(
+        target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides,
+            weight: t_eff,
+            label: "morph box interior",
+        },
+        |side, pm, mask_pool| {
+            let ep = match side {
+                CrossfadeSide::From => ep_a.as_ref(),
+                CrossfadeSide::To => ep_b.as_ref(),
+            };
+            if let Some(ep) = ep {
+                paint_box_interior_endpoint(pm, mask_pool, env, ep, rect_p, r_p, clip_ts)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn render_vector_box_stroke_crossfade(
@@ -4020,50 +3949,32 @@ fn render_vector_box_stroke_crossfade(
     let Some(px_bounds) = transform_bbox_corners(target.page_transform(), stroke_bbox) else {
         return Ok(());
     };
-    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(target, px_bounds)? else {
         return Ok(());
     };
     let off_ts =
         Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(target.page_transform());
     let [x_p, y_p, w_p, h_p] = rect_p;
 
-    let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-        reason: format!("failed to allocate morph box stroke A ({lw}x{lh})"),
-    })?;
-    let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-        reason: format!("failed to allocate morph box stroke B ({lw}x{lh})"),
-    })?;
-
-    {
-        let mut ta =
-            RenderTarget::with_transform(&mut pm_a, target.mask_pool, base_scale, off_ts, false);
-        let res = paint_box_stroke(&mut ta, x_p, y_p, w_p, h_p, r_p, &stroke_a);
-        ta.finish();
-        res?;
-    }
-    {
-        let mut tb =
-            RenderTarget::with_transform(&mut pm_b, target.mask_pool, base_scale, off_ts, false);
-        let res = paint_box_stroke(&mut tb, x_p, y_p, w_p, h_p, r_p, &stroke_b);
-        tb.finish();
-        res?;
-    }
-
-    blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, t_eff as f32);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-    target.pixmap.draw_pixmap(
-        lx0,
-        ly0,
-        pm_a.as_ref(),
-        &blit_paint,
-        Transform::identity(),
-        target.clips.active(),
-    );
-    Ok(())
+    render_offscreen_crossfade(
+        target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides: CrossfadeSides::Both,
+            weight: t_eff,
+            label: "morph box stroke",
+        },
+        |side, pm, mask_pool| {
+            let stroke = match side {
+                CrossfadeSide::From => &stroke_a,
+                CrossfadeSide::To => &stroke_b,
+            };
+            let mut t = RenderTarget::with_transform(pm, mask_pool, base_scale, off_ts, false);
+            let res = paint_box_stroke(&mut t, x_p, y_p, w_p, h_p, r_p, stroke);
+            t.finish();
+            res
+        },
+    )
 }
 
 fn render_vector_box_actor(
@@ -4781,144 +4692,74 @@ fn render_vector_text_crossfade_actor(
         (None, None) => return Ok(()),
     };
 
-    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
+    let sides = match (ink_a.is_some(), ink_b.is_some()) {
+        (true, true) => CrossfadeSides::Both,
+        (true, false) => CrossfadeSides::FromOnly,
+        (false, true) => CrossfadeSides::ToOnly,
+        (false, false) => return Ok(()),
+    };
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
         return Ok(());
     };
-
     let shift_to_pm = Transform::from_translate(-(lx0 as f32), -(ly0 as f32));
-    let w_b = (p.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
 
-    let render_ep = |pm: &mut Pixmap,
-                     mask_pool: &mut MaskPool,
-                     glyph_cache: &mut super::text::GlyphOutlineCache,
-                     bound_text: &BoundText,
-                     para: &ShapedParagraph,
-                     ox: f32,
-                     oy: f32,
-                     ts: Transform,
-                     eff_op: f32|
-     -> Result<(), F10Error> {
-        let mut t = RenderTarget::with_transform(pm, mask_pool, env.vp_from.scale, ts, false);
-        let res = paint_paragraph(&mut t, &env.inner.fonts, glyph_cache, para, ox, oy, |idx| {
-            bound_text
-                .runs
-                .get(idx)
-                .map(|r| (r.style, r.link_index))
-                .ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!(
-                        "glyph run index {idx} out of bounds for {} bound text runs",
-                        bound_text.runs.len()
-                    ),
-                })
-        });
-        t.finish();
-        res?;
-        if eff_op < 1.0 {
-            scale_pixmap_premultiplied(pm, eff_op);
-        }
-        Ok(())
-    };
-
-    match (ink_a.is_some(), ink_b.is_some()) {
-        (true, true) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph text A ({lw}x{lh})"),
-            })?;
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph text B ({lw}x{lh})"),
-            })?;
-            render_ep(
-                &mut pm_a,
-                dst_target.mask_pool,
+    render_offscreen_crossfade(
+        dst_target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides,
+            weight: p,
+            label: "morph text",
+        },
+        |side, pm, mask_pool| {
+            let (bound_text, para, ox, oy, bounds_ts, eff_op) = match side {
+                CrossfadeSide::From => (
+                    text_a,
+                    para_a,
+                    ox_a,
+                    oy_a,
+                    bounds_ts_a,
+                    actor.from_state.effective_opacity,
+                ),
+                CrossfadeSide::To => (
+                    text_b,
+                    para_b,
+                    ox_b,
+                    oy_b,
+                    bounds_ts_b,
+                    actor.to_state.effective_opacity,
+                ),
+            };
+            let ts = shift_to_pm.pre_concat(bounds_ts);
+            let mut t = RenderTarget::with_transform(pm, mask_pool, env.vp_from.scale, ts, false);
+            let res = paint_paragraph(
+                &mut t,
+                &env.inner.fonts,
                 env.glyph_cache,
-                text_a,
-                para_a,
-                ox_a,
-                oy_a,
-                shift_to_pm.pre_concat(bounds_ts_a),
-                actor.from_state.effective_opacity,
-            )?;
-            render_ep(
-                &mut pm_b,
-                dst_target.mask_pool,
-                env.glyph_cache,
-                text_b,
-                para_b,
-                ox_b,
-                oy_b,
-                shift_to_pm.pre_concat(bounds_ts_b),
-                actor.to_state.effective_opacity,
-            )?;
-            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, env.progress);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
+                para,
+                ox,
+                oy,
+                |idx| {
+                    bound_text
+                        .runs
+                        .get(idx)
+                        .map(|r| (r.style, r.link_index))
+                        .ok_or_else(|| F10Error::RasterEmitFailed {
+                            reason: format!(
+                                "glyph run index {idx} out of bounds for {} bound text runs",
+                                bound_text.runs.len()
+                            ),
+                        })
+                },
             );
-        }
-        (true, false) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph text A ({lw}x{lh})"),
-            })?;
-            render_ep(
-                &mut pm_a,
-                dst_target.mask_pool,
-                env.glyph_cache,
-                text_a,
-                para_a,
-                ox_a,
-                oy_a,
-                shift_to_pm.pre_concat(bounds_ts_a),
-                actor.from_state.effective_opacity,
-            )?;
-            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (false, true) => {
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate morph text B ({lw}x{lh})"),
-            })?;
-            render_ep(
-                &mut pm_b,
-                dst_target.mask_pool,
-                env.glyph_cache,
-                text_b,
-                para_b,
-                ox_b,
-                oy_b,
-                shift_to_pm.pre_concat(bounds_ts_b),
-                actor.to_state.effective_opacity,
-            )?;
-            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_b.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (false, false) => {}
-    }
-
-    Ok(())
+            t.finish();
+            res?;
+            if eff_op < 1.0 {
+                scale_pixmap_premultiplied(pm, eff_op);
+            }
+            Ok(())
+        },
+    )
 }
 
 fn render_vector_rule_actor(
@@ -5047,9 +4888,12 @@ fn render_vector_rule_actor(
     } else {
         let draw_a = ca.a > 0 && is_stroke_weight_drawable(rule_a.style, weight_p);
         let draw_b = cb.a > 0 && is_stroke_weight_drawable(rule_b.style, weight_p);
-        if !draw_a && !draw_b {
-            return Ok(());
-        }
+        let sides = match (draw_a, draw_b) {
+            (true, true) => CrossfadeSides::Both,
+            (true, false) => CrossfadeSides::FromOnly,
+            (false, true) => CrossfadeSides::ToOnly,
+            (false, false) => return Ok(()),
+        };
         let Ok(weight_pt) = Pt::positive("morph_rule_weight", weight_p) else {
             return Ok(());
         };
@@ -5073,130 +4917,55 @@ fn render_vector_rule_actor(
         let Some(px_bounds) = transform_bbox_corners(dst_target.page_transform(), rule_bbox) else {
             return Ok(());
         };
-        let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
+        let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(dst_target, px_bounds)?
+        else {
             return Ok(());
         };
         let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
             .pre_concat(dst_target.page_transform());
 
-        let w_b = (p.clamp(0.0, 1.0) * 256.0).round() as u32;
-        let w_a = 256_u32.saturating_sub(w_b);
-        let blit_paint = PixmapPaint {
-            opacity: 1.0,
-            blend_mode: BlendMode::SourceOver,
-            quality: FilterQuality::Nearest,
-        };
-
-        let paint_side = |pm: &mut Pixmap,
-                          mask_pool: &mut MaskPool,
-                          color: Rgba,
-                          style: StrokeStyle,
-                          start_arrow: ArrowHead,
-                          end_arrow: ArrowHead,
-                          eff_op: f32|
-         -> Result<(), F10Error> {
-            let side = BoundStrokeSide {
-                weight: weight_pt,
-                color,
-                style,
-            };
-            let mut t =
-                RenderTarget::with_transform(pm, mask_pool, env.vp_from.scale, off_ts, false);
-            let res = draw_arrowed_segment(&mut t, start_p, end_p, side, start_arrow, end_arrow);
-            t.finish();
-            res?;
-            if eff_op < 1.0 {
-                scale_pixmap_premultiplied(pm, eff_op);
-            }
-            Ok(())
-        };
-
-        match (draw_a, draw_b) {
-            (true, true) => {
-                let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate morph rule A ({lw}x{lh})"),
-                })?;
-                let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate morph rule B ({lw}x{lh})"),
-                })?;
-                paint_side(
-                    &mut pm_a,
-                    dst_target.mask_pool,
-                    ca,
-                    rule_a.style,
-                    rule_a.start_arrow,
-                    rule_a.end_arrow,
-                    actor.from_state.effective_opacity,
-                )?;
-                paint_side(
-                    &mut pm_b,
-                    dst_target.mask_pool,
-                    cb,
-                    rule_b.style,
-                    rule_b.start_arrow,
-                    rule_b.end_arrow,
-                    actor.to_state.effective_opacity,
-                )?;
-                blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, env.progress);
-                dst_target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_a.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    dst_target.clips.active(),
-                );
-            }
-            (true, false) => {
-                let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate morph rule A ({lw}x{lh})"),
-                })?;
-                paint_side(
-                    &mut pm_a,
-                    dst_target.mask_pool,
-                    ca,
-                    rule_a.style,
-                    rule_a.start_arrow,
-                    rule_a.end_arrow,
-                    actor.from_state.effective_opacity,
-                )?;
-                scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-                dst_target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_a.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    dst_target.clips.active(),
-                );
-            }
-            (false, true) => {
-                let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate morph rule B ({lw}x{lh})"),
-                })?;
-                paint_side(
-                    &mut pm_b,
-                    dst_target.mask_pool,
-                    cb,
-                    rule_b.style,
-                    rule_b.start_arrow,
-                    rule_b.end_arrow,
-                    actor.to_state.effective_opacity,
-                )?;
-                scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-                dst_target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_b.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    dst_target.clips.active(),
-                );
-            }
-            (false, false) => {}
-        }
-
-        Ok(())
+        render_offscreen_crossfade(
+            dst_target,
+            OffscreenCrossfadeSpec {
+                rect,
+                sides,
+                weight: p,
+                label: "morph rule",
+            },
+            |side, pm, mask_pool| {
+                let (color, style, start_arrow, end_arrow, eff_op) = match side {
+                    CrossfadeSide::From => (
+                        ca,
+                        rule_a.style,
+                        rule_a.start_arrow,
+                        rule_a.end_arrow,
+                        actor.from_state.effective_opacity,
+                    ),
+                    CrossfadeSide::To => (
+                        cb,
+                        rule_b.style,
+                        rule_b.start_arrow,
+                        rule_b.end_arrow,
+                        actor.to_state.effective_opacity,
+                    ),
+                };
+                let stroke = BoundStrokeSide {
+                    weight: weight_pt,
+                    color,
+                    style,
+                };
+                let mut t =
+                    RenderTarget::with_transform(pm, mask_pool, env.vp_from.scale, off_ts, false);
+                let res =
+                    draw_arrowed_segment(&mut t, start_p, end_p, stroke, start_arrow, end_arrow);
+                t.finish();
+                res?;
+                if eff_op < 1.0 {
+                    scale_pixmap_premultiplied(pm, eff_op);
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -5448,141 +5217,60 @@ fn render_diagram_unmatched_roots(
         } else {
             None
         };
-        let page_bbox = match (bbox_a, bbox_b) {
-            (Some(a), Some(b)) => union_bbox(a, b),
-            (Some(a), None) => a,
-            (None, Some(b)) => b,
+        let (sides, page_bbox) = match (bbox_a, bbox_b) {
+            (Some(a), Some(b)) => (CrossfadeSides::Both, union_bbox(a, b)),
+            (Some(a), None) => (CrossfadeSides::FromOnly, a),
+            (None, Some(b)) => (CrossfadeSides::ToOnly, b),
             (None, None) => return Ok(()),
         };
         let shifted_page_ts = target.page_transform().pre_concat(ts_p);
         let Some(px_bounds) = transform_bbox_corners(shifted_page_ts, page_bbox) else {
             return Ok(());
         };
-        let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
+        let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(target, px_bounds)? else {
             return Ok(());
         };
         let off_ts =
             Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(shifted_page_ts);
 
-        let w_b = (p.clamp(0.0, 1.0) * 256.0).round() as u32;
-        let w_a = 256_u32.saturating_sub(w_b);
-        let blit_paint = PixmapPaint {
-            opacity: 1.0,
-            blend_mode: BlendMode::SourceOver,
-            quality: FilterQuality::Nearest,
-        };
-
-        let paint_ep = |pm: &mut Pixmap,
-                        mask_pool: &mut MaskPool,
-                        env: &mut MorphActorDrawEnv<'_>,
-                        page_idx: usize,
-                        frame: Option<&ValidatedFrameState>,
-                        excluded: &IndexSet<NodeId>,
-                        roots: &[(NodeId, &UnmatchedLayerPlan)],
-                        op: f32|
-         -> Result<(), F10Error> {
-            let mut t =
-                RenderTarget::with_transform(pm, mask_pool, env.vp_from.scale, off_ts, false);
-            let res = paint_diagram_unmatched_root_list(
-                &mut t, env, page_idx, frame, excluded, args.pass, roots,
-            );
-            t.finish();
-            res?;
-            if op < 1.0 {
-                scale_pixmap_premultiplied(pm, op);
-            }
-            Ok(())
-        };
-
-        match (bbox_a.is_some(), bbox_b.is_some()) {
-            (true, true) => {
-                let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate diagram unmatched A ({lw}x{lh})"),
-                })?;
-                let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate diagram unmatched B ({lw}x{lh})"),
-                })?;
-                paint_ep(
-                    &mut pm_a,
-                    target.mask_pool,
-                    env,
-                    env.from_idx,
-                    env.active_from,
-                    env.active_excluded_from,
-                    &active_a,
-                    op_a,
-                )?;
-                paint_ep(
-                    &mut pm_b,
-                    target.mask_pool,
-                    env,
-                    env.to_idx,
-                    env.active_to,
-                    env.active_excluded_to,
-                    &active_b,
-                    op_b,
-                )?;
-                blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, env.progress);
-                target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_a.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    target.clips.active(),
+        return render_offscreen_crossfade(
+            target,
+            OffscreenCrossfadeSpec {
+                rect,
+                sides,
+                weight: p,
+                label: "diagram unmatched",
+            },
+            |side, pm, mask_pool| {
+                let (page_idx, frame, excluded, roots, op) = match side {
+                    CrossfadeSide::From => (
+                        env.from_idx,
+                        env.active_from,
+                        env.active_excluded_from,
+                        active_a.as_slice(),
+                        op_a,
+                    ),
+                    CrossfadeSide::To => (
+                        env.to_idx,
+                        env.active_to,
+                        env.active_excluded_to,
+                        active_b.as_slice(),
+                        op_b,
+                    ),
+                };
+                let mut t =
+                    RenderTarget::with_transform(pm, mask_pool, env.vp_from.scale, off_ts, false);
+                let res = paint_diagram_unmatched_root_list(
+                    &mut t, env, page_idx, frame, excluded, args.pass, roots,
                 );
-            }
-            (true, false) => {
-                let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate diagram unmatched A ({lw}x{lh})"),
-                })?;
-                paint_ep(
-                    &mut pm_a,
-                    target.mask_pool,
-                    env,
-                    env.from_idx,
-                    env.active_from,
-                    env.active_excluded_from,
-                    &active_a,
-                    op_a,
-                )?;
-                scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-                target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_a.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    target.clips.active(),
-                );
-            }
-            (false, true) => {
-                let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                    reason: format!("failed to allocate diagram unmatched B ({lw}x{lh})"),
-                })?;
-                paint_ep(
-                    &mut pm_b,
-                    target.mask_pool,
-                    env,
-                    env.to_idx,
-                    env.active_to,
-                    env.active_excluded_to,
-                    &active_b,
-                    op_b,
-                )?;
-                scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-                target.pixmap.draw_pixmap(
-                    lx0,
-                    ly0,
-                    pm_b.as_ref(),
-                    &blit_paint,
-                    Transform::identity(),
-                    target.clips.active(),
-                );
-            }
-            (false, false) => {}
-        }
-        return Ok(());
+                t.finish();
+                res?;
+                if op < 1.0 {
+                    scale_pixmap_premultiplied(pm, op);
+                }
+                Ok(())
+            },
+        );
     }
 
     // Distinct pages: paint outgoing A shifted by `ts_a` at `op_a * alpha_a`, then incoming B

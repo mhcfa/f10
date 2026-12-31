@@ -11,7 +11,7 @@ use crate::charts::{
     PathCommand,
 };
 use crate::compiler::bind::BoundStrokeSide;
-use crate::compiler::emit::common::stroke_dash_pattern;
+use crate::compiler::emit::common::{STUB_EPS_PT, stroke_dash_pattern};
 use crate::compiler::emit::frame::{
     StrokeReveal, Transform2D, ValidatedChartOverrides, ValidatedTargetOverride, WipeBounds,
 };
@@ -20,8 +20,8 @@ use crate::compiler::emit::raster::paint::{
     rounded_rect_path, solid_paint, transform_bbox_corners,
 };
 use crate::compiler::emit::raster::stroke::{
-    DashedPathCache, ParsedSubpath, STUB_EPS_PT, append_revealed_subpath, late_fade_opacity,
-    parse_path, project_point_onto_subpaths,
+    DashedPathCache, ParsedSubpath, append_revealed_subpath, late_fade_opacity, parse_path,
+    project_point_onto_subpaths,
 };
 use crate::compiler::emit::raster::text::{GlyphOutlineCache, draw_shaped_glyph_run};
 use crate::compiler::inspect::chart::{

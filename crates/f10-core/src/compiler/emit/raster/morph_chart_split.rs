@@ -9,12 +9,15 @@
 //! `TreemapGroup` labels, `lineOverlay` backdrops, `TreemapGroup` cards), and edge-tracked
 //! unmatched child/parent labels and backdrops.
 
+use std::f64::consts::{PI, TAU};
+
 use indexmap::{IndexMap, IndexSet};
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, Mask, Path, PathBuilder, Pixmap, PixmapPaint,
     PremultipliedColorU8, Rect as SkiaRect, Transform,
 };
 
+use crate::charts::polar::cw_angle_from_vec;
 use crate::charts::{
     ChartPrimitive, ChartRenderSpec, ChartStroke, ChartTarget, FootballFieldMode, PathCommand,
 };
@@ -1696,6 +1699,165 @@ fn parse_hollow_donut_ring_parent(
         fill,
         stroke,
     })
+}
+
+/// Recovered polar geometry for a matched 1:1 pie wedge, donut wedge, or 1-slice hollow donut ring.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ParsedPolarWedge {
+    pub(super) cx: f64,
+    pub(super) cy: f64,
+    pub(super) r_inner: f64,
+    pub(super) r_outer: f64,
+    pub(super) start_cw: f64,
+    pub(super) sweep_cw: f64,
+}
+
+/// Recovers `(start_cw, sweep_cw)` in clockwise radians from start/mid/end ray angles and validates
+/// half-sweep bounds and outer arc-length consistency so `f32`-quantized tiny negative angle jitter
+/// on ultra-thin wedges never wraps through `rem_euclid(TAU)` into a full 360° ring.
+fn recover_wedge_angles(
+    theta_s: f64,
+    theta_m: f64,
+    theta_e: f64,
+    r_outer: f64,
+    outer_arc_len: f64,
+) -> Option<(f64, f64)> {
+    if !r_outer.is_finite() || r_outer <= 0.0 || !outer_arc_len.is_finite() || outer_arc_len <= 0.0
+    {
+        return None;
+    }
+    let half1 = (theta_m - theta_s).rem_euclid(TAU);
+    let half2 = (theta_e - theta_m).rem_euclid(TAU);
+    if !half1.is_finite()
+        || !half2.is_finite()
+        || half1 <= 0.0
+        || half2 <= 0.0
+        || half1 >= PI + 1e-2
+        || half2 >= PI + 1e-2
+    {
+        return None;
+    }
+    let sweep_cw = half1 + half2;
+    if !sweep_cw.is_finite()
+        || sweep_cw <= 0.0
+        || sweep_cw > TAU + 1e-3
+        || (r_outer * sweep_cw - outer_arc_len).abs() > 0.05 * outer_arc_len.max(1e-2)
+    {
+        return None;
+    }
+    let sweep_cw = sweep_cw.min(TAU);
+    let start_cw = if theta_s > PI && theta_s + 0.5 * sweep_cw > TAU {
+        theta_s - TAU
+    } else {
+        theta_s
+    };
+    Some((start_cw, sweep_cw))
+}
+
+/// Parses a polar `ChartPrimitive::Path` (`PieWedge`, `DonutWedge`, or `HollowDonutRing`) into
+/// exact `(cx, cy, r_inner, r_outer, start_cw, sweep_cw)` polar coordinates for 1:1 morphing.
+pub(super) fn parse_polar_wedge(
+    origin: ChartOrigin,
+    commands: &[PathCommand],
+) -> Option<ParsedPolarWedge> {
+    let parsed = parse_pie_wedge_parent(origin, commands, None, None)
+        .or_else(|| parse_donut_wedge_parent(origin, commands, None, None))
+        .or_else(|| parse_hollow_donut_ring_parent(origin, commands, None, None))?;
+
+    match parsed {
+        ParsedSplitParent::PieWedge {
+            center, outer_arc, ..
+        } => {
+            let o_start = outer_arc.start;
+            let o_end = outer_arc.segments.last()?.end_point();
+            let o_mid = subpath_point_at_frac(&outer_arc, 0.5)?;
+            let r_outer = (o_start.0 - center.0).hypot(o_start.1 - center.1);
+            if !r_outer.is_finite() || r_outer <= 0.0 {
+                return None;
+            }
+            let theta_s = cw_angle_from_vec(o_start.0 - center.0, o_start.1 - center.1);
+            let theta_m = cw_angle_from_vec(o_mid.0 - center.0, o_mid.1 - center.1);
+            let theta_e = cw_angle_from_vec(o_end.0 - center.0, o_end.1 - center.1);
+            let (start_cw, sweep_cw) =
+                recover_wedge_angles(theta_s, theta_m, theta_e, r_outer, outer_arc.total_len)?;
+            Some(ParsedPolarWedge {
+                cx: center.0,
+                cy: center.1,
+                r_inner: 0.0,
+                r_outer,
+                start_cw,
+                sweep_cw,
+            })
+        }
+        ParsedSplitParent::DonutWedge {
+            center,
+            outer_arc,
+            inner_arc,
+            ..
+        } => {
+            let o_start = outer_arc.start;
+            let o_end = outer_arc.segments.last()?.end_point();
+            let o_mid = subpath_point_at_frac(&outer_arc, 0.5)?;
+            let i_end = inner_arc.start;
+            let i_start = inner_arc.segments.last()?.end_point();
+            let i_mid = subpath_point_at_frac(&inner_arc, 0.5)?;
+            let r_outer = 0.5
+                * ((o_start.0 - center.0).hypot(o_start.1 - center.1)
+                    + (o_end.0 - center.0).hypot(o_end.1 - center.1));
+            let r_inner = 0.5
+                * ((i_start.0 - center.0).hypot(i_start.1 - center.1)
+                    + (i_end.0 - center.0).hypot(i_end.1 - center.1));
+            if !r_outer.is_finite() || !r_inner.is_finite() || r_inner <= 0.0 || r_outer <= r_inner
+            {
+                return None;
+            }
+            // Use exact radial differences `(o - i)` so recovered angles have zero sensitivity
+            // to `k = inner_arc.total_len / outer_arc.total_len` center approximation.
+            let theta_s = cw_angle_from_vec(o_start.0 - i_start.0, o_start.1 - i_start.1);
+            let theta_m = cw_angle_from_vec(o_mid.0 - i_mid.0, o_mid.1 - i_mid.1);
+            let theta_e = cw_angle_from_vec(o_end.0 - i_end.0, o_end.1 - i_end.1);
+            let (start_cw, sweep_cw) =
+                recover_wedge_angles(theta_s, theta_m, theta_e, r_outer, outer_arc.total_len)?;
+            Some(ParsedPolarWedge {
+                cx: center.0,
+                cy: center.1,
+                r_inner,
+                r_outer,
+                start_cw,
+                sweep_cw,
+            })
+        }
+        ParsedSplitParent::HollowDonutRing {
+            inner_loop,
+            parent_bbox,
+            ..
+        } => {
+            let center = (parent_bbox.center_x(), parent_bbox.center_y());
+            let r_outer = 0.5 * parent_bbox.width();
+            let i_0 = subpath_point_at_frac(&inner_loop, 0.0)?;
+            let r_inner = (i_0.0 - center.0).hypot(i_0.1 - center.1);
+            if !center.0.is_finite()
+                || !center.1.is_finite()
+                || !r_outer.is_finite()
+                || !r_inner.is_finite()
+                || r_inner <= 0.0
+                || r_outer <= r_inner
+            {
+                return None;
+            }
+            Some(ParsedPolarWedge {
+                cx: center.0,
+                cy: center.1,
+                r_inner,
+                r_outer,
+                start_cw: 0.0,
+                sweep_cw: TAU,
+            })
+        }
+        ParsedSplitParent::Rect(_)
+        | ParsedSplitParent::Circle { .. }
+        | ParsedSplitParent::StarPolygon { .. } => None,
+    }
 }
 
 fn parse_circle_parent(
@@ -3662,111 +3824,23 @@ impl<'a> SplitRenderCtx<'a> {
     }
 }
 
-struct SliceStrokeArgs<'a> {
-    base_scale: f32,
-    rect_p: RectF64,
-    radii_p: [f64; 4],
-    outer: OuterEdges,
-    closed_path: &'a Path,
-    stroke_p: Option<ChartStroke>,
-    stroke_c: Option<ChartStroke>,
-    op_a: f64,
-    op_b: f64,
-    p_geom: f64,
-    p_color: f64,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BorderMask {
+    Outer,
+    Inner,
 }
 
-fn paint_slice_strokes(
-    target: &mut RenderTarget<'_>,
-    args: SliceStrokeArgs<'_>,
-) -> Result<(), F10Error> {
-    match (args.stroke_p, args.stroke_c) {
-        (None, None) => Ok(()),
-        (None, Some(sc)) => paint_morphed_path_surface(
-            target,
-            args.base_scale,
-            args.closed_path,
-            PathSurfaceStyle {
-                fill_a: None,
-                stroke_a: None,
-                op_a: args.op_a,
-                fill_b: None,
-                stroke_b: Some(sc),
-                op_b: args.op_b,
-                p_geom: args.p_geom,
-                p_color: args.p_color,
-            },
-        ),
-        (Some(sp), None) => {
-            if let Some(outer_path) =
-                build_masked_rect_border_path(args.rect_p, args.radii_p, args.outer, true)
-            {
-                paint_morphed_path_surface(
-                    target,
-                    args.base_scale,
-                    &outer_path,
-                    PathSurfaceStyle {
-                        fill_a: None,
-                        stroke_a: Some(sp),
-                        op_a: args.op_a,
-                        fill_b: None,
-                        stroke_b: None,
-                        op_b: args.op_b,
-                        p_geom: args.p_geom,
-                        p_color: args.p_color,
-                    },
-                )?;
-            }
-            Ok(())
-        }
-        (Some(sp), Some(sc)) => {
-            if let Some(outer_path) =
-                build_masked_rect_border_path(args.rect_p, args.radii_p, args.outer, true)
-            {
-                paint_morphed_path_surface(
-                    target,
-                    args.base_scale,
-                    &outer_path,
-                    PathSurfaceStyle {
-                        fill_a: None,
-                        stroke_a: Some(sp),
-                        op_a: args.op_a,
-                        fill_b: None,
-                        stroke_b: Some(sc),
-                        op_b: args.op_b,
-                        p_geom: args.p_geom,
-                        p_color: args.p_color,
-                    },
-                )?;
-            }
-            if let Some(inner_path) =
-                build_masked_rect_border_path(args.rect_p, args.radii_p, args.outer, false)
-            {
-                paint_morphed_path_surface(
-                    target,
-                    args.base_scale,
-                    &inner_path,
-                    PathSurfaceStyle {
-                        fill_a: None,
-                        stroke_a: None,
-                        op_a: args.op_a,
-                        fill_b: None,
-                        stroke_b: Some(sc),
-                        op_b: args.op_b,
-                        p_geom: args.p_geom,
-                        p_color: args.p_color,
-                    },
-                )?;
-            }
-            Ok(())
+impl BorderMask {
+    const fn is_outer(self) -> bool {
+        match self {
+            Self::Outer => true,
+            Self::Inner => false,
         }
     }
 }
 
-struct ContourSliceStrokeArgs<'a> {
+struct MaskedSliceStrokeArgs<'a> {
     base_scale: f32,
-    morphed_pts: &'a [(f64, f64)],
-    edge_is_outer: &'a [bool; CONTOUR_SAMPLE_COUNT],
     closed_path: &'a Path,
     stroke_p: Option<ChartStroke>,
     stroke_c: Option<ChartStroke>,
@@ -3776,9 +3850,10 @@ struct ContourSliceStrokeArgs<'a> {
     p_color: f64,
 }
 
-fn paint_contour_slice_strokes(
+fn paint_masked_slice_strokes(
     target: &mut RenderTarget<'_>,
-    args: ContourSliceStrokeArgs<'_>,
+    args: MaskedSliceStrokeArgs<'_>,
+    mut build_border: impl FnMut(BorderMask) -> Option<Path>,
 ) -> Result<(), F10Error> {
     match (args.stroke_p, args.stroke_c) {
         (None, None) => Ok(()),
@@ -3798,9 +3873,7 @@ fn paint_contour_slice_strokes(
             },
         ),
         (Some(sp), None) => {
-            if let Some(outer_path) =
-                build_masked_contour_border_path(args.morphed_pts, args.edge_is_outer, true)
-            {
+            if let Some(outer_path) = build_border(BorderMask::Outer) {
                 paint_morphed_path_surface(
                     target,
                     args.base_scale,
@@ -3820,9 +3893,7 @@ fn paint_contour_slice_strokes(
             Ok(())
         }
         (Some(sp), Some(sc)) => {
-            if let Some(outer_path) =
-                build_masked_contour_border_path(args.morphed_pts, args.edge_is_outer, true)
-            {
+            if let Some(outer_path) = build_border(BorderMask::Outer) {
                 paint_morphed_path_surface(
                     target,
                     args.base_scale,
@@ -3839,9 +3910,7 @@ fn paint_contour_slice_strokes(
                     },
                 )?;
             }
-            if let Some(inner_path) =
-                build_masked_contour_border_path(args.morphed_pts, args.edge_is_outer, false)
-            {
+            if let Some(inner_path) = build_border(BorderMask::Inner) {
                 paint_morphed_path_surface(
                     target,
                     args.base_scale,
@@ -4074,12 +4143,10 @@ fn accumulate_contour_mode_c(
                 slice_t.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
             }
             let stroke_res = if has_slice_stroke {
-                paint_contour_slice_strokes(
+                paint_masked_slice_strokes(
                     &mut slice_t,
-                    ContourSliceStrokeArgs {
+                    MaskedSliceStrokeArgs {
                         base_scale: args.base_scale,
-                        morphed_pts: &s.morphed_pts,
-                        edge_is_outer: &s.edge_is_outer,
                         closed_path: &s.fill_path,
                         stroke_p: args.stroke_p,
                         stroke_c: s.stroke_c,
@@ -4087,6 +4154,13 @@ fn accumulate_contour_mode_c(
                         op_b: 1.0,
                         p_geom: args.p_split,
                         p_color: t_sub_slice,
+                    },
+                    |mask| {
+                        build_masked_contour_border_path(
+                            &s.morphed_pts,
+                            &s.edge_is_outer,
+                            mask.is_outer(),
+                        )
                     },
                 )
             } else {
@@ -4365,12 +4439,10 @@ fn render_contour_split_group(
             );
             let mut stroke_res = Ok(());
             for s in &resolved_slices {
-                if let Err(err) = paint_contour_slice_strokes(
+                if let Err(err) = paint_masked_slice_strokes(
                     &mut off_t,
-                    ContourSliceStrokeArgs {
+                    MaskedSliceStrokeArgs {
                         base_scale: args.base_scale,
-                        morphed_pts: &s.morphed_pts,
-                        edge_is_outer: &s.edge_is_outer,
                         closed_path: &s.fill_path,
                         stroke_p,
                         stroke_c: s.stroke_c,
@@ -4378,6 +4450,13 @@ fn render_contour_split_group(
                         op_b: 1.0,
                         p_geom: args.p_split,
                         p_color: t_sub,
+                    },
+                    |mask| {
+                        build_masked_contour_border_path(
+                            &s.morphed_pts,
+                            &s.edge_is_outer,
+                            mask.is_outer(),
+                        )
                     },
                 ) {
                     stroke_res = Err(err);
@@ -4805,13 +4884,10 @@ pub(super) fn render_split_merge_group(
                             }
                             if any_stroke {
                                 for s in &resolved_slices {
-                                    if let Err(err) = paint_slice_strokes(
+                                    if let Err(err) = paint_masked_slice_strokes(
                                         &mut off_t,
-                                        SliceStrokeArgs {
+                                        MaskedSliceStrokeArgs {
                                             base_scale: ctx.base_scale,
-                                            rect_p: s.rect_p,
-                                            radii_p: s.radii_p,
-                                            outer: s.outer,
                                             closed_path: &s.fill_path,
                                             stroke_p,
                                             stroke_c: s.stroke_c,
@@ -4819,6 +4895,14 @@ pub(super) fn render_split_merge_group(
                                             op_b: 1.0,
                                             p_geom: p_split,
                                             p_color: t_sub,
+                                        },
+                                        |mask| {
+                                            build_masked_rect_border_path(
+                                                s.rect_p,
+                                                s.radii_p,
+                                                s.outer,
+                                                mask.is_outer(),
+                                            )
                                         },
                                     ) {
                                         res = Err(err);
@@ -4917,13 +5001,10 @@ pub(super) fn render_split_merge_group(
 
                     if any_stroke {
                         for s in &resolved_slices {
-                            paint_slice_strokes(
+                            paint_masked_slice_strokes(
                                 ct,
-                                SliceStrokeArgs {
+                                MaskedSliceStrokeArgs {
                                     base_scale: ctx.base_scale,
-                                    rect_p: s.rect_p,
-                                    radii_p: s.radii_p,
-                                    outer: s.outer,
                                     closed_path: &s.fill_path,
                                     stroke_p,
                                     stroke_c: s.stroke_c,
@@ -4931,6 +5012,14 @@ pub(super) fn render_split_merge_group(
                                     op_b: s.op_c,
                                     p_geom: p_split,
                                     p_color: t_split,
+                                },
+                                |mask| {
+                                    build_masked_rect_border_path(
+                                        s.rect_p,
+                                        s.radii_p,
+                                        s.outer,
+                                        mask.is_outer(),
+                                    )
                                 },
                             )?;
                         }
@@ -4979,13 +5068,10 @@ pub(super) fn render_split_merge_group(
                                 let paint = solid_paint(color_p);
                                 lt.fill_path_in_page(&s.fill_path, &paint, FillRule::Winding);
                             }
-                            paint_slice_strokes(
+                            paint_masked_slice_strokes(
                                 lt,
-                                SliceStrokeArgs {
+                                MaskedSliceStrokeArgs {
                                     base_scale: ctx.base_scale,
-                                    rect_p: s.rect_p,
-                                    radii_p: s.radii_p,
-                                    outer: s.outer,
                                     closed_path: &s.fill_path,
                                     stroke_p,
                                     stroke_c: s.stroke_c,
@@ -4993,6 +5079,14 @@ pub(super) fn render_split_merge_group(
                                     op_b: 1.0,
                                     p_geom: p_split,
                                     p_color: t_sub_slice,
+                                },
+                                |mask| {
+                                    build_masked_rect_border_path(
+                                        s.rect_p,
+                                        s.radii_p,
+                                        s.outer,
+                                        mask.is_outer(),
+                                    )
                                 },
                             )
                         })?;
@@ -5011,13 +5105,10 @@ pub(super) fn render_split_merge_group(
                             }
                         }
                         if has_stroke {
-                            paint_slice_strokes(
+                            paint_masked_slice_strokes(
                                 ct,
-                                SliceStrokeArgs {
+                                MaskedSliceStrokeArgs {
                                     base_scale: ctx.base_scale,
-                                    rect_p: s.rect_p,
-                                    radii_p: s.radii_p,
-                                    outer: s.outer,
                                     closed_path: &s.fill_path,
                                     stroke_p,
                                     stroke_c: s.stroke_c,
@@ -5025,6 +5116,14 @@ pub(super) fn render_split_merge_group(
                                     op_b: s.op_c,
                                     p_geom: p_split,
                                     p_color: t_split,
+                                },
+                                |mask| {
+                                    build_masked_rect_border_path(
+                                        s.rect_p,
+                                        s.radii_p,
+                                        s.outer,
+                                        mask.is_outer(),
+                                    )
                                 },
                             )?;
                         }
@@ -6572,5 +6671,199 @@ mod tests {
         assert_eq!(cuts[0], 0.0);
         assert_eq!(cuts[2], 1.0);
         assert!(cuts[1] >= 0.99e-4 && cuts[1] < 1.0);
+    }
+
+    #[test]
+    fn parse_polar_wedge_recovers_full_sweep_range_12_oclock_jitter_and_hollow_ring() {
+        let origin = test_origin(); // (20.0, 30.0) -> local (80, 70) maps to page (100, 100)
+        let frac_pi_2 = std::f64::consts::FRAC_PI_2;
+
+        // 1. PieWedge & DonutWedge across 0.01° .. 359.99° (including reflex > 180°).
+        for deg in [
+            0.01_f64, 1.0, 45.0, 90.0, 179.9, 180.0, 270.0, 359.0, 359.99,
+        ] {
+            let sweep = deg.to_radians();
+            let a0 = -frac_pi_2 + 0.35;
+            let a1 = a0 + sweep;
+
+            let pie_cmds = make_pie_wedge_cmds(80.0, 70.0, 55.0, a0, a1);
+            let pie = parse_polar_wedge(origin, &pie_cmds)
+                .unwrap_or_else(|| panic!("PieWedge {deg}° must parse"));
+            assert!((pie.cx - 100.0).abs() < 0.05, "Pie {deg}° cx={}", pie.cx);
+            assert!((pie.cy - 100.0).abs() < 0.05, "Pie {deg}° cy={}", pie.cy);
+            assert_eq!(pie.r_inner, 0.0);
+            assert!((pie.r_outer - 55.0).abs() < 0.05);
+            assert!(
+                (pie.start_cw - 0.35).abs() < 1e-3,
+                "Pie {deg}° start_cw={} vs 0.35",
+                pie.start_cw
+            );
+            assert!(
+                (pie.sweep_cw - sweep).abs() < 2e-3,
+                "Pie {deg}° sweep_cw={} vs {sweep}",
+                pie.sweep_cw
+            );
+
+            let donut_cmds = make_donut_wedge_cmds(80.0, 70.0, 55.0, 32.0, a0, a1);
+            let donut = parse_polar_wedge(origin, &donut_cmds)
+                .unwrap_or_else(|| panic!("DonutWedge {deg}° must parse"));
+            assert!(
+                (donut.cx - 100.0).abs() < 0.08 && (donut.cy - 100.0).abs() < 0.08,
+                "Donut {deg}° center=({}, {})",
+                donut.cx,
+                donut.cy
+            );
+            assert!((donut.r_outer - 55.0).abs() < 0.1);
+            assert!((donut.r_inner - 32.0).abs() < 0.1);
+            assert!(
+                (donut.start_cw - 0.35).abs() < 1e-3,
+                "Donut {deg}° start_cw={} vs 0.35",
+                donut.start_cw
+            );
+            assert!(
+                (donut.sweep_cw - sweep).abs() < 2e-3,
+                "Donut {deg}° sweep_cw={} vs {sweep}",
+                donut.sweep_cw
+            );
+        }
+
+        // 2. Perturbed 12-o'clock start (tiny negative jitter just left of 12 o'clock) must wrap
+        //    near 0.0 rather than ~TAU so stationary 12-o'clock slices never spin 360°.
+        for (jitter, sweep_deg) in [(-1e-4_f64, 90.0_f64), (-2e-5, 1.0), (-5e-5, 355.0)] {
+            let sweep = sweep_deg.to_radians();
+            let a0 = -frac_pi_2 + jitter;
+            let a1 = a0 + sweep;
+            let pie = parse_polar_wedge(origin, &make_pie_wedge_cmds(80.0, 70.0, 55.0, a0, a1))
+                .expect("perturbed 12-o'clock PieWedge must parse");
+            assert!(
+                pie.start_cw.abs() < 1e-2,
+                "12-o'clock jittered PieWedge ({sweep_deg}°) wrapped to start_cw={}",
+                pie.start_cw
+            );
+            let donut = parse_polar_wedge(
+                origin,
+                &make_donut_wedge_cmds(80.0, 70.0, 55.0, 32.0, a0, a1),
+            )
+            .expect("perturbed 12-o'clock DonutWedge must parse");
+            assert!(
+                donut.start_cw.abs() < 1e-2,
+                "12-o'clock jittered DonutWedge ({sweep_deg}°) wrapped to start_cw={}",
+                donut.start_cw
+            );
+        }
+
+        // 3. Genuine last slice ending at 12 o'clock (`[270°, 360°]` and `[359°, 360°]`) stays
+        //    positive near its true clockwise start rather than wrapping negative.
+        for (start_deg, sweep_deg) in [(270.0_f64, 90.0_f64), (359.0, 1.0)] {
+            let start_rad = start_deg.to_radians();
+            let sweep_rad = sweep_deg.to_radians();
+            let a0 = -frac_pi_2 + start_rad;
+            let a1 = a0 + sweep_rad;
+            let pie = parse_polar_wedge(origin, &make_pie_wedge_cmds(80.0, 70.0, 55.0, a0, a1))
+                .expect("last slice ending at 12 o'clock must parse");
+            assert!(
+                (pie.start_cw - start_rad).abs() < 1e-3,
+                "last slice [{start_deg}°, 360°] start_cw={} != {start_rad}",
+                pie.start_cw
+            );
+            assert!((pie.sweep_cw - sweep_rad).abs() < 1e-3);
+        }
+
+        // 4. HollowDonutRing recovers exact full TAU sweep and center/radii.
+        let ring = parse_polar_wedge(origin, &make_hollow_donut_cmds(80.0, 70.0, 55.0, 32.0))
+            .expect("HollowDonutRing must parse");
+        assert!((ring.cx - 100.0).abs() < 0.05 && (ring.cy - 100.0).abs() < 0.05);
+        assert!((ring.r_outer - 55.0).abs() < 0.05 && (ring.r_inner - 32.0).abs() < 0.05);
+        assert_eq!(ring.start_cw, 0.0);
+        assert_eq!(ring.sweep_cw, TAU);
+
+        // 5. Non-polar rectangular path returns None.
+        let rect_cmds = vec![
+            PathCommand::MoveTo(make_point(0.0, 0.0)),
+            PathCommand::LineTo(make_point(40.0, 0.0)),
+            PathCommand::LineTo(make_point(40.0, 20.0)),
+            PathCommand::LineTo(make_point(0.0, 20.0)),
+            PathCommand::Close,
+        ];
+        assert!(parse_polar_wedge(origin, &rect_cmds).is_none());
+    }
+
+    #[test]
+    fn parse_polar_wedge_rejects_f32_wrapped_tiny_sliver_sweeps() {
+        // 1. Direct `recover_wedge_angles` guards: tiny negative angle jitter in either half,
+        //    zero half-sweep, or arc-length mismatch must return None instead of wrapping to ~TAU.
+        let s = 0.695 * TAU;
+        let tiny_arc_len = 100.0 * (2e-8 * TAU);
+        assert!(
+            recover_wedge_angles(s, s - 1e-7, s + 1e-7, 100.0, tiny_arc_len).is_none(),
+            "negative first-half jitter must not wrap to ~TAU"
+        );
+        assert!(
+            recover_wedge_angles(s, s + 1e-7, s, 100.0, tiny_arc_len).is_none(),
+            "negative second-half jitter must not wrap to ~TAU"
+        );
+        assert!(
+            recover_wedge_angles(s, s, s + 1e-7, 100.0, tiny_arc_len).is_none(),
+            "zero first-half sweep must be rejected"
+        );
+        assert!(
+            recover_wedge_angles(s, s + 1e-7, s + 1e-7, 100.0, tiny_arc_len).is_none(),
+            "zero second-half sweep must be rejected"
+        );
+        assert!(
+            recover_wedge_angles(s, s + 0.5, s + 1.0, 100.0, tiny_arc_len).is_none(),
+            "inconsistent arc length vs r_outer * sweep_cw must be rejected"
+        );
+        // Legitimate tiny (0.01°) and near-full (359.99°) sweeps still recover accurately.
+        for deg in [0.01_f64, 359.99_f64] {
+            let sweep = deg.to_radians();
+            let (start_cw, sweep_cw) =
+                recover_wedge_angles(0.35, 0.35 + 0.5 * sweep, 0.35 + sweep, 100.0, 100.0 * sweep)
+                    .unwrap_or_else(|| panic!("valid {deg}° wedge must recover"));
+            assert!((start_cw - 0.35).abs() < 1e-12);
+            assert!((sweep_cw - sweep).abs() < 1e-12);
+        }
+
+        // 2. End-to-end `parse_polar_wedge` on f32-quantized tiny slivers across radii/angles:
+        //    never recovers a wrapped ~TAU sweep for either DonutWedge or PieWedge.
+        let frac_pi_2 = std::f64::consts::FRAC_PI_2;
+        let zero_origin = ChartOrigin {
+            node_id: crate::id::NodeId::new(0),
+            ox: 0.0,
+            oy: 0.0,
+        };
+        for &(cx, cy, r_outer) in &[
+            (120.0_f64, 120.0_f64, 108.0_f64),
+            (120.0, 120.0, 100.0),
+            (120.0, 120.0, 67.5),
+            (120.0, 120.0, 111.5),
+        ] {
+            let r_inner = r_outer * 0.55;
+            for start_frac in [0.695_f64, 0.123, 0.371, 0.889] {
+                for sweep_frac in [2e-8_f64, 5e-8, 1e-7] {
+                    let a0 = -frac_pi_2 + start_frac * TAU;
+                    let sweep = sweep_frac * TAU;
+                    let a1 = a0 + sweep;
+
+                    let donut_cmds = make_donut_wedge_cmds(cx, cy, r_outer, r_inner, a0, a1);
+                    if let Some(w) = parse_polar_wedge(zero_origin, &donut_cmds) {
+                        assert!(
+                            w.sweep_cw < 1e-3,
+                            "tiny donut sliver (r={r_outer}, start_frac={start_frac}, sweep_frac={sweep_frac}) wrapped to huge sweep_cw={}",
+                            w.sweep_cw
+                        );
+                    }
+
+                    let pie_cmds = make_pie_wedge_cmds(cx, cy, r_outer, a0, a1);
+                    if let Some(w) = parse_polar_wedge(zero_origin, &pie_cmds) {
+                        assert!(
+                            w.sweep_cw < 1e-3,
+                            "tiny pie sliver (r={r_outer}, start_frac={start_frac}, sweep_frac={sweep_frac}) wrapped to huge sweep_cw={}",
+                            w.sweep_cw
+                        );
+                    }
+                }
+            }
+        }
     }
 }

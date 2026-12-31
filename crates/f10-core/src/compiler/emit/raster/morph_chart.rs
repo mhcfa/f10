@@ -7,14 +7,14 @@
 //! label gliding/cross-fading, cross-kind centroid cross-fade fallback, and `revealChart`-aligned
 //! per-primitive anchor enter/exit animations.
 
+use std::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
-use tiny_skia::{
-    BlendMode, FillRule, FilterQuality, Path, PathBuilder, Pixmap, PixmapPaint, Transform,
-};
+use tiny_skia::{FillRule, Path, PathBuilder, Transform};
 
 use crate::charts::marks::{ChartMark, XyChartMark, label_backdrop_pad_x_pt};
+use crate::charts::polar::{circle_point, for_each_quadrant_split_arc_cubic};
 use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartMarkKind};
 use crate::charts::{
     ChartCompactMode, ChartPart, ChartPrimitive, ChartRenderSpec, ChartScene, ChartStroke,
@@ -37,15 +37,15 @@ use crate::compiler::emit::raster::contour::{
     sample_closed_chart_contour,
 };
 use crate::compiler::emit::raster::morph::{
-    TRANSPARENT_RGBA, allocate_tight_actor_rect, blend_pixmaps_premultiplied_in_place,
-    is_bbox_contained_in_rounded_rect, is_stroke_weight_drawable, lerp_f64,
-    lerp_premul_rgba_weighted, lerp_rect_edges_f64, scale_pixmap_by_weight_u32,
+    CrossfadeSide, CrossfadeSides, OffscreenCrossfadeSpec, TRANSPARENT_RGBA,
+    allocate_tight_actor_rect, is_bbox_contained_in_rounded_rect, is_stroke_weight_drawable,
+    lerp_f64, lerp_premul_rgba_weighted, lerp_rect_edges_f64, render_offscreen_crossfade,
     scale_pixmap_premultiplied, union_bbox,
 };
 use crate::compiler::emit::raster::morph_chart_split::{
     SplitDirection, SplitGeometryPlan, SplitMergePlan, SplitRenderCtx, TrackedLabelCtx,
-    paint_tracked_child_group, paint_tracked_parent_group, plan_chart_split_merge,
-    render_split_merge_group, render_split_treemap_card, single_rect_prim,
+    paint_tracked_child_group, paint_tracked_parent_group, parse_polar_wedge,
+    plan_chart_split_merge, render_split_merge_group, render_split_treemap_card, single_rect_prim,
 };
 use crate::compiler::emit::raster::paint::{
     RenderTarget, circle_path, rounded_rect_path, solid_paint, transform_bbox_corners,
@@ -2747,121 +2747,40 @@ fn paint_chrome_layer(
         (None, None) => return Ok(()),
     };
 
+    let sides = match (!blocks_a.is_empty(), !blocks_b.is_empty()) {
+        (true, true) => CrossfadeSides::Both,
+        (true, false) => CrossfadeSides::FromOnly,
+        (false, true) => CrossfadeSides::ToOnly,
+        (false, false) => return Ok(()),
+    };
     let Some(px_bounds) = transform_bbox_corners(dst_target.page_transform(), page_bbox) else {
         return Ok(());
     };
-    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(dst_target, px_bounds)? else {
         return Ok(());
     };
-
     let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
         .pre_concat(dst_target.page_transform());
-    let w_b = (t_eff.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
 
-    match (!blocks_a.is_empty(), !blocks_b.is_empty()) {
-        (true, true) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart chrome layer A ({lw}x{lh})"),
-            })?;
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart chrome layer B ({lw}x{lh})"),
-            })?;
-            {
-                let mut ta = RenderTarget::with_transform(
-                    &mut pm_a,
-                    dst_target.mask_pool,
-                    base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_chrome_blocks(&mut ta, fonts, glyph_cache, blocks_a, pre_a);
-                ta.finish();
-                res?;
-            }
-            {
-                let mut tb = RenderTarget::with_transform(
-                    &mut pm_b,
-                    dst_target.mask_pool,
-                    base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_chrome_blocks(&mut tb, fonts, glyph_cache, blocks_b, pre_b);
-                tb.finish();
-                res?;
-            }
-            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, t_eff as f32);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (true, false) => {
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart chrome layer A ({lw}x{lh})"),
-            })?;
-            {
-                let mut ta = RenderTarget::with_transform(
-                    &mut pm_a,
-                    dst_target.mask_pool,
-                    base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_chrome_blocks(&mut ta, fonts, glyph_cache, blocks_a, pre_a);
-                ta.finish();
-                res?;
-            }
-            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (false, true) => {
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart chrome layer B ({lw}x{lh})"),
-            })?;
-            {
-                let mut tb = RenderTarget::with_transform(
-                    &mut pm_b,
-                    dst_target.mask_pool,
-                    base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_chrome_blocks(&mut tb, fonts, glyph_cache, blocks_b, pre_b);
-                tb.finish();
-                res?;
-            }
-            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-            dst_target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_b.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                dst_target.clips.active(),
-            );
-        }
-        (false, false) => {}
-    }
-
-    Ok(())
+    render_offscreen_crossfade(
+        dst_target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides,
+            weight: t_eff,
+            label: "chart chrome layer",
+        },
+        |side, pm, mask_pool| {
+            let (blocks, pre) = match side {
+                CrossfadeSide::From => (blocks_a, pre_a),
+                CrossfadeSide::To => (blocks_b, pre_b),
+            };
+            let mut t = RenderTarget::with_transform(pm, mask_pool, base_scale, off_ts, false);
+            let res = paint_chrome_blocks(&mut t, fonts, glyph_cache, blocks, pre);
+            t.finish();
+            res
+        },
+    )
 }
 
 // ============================================================================
@@ -2998,7 +2917,13 @@ pub(super) fn paint_morphed_path_surface(
                     // transparent pixmaps at interpolated `width_p` and `/ 256`-blend.
                     let draw_a = is_stroke_weight_drawable(sa.style, width_p);
                     let draw_b = is_stroke_weight_drawable(sb.style, width_p);
-                    if (!draw_a && !draw_b) || !width_p.is_finite() || width_p <= 0.0 {
+                    let sides = match (draw_a, draw_b) {
+                        (true, true) => CrossfadeSides::Both,
+                        (true, false) => CrossfadeSides::FromOnly,
+                        (false, true) => CrossfadeSides::ToOnly,
+                        (false, false) => return Ok(()),
+                    };
+                    if !width_p.is_finite() || width_p <= 0.0 {
                         return Ok(());
                     }
                     let Ok(w_pt) = Pt::positive("morph_chart_stroke", width_p) else {
@@ -3016,7 +2941,8 @@ pub(super) fn paint_morphed_path_surface(
                     else {
                         return Ok(());
                     };
-                    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(t, px_bounds)? else {
+                    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(t, px_bounds)?
+                    else {
                         return Ok(());
                     };
                     let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
@@ -3033,99 +2959,36 @@ pub(super) fn paint_morphed_path_surface(
                         (style.p_color, style.op_a, style.op_b)
                     };
 
-                    let w_b_u32 = (blend_p.clamp(0.0, 1.0) * 256.0).round() as u32;
-                    let w_a_u32 = 256_u32.saturating_sub(w_b_u32);
-                    let blit_paint = PixmapPaint {
-                        opacity: 1.0,
-                        blend_mode: BlendMode::SourceOver,
-                        quality: FilterQuality::Nearest,
-                    };
-
-                    let render_one = |pm: &mut Pixmap,
-                                      mask_pool: &mut super::paint::MaskPool,
-                                      st: ChartStroke,
-                                      op_scale: f64|
-                     -> Result<(), F10Error> {
-                        let (skia_stroke, col) = make_chart_stroke(ChartStroke {
-                            color: st.color,
-                            width: w_pt,
-                            style: st.style,
-                        })?;
-                        let paint = solid_paint(col);
-                        let mut sub_t =
-                            RenderTarget::with_transform(pm, mask_pool, base_scale, off_ts, false);
-                        sub_t.stroke_path_in_page(path, &paint, &skia_stroke);
-                        sub_t.finish();
-                        if op_scale < 1.0 {
-                            scale_pixmap_premultiplied(pm, op_scale as f32);
-                        }
-                        Ok(())
-                    };
-
-                    match (draw_a, draw_b) {
-                        (true, true) => {
-                            let mut pm_a =
-                                Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                                    reason: format!(
-                                        "failed to allocate chart stroke crossfade A ({lw}x{lh})"
-                                    ),
-                                })?;
-                            let mut pm_b =
-                                Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                                    reason: format!(
-                                        "failed to allocate chart stroke crossfade B ({lw}x{lh})"
-                                    ),
-                                })?;
-                            render_one(&mut pm_a, t.mask_pool, sa, scale_a)?;
-                            render_one(&mut pm_b, t.mask_pool, sb, scale_b)?;
-                            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, blend_p as f32);
-                            t.pixmap.draw_pixmap(
-                                lx0,
-                                ly0,
-                                pm_a.as_ref(),
-                                &blit_paint,
-                                Transform::identity(),
-                                t.clips.active(),
+                    render_offscreen_crossfade(
+                        t,
+                        OffscreenCrossfadeSpec {
+                            rect,
+                            sides,
+                            weight: blend_p,
+                            label: "chart stroke crossfade",
+                        },
+                        |side, pm, mask_pool| {
+                            let (st, op_scale) = match side {
+                                CrossfadeSide::From => (sa, scale_a),
+                                CrossfadeSide::To => (sb, scale_b),
+                            };
+                            let (skia_stroke, col) = make_chart_stroke(ChartStroke {
+                                color: st.color,
+                                width: w_pt,
+                                style: st.style,
+                            })?;
+                            let paint = solid_paint(col);
+                            let mut sub_t = RenderTarget::with_transform(
+                                pm, mask_pool, base_scale, off_ts, false,
                             );
-                        }
-                        (true, false) => {
-                            let mut pm_a =
-                                Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                                    reason: format!(
-                                        "failed to allocate chart stroke crossfade A ({lw}x{lh})"
-                                    ),
-                                })?;
-                            render_one(&mut pm_a, t.mask_pool, sa, scale_a)?;
-                            scale_pixmap_by_weight_u32(&mut pm_a, w_a_u32);
-                            t.pixmap.draw_pixmap(
-                                lx0,
-                                ly0,
-                                pm_a.as_ref(),
-                                &blit_paint,
-                                Transform::identity(),
-                                t.clips.active(),
-                            );
-                        }
-                        (false, true) => {
-                            let mut pm_b =
-                                Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                                    reason: format!(
-                                        "failed to allocate chart stroke crossfade B ({lw}x{lh})"
-                                    ),
-                                })?;
-                            render_one(&mut pm_b, t.mask_pool, sb, scale_b)?;
-                            scale_pixmap_by_weight_u32(&mut pm_b, w_b_u32);
-                            t.pixmap.draw_pixmap(
-                                lx0,
-                                ly0,
-                                pm_b.as_ref(),
-                                &blit_paint,
-                                Transform::identity(),
-                                t.clips.active(),
-                            );
-                        }
-                        (false, false) => {}
-                    }
+                            sub_t.stroke_path_in_page(path, &paint, &skia_stroke);
+                            sub_t.finish();
+                            if op_scale < 1.0 {
+                                scale_pixmap_premultiplied(pm, op_scale as f32);
+                            }
+                            Ok(())
+                        },
+                    )?;
                 }
                 (None, None) => {}
             }
@@ -3153,6 +3016,121 @@ pub(super) fn paint_morphed_path_surface(
     } else {
         draw_inner(target, style.op_a, style.op_b, false)
     }
+}
+
+/// Interpolates two matched polar wedges (`PieWedge`, `DonutWedge`, or `HollowDonutRing`) in
+/// polar coordinates `(cx, cy, r_inner, r_outer, start_cw, sweep_cw)` so rotating slices preserve
+/// constant radial thickness and adjacent slice partitions stay seamless with zero overlap or gap.
+fn try_build_polar_wedge_morphed_path(
+    origin_a: ChartOrigin,
+    cmds_a: &[PathCommand],
+    origin_b: ChartOrigin,
+    cmds_b: &[PathCommand],
+    p: f64,
+) -> Result<Option<Path>, F10Error> {
+    let (Some(wa), Some(wb)) = (
+        parse_polar_wedge(origin_a, cmds_a),
+        parse_polar_wedge(origin_b, cmds_b),
+    ) else {
+        return Ok(None);
+    };
+    if p <= 0.0 {
+        return build_chart_path(origin_a, cmds_a);
+    }
+    if p >= 1.0 {
+        return build_chart_path(origin_b, cmds_b);
+    }
+
+    let cx = lerp_f64(wa.cx, wb.cx, p);
+    let cy = lerp_f64(wa.cy, wb.cy, p);
+    let r_inner = lerp_f64(wa.r_inner, wb.r_inner, p).max(0.0);
+    let r_outer = lerp_f64(wa.r_outer, wb.r_outer, p);
+    let start_cw = lerp_f64(wa.start_cw, wb.start_cw, p);
+    let sweep_cw = lerp_f64(wa.sweep_cw, wb.sweep_cw, p);
+    if !cx.is_finite()
+        || !cy.is_finite()
+        || !r_inner.is_finite()
+        || !r_outer.is_finite()
+        || !start_cw.is_finite()
+        || !sweep_cw.is_finite()
+        || r_outer <= 0.0
+        || r_inner >= r_outer
+        || sweep_cw <= 0.0
+    {
+        return Ok(None);
+    }
+
+    let to_f32_pt = |(x, y): (f64, f64)| -> Option<(f32, f32)> {
+        let xf = x as f32;
+        let yf = y as f32;
+        (xf.is_finite() && yf.is_finite()).then_some((xf, yf))
+    };
+    let push_arc = |pb: &mut PathBuilder, r: f64, a0: f64, a1: f64| -> Result<(), ()> {
+        for_each_quadrant_split_arc_cubic(cx, cy, r, a0, a1, |c1, c2, p3| {
+            let (Some((c1x, c1y)), Some((c2x, c2y)), Some((p3x, p3y))) =
+                (to_f32_pt(c1), to_f32_pt(c2), to_f32_pt(p3))
+            else {
+                return Err(());
+            };
+            pb.cubic_to(c1x, c1y, c2x, c2y, p3x, p3y);
+            Ok(())
+        })
+    };
+
+    let mut pb = PathBuilder::new();
+    if sweep_cw >= TAU - 1e-6 && r_inner > 1e-4 {
+        let Some((ox, oy)) = to_f32_pt(circle_point(cx, cy, r_outer, -FRAC_PI_2)) else {
+            return Ok(None);
+        };
+        let Some((ix, iy)) = to_f32_pt(circle_point(cx, cy, r_inner, -FRAC_PI_2)) else {
+            return Ok(None);
+        };
+        pb.move_to(ox, oy);
+        if push_arc(&mut pb, r_outer, -FRAC_PI_2, 3.0 * FRAC_PI_2).is_err() {
+            return Ok(None);
+        }
+        pb.close();
+        pb.move_to(ix, iy);
+        if push_arc(&mut pb, r_inner, -FRAC_PI_2, -5.0 * FRAC_PI_2).is_err() {
+            return Ok(None);
+        }
+        pb.close();
+    } else if r_inner <= 1e-4 {
+        let start_theta = start_cw - FRAC_PI_2;
+        let end_theta = start_theta + sweep_cw;
+        let Some((cx_f, cy_f)) = to_f32_pt((cx, cy)) else {
+            return Ok(None);
+        };
+        let Some((sx, sy)) = to_f32_pt(circle_point(cx, cy, r_outer, start_theta)) else {
+            return Ok(None);
+        };
+        pb.move_to(cx_f, cy_f);
+        pb.line_to(sx, sy);
+        if push_arc(&mut pb, r_outer, start_theta, end_theta).is_err() {
+            return Ok(None);
+        }
+        pb.close();
+    } else {
+        let start_theta = start_cw - FRAC_PI_2;
+        let end_theta = start_theta + sweep_cw;
+        let Some((osx, osy)) = to_f32_pt(circle_point(cx, cy, r_outer, start_theta)) else {
+            return Ok(None);
+        };
+        let Some((iex, iey)) = to_f32_pt(circle_point(cx, cy, r_inner, end_theta)) else {
+            return Ok(None);
+        };
+        pb.move_to(osx, osy);
+        if push_arc(&mut pb, r_outer, start_theta, end_theta).is_err() {
+            return Ok(None);
+        }
+        pb.line_to(iex, iey);
+        if push_arc(&mut pb, r_inner, end_theta, start_theta).is_err() {
+            return Ok(None);
+        }
+        pb.close();
+    }
+
+    Ok(pb.finish())
 }
 
 // ============================================================================
@@ -3313,92 +3291,10 @@ fn morph_primitive_crossfade(
 ) -> Result<(), F10Error> {
     let bbox_a = geom_prim_page_bbox(&args.ga);
     let bbox_b = geom_prim_page_bbox(&args.gb);
-    let w_b = (args.p_color.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-
-    match (bbox_a, bbox_b) {
-        (None, None) => Ok(()),
-        (Some(ba), None) => {
-            let Some(px_bounds) = transform_bbox_corners(target.page_transform(), ba) else {
-                return Ok(());
-            };
-            let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
-                return Ok(());
-            };
-            let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-                .pre_concat(target.page_transform());
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart crossfade A ({lw}x{lh})"),
-            })?;
-            {
-                let mut ta = RenderTarget::with_transform(
-                    &mut pm_a,
-                    target.mask_pool,
-                    args.base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_geom_with_origin(&mut ta, args.ga.prim, args.ga.origin);
-                ta.finish();
-                res?;
-            }
-            if args.op_a < 1.0 {
-                scale_pixmap_premultiplied(&mut pm_a, args.op_a as f32);
-            }
-            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-            Ok(())
-        }
-        (None, Some(bb)) => {
-            let Some(px_bounds) = transform_bbox_corners(target.page_transform(), bb) else {
-                return Ok(());
-            };
-            let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
-                return Ok(());
-            };
-            let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-                .pre_concat(target.page_transform());
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart crossfade B ({lw}x{lh})"),
-            })?;
-            {
-                let mut tb = RenderTarget::with_transform(
-                    &mut pm_b,
-                    target.mask_pool,
-                    args.base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_geom_with_origin(&mut tb, args.gb.prim, args.gb.origin);
-                tb.finish();
-                res?;
-            }
-            if args.op_b < 1.0 {
-                scale_pixmap_premultiplied(&mut pm_b, args.op_b as f32);
-            }
-            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_b.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-            Ok(())
-        }
+    let (sides, page_bbox, (dx_a, dy_a), (dx_b, dy_b)) = match (bbox_a, bbox_b) {
+        (None, None) => return Ok(()),
+        (Some(ba), None) => (CrossfadeSides::FromOnly, ba, (0.0, 0.0), (0.0, 0.0)),
+        (None, Some(bb)) => (CrossfadeSides::ToOnly, bb, (0.0, 0.0), (0.0, 0.0)),
         (Some(ba), Some(bb)) => {
             let cx_a = 0.5 * (f64::from(ba[0]) + f64::from(ba[2]));
             let cy_a = 0.5 * (f64::from(ba[1]) + f64::from(ba[3]));
@@ -3410,79 +3306,58 @@ fn morph_primitive_crossfade(
             let dy_a = cy_p - cy_a;
             let dx_b = cx_p - cx_b;
             let dy_b = cy_p - cy_b;
-
             let page_bbox = union_bbox(shift_bbox(ba, dx_a, dy_a), shift_bbox(bb, dx_b, dy_b));
-            let Some(px_bounds) = transform_bbox_corners(target.page_transform(), page_bbox) else {
-                return Ok(());
-            };
-            let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
-                return Ok(());
-            };
-            let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-                .pre_concat(target.page_transform());
-
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart crossfade A ({lw}x{lh})"),
-            })?;
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart crossfade B ({lw}x{lh})"),
-            })?;
-
-            let shifted_a = ChartOrigin {
-                node_id: args.ga.origin.node_id,
-                ox: args.ga.origin.ox + dx_a,
-                oy: args.ga.origin.oy + dy_a,
-            };
-            let shifted_b = ChartOrigin {
-                node_id: args.gb.origin.node_id,
-                ox: args.gb.origin.ox + dx_b,
-                oy: args.gb.origin.oy + dy_b,
-            };
-
-            {
-                let mut ta = RenderTarget::with_transform(
-                    &mut pm_a,
-                    target.mask_pool,
-                    args.base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_geom_with_origin(&mut ta, args.ga.prim, shifted_a);
-                ta.finish();
-                res?;
-            }
-            if args.op_a < 1.0 {
-                scale_pixmap_premultiplied(&mut pm_a, args.op_a as f32);
-            }
-
-            {
-                let mut tb = RenderTarget::with_transform(
-                    &mut pm_b,
-                    target.mask_pool,
-                    args.base_scale,
-                    off_ts,
-                    false,
-                );
-                let res = paint_geom_with_origin(&mut tb, args.gb.prim, shifted_b);
-                tb.finish();
-                res?;
-            }
-            if args.op_b < 1.0 {
-                scale_pixmap_premultiplied(&mut pm_b, args.op_b as f32);
-            }
-
-            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, args.p_color as f32);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-            Ok(())
+            (CrossfadeSides::Both, page_bbox, (dx_a, dy_a), (dx_b, dy_b))
         }
-    }
+    };
+    let Some(px_bounds) = transform_bbox_corners(target.page_transform(), page_bbox) else {
+        return Ok(());
+    };
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(target, px_bounds)? else {
+        return Ok(());
+    };
+    let off_ts =
+        Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(target.page_transform());
+
+    render_offscreen_crossfade(
+        target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides,
+            weight: args.p_color,
+            label: "chart crossfade",
+        },
+        |side, pm, mask_pool| {
+            let (prim, origin, op) = match side {
+                CrossfadeSide::From => (
+                    args.ga.prim,
+                    ChartOrigin {
+                        node_id: args.ga.origin.node_id,
+                        ox: args.ga.origin.ox + dx_a,
+                        oy: args.ga.origin.oy + dy_a,
+                    },
+                    args.op_a,
+                ),
+                CrossfadeSide::To => (
+                    args.gb.prim,
+                    ChartOrigin {
+                        node_id: args.gb.origin.node_id,
+                        ox: args.gb.origin.ox + dx_b,
+                        oy: args.gb.origin.oy + dy_b,
+                    },
+                    args.op_b,
+                ),
+            };
+            let mut t = RenderTarget::with_transform(pm, mask_pool, args.base_scale, off_ts, false);
+            let res = paint_geom_with_origin(&mut t, prim, origin);
+            t.finish();
+            res?;
+            if op < 1.0 {
+                scale_pixmap_premultiplied(pm, op as f32);
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Tier 2 closed-contour morpher for cross-kind single-loop closed chart primitives
@@ -3812,6 +3687,29 @@ pub(super) fn morph_primitive_pair(
         ) => {
             if cmds_a.is_empty() && cmds_b.is_empty() {
                 return Ok(());
+            }
+            if let Some(polar_path) = try_build_polar_wedge_morphed_path(
+                args.ga.origin,
+                cmds_a,
+                args.gb.origin,
+                cmds_b,
+                p,
+            )? {
+                return paint_morphed_path_surface(
+                    target,
+                    args.base_scale,
+                    &polar_path,
+                    PathSurfaceStyle {
+                        fill_a: *fill_a,
+                        stroke_a: *stroke_a,
+                        op_a: args.op_a,
+                        fill_b: *fill_b,
+                        stroke_b: *stroke_b,
+                        op_b: args.op_b,
+                        p_geom: p,
+                        p_color: args.p_color,
+                    },
+                );
             }
             if let Some(exact_path) =
                 try_build_exact_verb_morphed_path(args.ga.origin, cmds_a, args.gb.origin, cmds_b, p)
@@ -4489,102 +4387,81 @@ fn paint_dual_style_leaf(
     let Some(px_bounds) = transform_bbox_corners(target.page_transform(), page_bbox) else {
         return Ok(());
     };
-    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(target, px_bounds)? else {
         return Ok(());
     };
 
     let off_ts =
         Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(target.page_transform());
 
-    let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-        reason: format!("failed to allocate dual-style tick label A ({lw}x{lh})"),
-    })?;
-    let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-        reason: format!("failed to allocate dual-style tick label B ({lw}x{lh})"),
-    })?;
-
-    let render_side = |pm: &mut Pixmap,
-                       mask_pool: &mut super::paint::MaskPool,
-                       gc: &mut GlyphOutlineCache,
-                       shaped: &ShapedParagraph,
-                       first_baseline: f64,
-                       left: f64,
-                       scale: f64,
-                       color: Rgba,
-                       opacity: f64|
-     -> Result<(), F10Error> {
-        if opacity <= 0.0 || color.a == 0 {
-            return Ok(());
-        }
-        let sub_ts = off_ts
-            .pre_translate(left as f32, draw.baseline_y_p as f32)
-            .pre_scale(scale as f32, scale as f32);
-        let mut sub_t = RenderTarget::with_transform(pm, mask_pool, draw.base_scale, sub_ts, false);
-        let mut res = Ok(());
-        'outer: for line in &shaped.lines {
-            for run in &line.glyph_runs {
-                if run.glyphs.is_empty() || !run.font_size.is_positive() {
-                    continue;
-                }
-                let run_x = run.x.get();
-                let run_y = (f64::from(run.baseline_y.get()) - first_baseline) as f32;
-                if !run_x.is_finite() || !run_y.is_finite() {
-                    continue;
-                }
-                if let Err(err) =
-                    draw_shaped_glyph_run(&mut sub_t, draw.fonts, gc, run, run_x, run_y, color)
-                {
-                    res = Err(err);
-                    break 'outer;
+    render_offscreen_crossfade(
+        target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides: CrossfadeSides::Both,
+            weight: draw.p_color,
+            label: "dual-style tick label",
+        },
+        |side, pm, mask_pool| {
+            let (shaped, first_baseline, left, scale, color, opacity) = match side {
+                CrossfadeSide::From => (
+                    draw.shaped_a,
+                    draw.first_baseline_a,
+                    draw.left_a,
+                    draw.scale_a,
+                    draw.color_a,
+                    draw.opacity_a,
+                ),
+                CrossfadeSide::To => (
+                    draw.shaped_b,
+                    draw.first_baseline_b,
+                    draw.left_b,
+                    draw.scale_b,
+                    draw.color_b,
+                    draw.opacity_b,
+                ),
+            };
+            if opacity <= 0.0 || color.a == 0 {
+                return Ok(());
+            }
+            let sub_ts = off_ts
+                .pre_translate(left as f32, draw.baseline_y_p as f32)
+                .pre_scale(scale as f32, scale as f32);
+            let mut sub_t =
+                RenderTarget::with_transform(pm, mask_pool, draw.base_scale, sub_ts, false);
+            let mut res = Ok(());
+            'outer: for line in &shaped.lines {
+                for run in &line.glyph_runs {
+                    if run.glyphs.is_empty() || !run.font_size.is_positive() {
+                        continue;
+                    }
+                    let run_x = run.x.get();
+                    let run_y = (f64::from(run.baseline_y.get()) - first_baseline) as f32;
+                    if !run_x.is_finite() || !run_y.is_finite() {
+                        continue;
+                    }
+                    if let Err(err) = draw_shaped_glyph_run(
+                        &mut sub_t,
+                        draw.fonts,
+                        draw.glyph_cache,
+                        run,
+                        run_x,
+                        run_y,
+                        color,
+                    ) {
+                        res = Err(err);
+                        break 'outer;
+                    }
                 }
             }
-        }
-        sub_t.finish();
-        res?;
-        if opacity < 1.0 {
-            scale_pixmap_premultiplied(pm, opacity as f32);
-        }
-        Ok(())
-    };
-
-    render_side(
-        &mut pm_a,
-        target.mask_pool,
-        draw.glyph_cache,
-        draw.shaped_a,
-        draw.first_baseline_a,
-        draw.left_a,
-        draw.scale_a,
-        draw.color_a,
-        draw.opacity_a,
-    )?;
-    render_side(
-        &mut pm_b,
-        target.mask_pool,
-        draw.glyph_cache,
-        draw.shaped_b,
-        draw.first_baseline_b,
-        draw.left_b,
-        draw.scale_b,
-        draw.color_b,
-        draw.opacity_b,
-    )?;
-
-    blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, draw.p_color as f32);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-    target.pixmap.draw_pixmap(
-        lx0,
-        ly0,
-        pm_a.as_ref(),
-        &blit_paint,
-        Transform::identity(),
-        target.clips.active(),
-    );
-    Ok(())
+            sub_t.finish();
+            res?;
+            if opacity < 1.0 {
+                scale_pixmap_premultiplied(pm, opacity as f32);
+            }
+            Ok(())
+        },
+    )
 }
 
 struct LabelPairArgs<'a> {
@@ -5013,113 +4890,10 @@ fn morph_label_block_pair(
     // Centroid cross-fade glide reusing cached `PreShapedChartText` (zero `parley` re-shaping).
     let bounds_a = label_block_bounds(block_a, pre_a);
     let bounds_b = label_block_bounds(block_b, pre_b);
-    let w_b = (p_color.clamp(0.0, 1.0) * 256.0).round() as u32;
-    let w_a = 256_u32.saturating_sub(w_b);
-    let blit_paint = PixmapPaint {
-        opacity: 1.0,
-        blend_mode: BlendMode::SourceOver,
-        quality: FilterQuality::Nearest,
-    };
-
-    let render_shifted_block = |pm: &mut Pixmap,
-                                mask_pool: &mut super::paint::MaskPool,
-                                gc: &mut GlyphOutlineCache,
-                                off_ts: Transform,
-                                block: &LabelBlock<'_>,
-                                pre_slice: &[Option<PreShapedChartText>],
-                                dx: f64,
-                                dy: f64|
-     -> Result<(), F10Error> {
-        let mut sub_t = RenderTarget::with_transform(pm, mask_pool, base_scale, off_ts, false);
-        let mut res = Ok(());
-        for leaf in &block.leaves {
-            let shifted = ChartOrigin {
-                node_id: leaf.origin.node_id,
-                ox: leaf.origin.ox + dx,
-                oy: leaf.origin.oy + dy,
-            };
-            let pre = pre_slice.get(leaf.text_slot).and_then(Option::as_ref);
-            if let Err(err) = paint_chart_text(&mut sub_t, fonts, gc, shifted, leaf.text, pre) {
-                res = Err(err);
-                break;
-            }
-        }
-        sub_t.finish();
-        res?;
-        if block.opacity < 1.0 {
-            scale_pixmap_premultiplied(pm, block.opacity as f32);
-        }
-        Ok(())
-    };
-
-    match (bounds_a, bounds_b) {
-        (None, None) => Ok(()),
-        (Some((_, paint_a)), None) => {
-            let Some(px_bounds) = transform_bbox_corners(target.page_transform(), paint_a) else {
-                return Ok(());
-            };
-            let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
-                return Ok(());
-            };
-            let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-                .pre_concat(target.page_transform());
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart label fade A ({lw}x{lh})"),
-            })?;
-            render_shifted_block(
-                &mut pm_a,
-                target.mask_pool,
-                glyph_cache,
-                off_ts,
-                block_a,
-                pre_a,
-                0.0,
-                0.0,
-            )?;
-            scale_pixmap_by_weight_u32(&mut pm_a, w_a);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-            Ok(())
-        }
-        (None, Some((_, paint_b))) => {
-            let Some(px_bounds) = transform_bbox_corners(target.page_transform(), paint_b) else {
-                return Ok(());
-            };
-            let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
-                return Ok(());
-            };
-            let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-                .pre_concat(target.page_transform());
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart label fade B ({lw}x{lh})"),
-            })?;
-            render_shifted_block(
-                &mut pm_b,
-                target.mask_pool,
-                glyph_cache,
-                off_ts,
-                block_b,
-                pre_b,
-                0.0,
-                0.0,
-            )?;
-            scale_pixmap_by_weight_u32(&mut pm_b, w_b);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_b.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-            Ok(())
-        }
+    let (sides, page_bbox, (dx_a, dy_a), (dx_b, dy_b)) = match (bounds_a, bounds_b) {
+        (None, None) => return Ok(()),
+        (Some((_, paint_a)), None) => (CrossfadeSides::FromOnly, paint_a, (0.0, 0.0), (0.0, 0.0)),
+        (None, Some((_, paint_b))) => (CrossfadeSides::ToOnly, paint_b, (0.0, 0.0), (0.0, 0.0)),
         (Some((tight_a, paint_a)), Some((tight_b, paint_b))) => {
             let cx_a = 0.5 * (f64::from(tight_a[0]) + f64::from(tight_a[2]));
             let cy_a = 0.5 * (f64::from(tight_a[1]) + f64::from(tight_a[3]));
@@ -5131,60 +4905,59 @@ fn morph_label_block_pair(
             let dy_a = cy_p - cy_a;
             let dx_b = cx_p - cx_b;
             let dy_b = cy_p - cy_b;
-
             let page_bbox = union_bbox(
                 shift_bbox(paint_a, dx_a, dy_a),
                 shift_bbox(paint_b, dx_b, dy_b),
             );
-            let Some(px_bounds) = transform_bbox_corners(target.page_transform(), page_bbox) else {
-                return Ok(());
-            };
-            let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
-                return Ok(());
-            };
-            let off_ts = Transform::from_translate(-(lx0 as f32), -(ly0 as f32))
-                .pre_concat(target.page_transform());
-
-            let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart label crossfade A ({lw}x{lh})"),
-            })?;
-            let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
-                reason: format!("failed to allocate chart label crossfade B ({lw}x{lh})"),
-            })?;
-
-            render_shifted_block(
-                &mut pm_a,
-                target.mask_pool,
-                glyph_cache,
-                off_ts,
-                block_a,
-                pre_a,
-                dx_a,
-                dy_a,
-            )?;
-            render_shifted_block(
-                &mut pm_b,
-                target.mask_pool,
-                glyph_cache,
-                off_ts,
-                block_b,
-                pre_b,
-                dx_b,
-                dy_b,
-            )?;
-
-            blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, p_color as f32);
-            target.pixmap.draw_pixmap(
-                lx0,
-                ly0,
-                pm_a.as_ref(),
-                &blit_paint,
-                Transform::identity(),
-                target.clips.active(),
-            );
-            Ok(())
+            (CrossfadeSides::Both, page_bbox, (dx_a, dy_a), (dx_b, dy_b))
         }
-    }
+    };
+    let Some(px_bounds) = transform_bbox_corners(target.page_transform(), page_bbox) else {
+        return Ok(());
+    };
+    let Some(rect @ (lx0, ly0, _, _)) = allocate_tight_actor_rect(target, px_bounds)? else {
+        return Ok(());
+    };
+    let off_ts =
+        Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(target.page_transform());
+
+    render_offscreen_crossfade(
+        target,
+        OffscreenCrossfadeSpec {
+            rect,
+            sides,
+            weight: p_color,
+            label: "chart label crossfade",
+        },
+        |side, pm, mask_pool| {
+            let (block, pre_slice, dx, dy) = match side {
+                CrossfadeSide::From => (block_a, pre_a, dx_a, dy_a),
+                CrossfadeSide::To => (block_b, pre_b, dx_b, dy_b),
+            };
+            let mut sub_t = RenderTarget::with_transform(pm, mask_pool, base_scale, off_ts, false);
+            let mut res = Ok(());
+            for leaf in &block.leaves {
+                let shifted = ChartOrigin {
+                    node_id: leaf.origin.node_id,
+                    ox: leaf.origin.ox + dx,
+                    oy: leaf.origin.oy + dy,
+                };
+                let pre = pre_slice.get(leaf.text_slot).and_then(Option::as_ref);
+                if let Err(err) =
+                    paint_chart_text(&mut sub_t, fonts, glyph_cache, shifted, leaf.text, pre)
+                {
+                    res = Err(err);
+                    break;
+                }
+            }
+            sub_t.finish();
+            res?;
+            if block.opacity < 1.0 {
+                scale_pixmap_premultiplied(pm, block.opacity as f32);
+            }
+            Ok(())
+        },
+    )
 }
 
 // ============================================================================

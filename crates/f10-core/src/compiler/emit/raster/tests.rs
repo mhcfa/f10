@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 use tiny_skia::{Color, Mask, PathBuilder, PathSegment, Pixmap, Transform};
 
 use super::chart::{ChartRasterContext, paint_chart_scene};
+use super::morph::{
+    CrossfadeSide, CrossfadeSides, OffscreenCrossfadeSpec, crossfade_weights_u32,
+    render_offscreen_crossfade,
+};
 use super::paint::{
     MaskPool, RenderTarget, build_premultiplied_pixmap, paint_box_stroke,
     resolve_emphasis_fill_blend, rounded_rect_path,
@@ -5127,4 +5131,68 @@ fn morph_pair_overrides_scenario_7_canonical_cache_hit_isolation_boundary_and_fi
         assert!(sess.morph_topology_cache_len() <= 256);
     }
     assert_eq!(sess.morph_topology_cache_len(), 256);
+}
+
+#[test]
+fn render_offscreen_crossfade_f64_weight_parity_across_both_and_single_side_modes() {
+    // Witness where `round(p64 * 256.0) == 0` in `f64` while `round((p64 as f32) * 256.0) == 1`.
+    let p64: f64 = 1.0 / 512.0 - 1e-11;
+    assert_eq!((p64 * 256.0).round() as u32, 0);
+    assert_eq!(((p64 as f32) * 256.0).round() as u32, 1);
+    assert_eq!(crossfade_weights_u32(p64), (256, 0));
+
+    let p64_hi: f64 = 1.0 - p64;
+    assert_eq!((p64_hi * 256.0).round() as u32, 256);
+    assert_eq!(crossfade_weights_u32(p64_hi), (0, 256));
+
+    for sample in [0.0_f64, p64, 0.25, 0.5, 0.75, p64_hi, 1.0] {
+        let (w_a, w_b) = crossfade_weights_u32(sample);
+        assert_eq!(w_a + w_b, 256, "weights must sum to 256 at sample={sample}");
+    }
+
+    let run_mode = |sides: CrossfadeSides, weight: f64| -> [u8; 4] {
+        let mut dst = Pixmap::new(4, 4).unwrap();
+        let mut pool = MaskPool::new();
+        let mut target = RenderTarget::new(&mut dst, &mut pool, 1.0, 0.0, 0.0);
+        render_offscreen_crossfade(
+            &mut target,
+            OffscreenCrossfadeSpec {
+                rect: (0, 0, 4, 4),
+                sides,
+                weight,
+                label: "parity test",
+            },
+            |side, pm, _pool| {
+                match side {
+                    CrossfadeSide::From => pm.fill(Color::from_rgba8(255, 0, 0, 255)),
+                    CrossfadeSide::To => pm.fill(Color::from_rgba8(0, 0, 255, 255)),
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        target.finish();
+        pixmap_px(&dst, 2, 2)
+    };
+
+    // At `p64`: `(w_a, w_b) == (256, 0)` across all three modes (zero 1/256 blue channel bleed!).
+    let both_lo = run_mode(CrossfadeSides::Both, p64);
+    let from_lo = run_mode(CrossfadeSides::FromOnly, p64);
+    let to_lo = run_mode(CrossfadeSides::ToOnly, p64);
+    assert_eq!(both_lo, [255, 0, 0, 255]);
+    assert_eq!(from_lo, [255, 0, 0, 255]);
+    assert_eq!(to_lo, [0, 0, 0, 0]);
+    assert_eq!(both_lo, from_lo);
+
+    // At `1.0 - p64`: `(w_a, w_b) == (0, 256)` across all three modes (zero 1/256 red channel bleed!).
+    let both_hi = run_mode(CrossfadeSides::Both, p64_hi);
+    let from_hi = run_mode(CrossfadeSides::FromOnly, p64_hi);
+    let to_hi = run_mode(CrossfadeSides::ToOnly, p64_hi);
+    assert_eq!(both_hi, [0, 0, 255, 255]);
+    assert_eq!(to_hi, [0, 0, 255, 255]);
+    assert_eq!(from_hi, [0, 0, 0, 0]);
+    assert_eq!(both_hi, to_hi);
+
+    // At `0.5`: zero midpoint alpha dip (`a == 255`) and exact `(128, 0, 128, 255)` blend.
+    assert_eq!(run_mode(CrossfadeSides::Both, 0.5), [128, 0, 128, 255]);
 }

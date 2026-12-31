@@ -18588,3 +18588,517 @@ fn spec9_synthetic_all_or_nothing_gate_rejects_open_path_line_and_zero_area_n1_a
         }
     }
 }
+
+#[test]
+fn polar_1to1_diametric_rotation_preserves_area_and_donut_hole() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let is_red = |px: [u8; 4]| px[0] > 180 && px[1] < 80 && px[2] < 80;
+
+    let make_polar_node = |chart_type: &str, slices: Value| -> Value {
+        let mut spec = json!({
+            "type": chart_type,
+            "slices": slices,
+            "sliceLabels": "none",
+            "legendLoc": "none"
+        });
+        if chart_type == "donut" {
+            spec["innerRadiusRatio"] = json!(0.55);
+        }
+        json!({
+            "type": "box",
+            "width": 240.0,
+            "height": 240.0,
+            "child": {
+                "type": "chart",
+                "id": "pol",
+                "spec": spec
+            }
+        })
+    };
+
+    // Matched 25% red slice rotates 180° diametrically: [0°, 90°] -> [180°, 270°].
+    let slices_a = json!([
+        { "label": "Red", "value": 25.0, "color": "#dc2626" },
+        { "label": "Blue", "value": 25.0, "color": "#2563eb" },
+        { "label": "Green", "value": 50.0, "color": "#16a34a" }
+    ]);
+    let slices_b = json!([
+        { "label": "Green", "value": 50.0, "color": "#16a34a" },
+        { "label": "Red", "value": 25.0, "color": "#dc2626" },
+        { "label": "Blue", "value": 25.0, "color": "#2563eb" }
+    ]);
+
+    for chart_type in ["pie", "donut"] {
+        let doc = two_page_doc(
+            240.0,
+            240.0,
+            make_polar_node(chart_type, slices_a.clone()),
+            make_polar_node(chart_type, slices_b.clone()),
+        );
+        let compiled = compile(&doc.to_string(), &fonts, &images).unwrap();
+        let mut sess = compiled
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            })
+            .unwrap();
+
+        let rest_a = sess.render_frame(&page_id("p1"), None).unwrap();
+        let rest_b = sess.render_frame(&page_id("p2"), None).unwrap();
+        let rest_red = count_pixels_in_rect(&rest_a, 0, 0, 240, 240, is_red);
+        assert!(
+            rest_red > 500,
+            "{chart_type}: expected substantial resting red slice area, got {rest_red}"
+        );
+
+        let morph = |progress: f32| TransitionSpec {
+            kind: TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: Vec::new(),
+            },
+            progress,
+            from_state: None,
+            to_state: None,
+        };
+
+        let f0 = sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph(0.0))
+            .unwrap();
+        let f1 = sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph(1.0))
+            .unwrap();
+        assert_eq!(
+            f0.pixels(),
+            rest_a.pixels(),
+            "{chart_type}: p=0.0 must match resting page 1 bit-for-bit"
+        );
+        assert_eq!(
+            f1.pixels(),
+            rest_b.pixels(),
+            "{chart_type}: p=1.0 must match resting page 2 bit-for-bit"
+        );
+
+        for p in [0.25_f32, 0.5, 0.75] {
+            let f = sess
+                .render_transition(&page_id("p1"), &page_id("p2"), &morph(p))
+                .unwrap();
+            assert_all_opaque(&f);
+            let red_px = count_pixels_in_rect(&f, 0, 0, 240, 240, is_red);
+            let rel_err = ((red_px as f64) - (rest_red as f64)).abs() / (rest_red as f64);
+            assert!(
+                rel_err <= 0.05,
+                "{chart_type} at p={p}: red slice area {red_px} drifted {:.1}% from resting {rest_red} (must stay within 5%)",
+                rel_err * 100.0
+            );
+
+            if chart_type == "donut" {
+                // Donut center hole (20x20 box around center (120, 120)) must remain pure white.
+                for y in 110..=130 {
+                    for x in 110..=130 {
+                        assert_eq!(
+                            pixel_at(&f, x, y),
+                            [255, 255, 255, 255],
+                            "donut center hole leaked color at ({x},{y}) for p={p}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn polar_1to1_large_share_shift_12_oclock_stability_and_cross_family_transitions() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let is_red = |px: [u8; 4]| px[0] > 180 && px[1] < 80 && px[2] < 80;
+    let is_blue = |px: [u8; 4]| px[2] > 180 && px[0] < 80 && px[1] < 130;
+    let is_green = |px: [u8; 4]| px[1] > 130 && px[0] < 80 && px[2] < 100;
+    let is_colored = |px: [u8; 4]| px != [255, 255, 255, 255];
+
+    let morph = |progress: f32| TransitionSpec {
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
+        progress,
+        from_state: None,
+        to_state: None,
+    };
+
+    // 1. 3-slice pie and donut where slice 0 grows 5% -> 65%, pushing slice 1 by +216° (> 180°).
+    //    At p=0.5: A=[0°, 126°], B=[126°, 198°], C=[198°, 360°] with zero radial overlap or gap.
+    for chart_type in ["pie", "donut"] {
+        let make_node = |a: f64, b: f64, c: f64| {
+            let mut spec = json!({
+                "type": chart_type,
+                "slices": [
+                    { "label": "A", "value": a, "color": "#dc2626" },
+                    { "label": "B", "value": b, "color": "#2563eb" },
+                    { "label": "C", "value": c, "color": "#16a34a" }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            });
+            if chart_type == "donut" {
+                spec["innerRadiusRatio"] = json!(0.55);
+            }
+            json!({
+                "type": "box",
+                "width": 240.0,
+                "height": 240.0,
+                "child": { "type": "chart", "id": "pol", "spec": spec }
+            })
+        };
+
+        let doc = two_page_doc(
+            240.0,
+            240.0,
+            make_node(5.0, 20.0, 75.0),
+            make_node(65.0, 20.0, 15.0),
+        );
+        let compiled = compile(&doc.to_string(), &fonts, &images).unwrap();
+        let mut sess = compiled
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            })
+            .unwrap();
+        let rest_a = sess.render_frame(&page_id("p1"), None).unwrap();
+        let mid = sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph(0.5))
+            .unwrap();
+
+        let rest_colored = count_pixels_in_rect(&rest_a, 0, 0, 240, 240, is_colored);
+        let mid_colored = count_pixels_in_rect(&mid, 0, 0, 240, 240, is_colored);
+        let area_rel_err =
+            ((mid_colored as f64) - (rest_colored as f64)).abs() / (rest_colored as f64);
+        assert!(
+            area_rel_err <= 0.03,
+            "{chart_type} >180° shift at p=0.5: colored area {mid_colored} vs resting {rest_colored} (gap/overlap error {:.1}%)",
+            area_rel_err * 100.0
+        );
+
+        // Sample midpoints of A (63°), B (162°), C (279°) at r = 80pt from center (120, 120).
+        let sample_cw = |deg: f64| -> [u8; 4] {
+            let theta = deg.to_radians() - std::f64::consts::FRAC_PI_2;
+            let x = (120.0 + 80.0 * theta.cos()).round() as u32;
+            let y = (120.0 + 80.0 * theta.sin()).round() as u32;
+            pixel_at(&mid, x, y)
+        };
+        assert!(
+            is_red(sample_cw(63.0)),
+            "{chart_type} A midpoint must be red"
+        );
+        assert!(
+            is_blue(sample_cw(162.0)),
+            "{chart_type} B midpoint (+216° shift) must be blue"
+        );
+        assert!(
+            is_green(sample_cw(279.0)),
+            "{chart_type} C midpoint must be green"
+        );
+    }
+
+    // 2. 12-o'clock slice with sub-pixel center perturbation does NOT spin 360°.
+    let make_perturbed = |left: f64| {
+        json!({
+            "type": "layer",
+            "children": [{
+                "inset": { "top": 0.0, "left": left, "right": 0.0, "bottom": 0.0 },
+                "node": {
+                    "type": "box",
+                    "width": 200.0,
+                    "height": 200.0,
+                    "child": {
+                        "type": "chart",
+                        "id": "pol",
+                        "spec": {
+                            "type": "pie",
+                            "slices": [
+                                { "label": "Top", "value": 25.0, "color": "#dc2626" },
+                                { "label": "Rest", "value": 75.0, "color": "#2563eb" }
+                            ],
+                            "sliceLabels": "none",
+                            "legendLoc": "none"
+                        }
+                    }
+                }
+            }]
+        })
+    };
+    let doc_pert = two_page_doc(220.0, 200.0, make_perturbed(10.0), make_perturbed(10.03));
+    let compiled_pert = compile(&doc_pert.to_string(), &fonts, &images).unwrap();
+    let mut sess_pert = compiled_pert
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let pert_mid = sess_pert
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph(0.5))
+        .unwrap();
+    assert!(
+        count_pixels_in_rect(&pert_mid, 115, 10, 210, 95, is_red) > 500,
+        "12-o'clock slice must stay in NE quadrant"
+    );
+    assert_eq!(
+        count_pixels_in_rect(&pert_mid, 10, 105, 105, 195, is_red),
+        0,
+        "12-o'clock slice must not spin into SW quadrant"
+    );
+
+    // 3. PieWedge <-> DonutWedge smoothly opens the donut hole while preserving exact endpoints.
+    let pie_3 = json!({
+        "type": "box",
+        "width": 240.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "pol",
+            "spec": {
+                "type": "pie",
+                "slices": [
+                    { "label": "A", "value": 30.0, "color": "#dc2626" },
+                    { "label": "B", "value": 30.0, "color": "#2563eb" },
+                    { "label": "C", "value": 40.0, "color": "#16a34a" }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let donut_3 = json!({
+        "type": "box",
+        "width": 240.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "pol",
+            "spec": {
+                "type": "donut",
+                "innerRadiusRatio": 0.60,
+                "slices": [
+                    { "label": "A", "value": 30.0, "color": "#dc2626" },
+                    { "label": "B", "value": 30.0, "color": "#2563eb" },
+                    { "label": "C", "value": 40.0, "color": "#16a34a" }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_p2d = two_page_doc(240.0, 240.0, pie_3, donut_3);
+    let compiled_p2d = compile(&doc_p2d.to_string(), &fonts, &images).unwrap();
+    let mut sess_p2d = compiled_p2d
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let rest_pie = sess_p2d.render_frame(&page_id("p1"), None).unwrap();
+    let rest_donut = sess_p2d.render_frame(&page_id("p2"), None).unwrap();
+    assert_eq!(
+        sess_p2d
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph(0.0))
+            .unwrap()
+            .pixels(),
+        rest_pie.pixels()
+    );
+    assert_eq!(
+        sess_p2d
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph(1.0))
+            .unwrap()
+            .pixels(),
+        rest_donut.pixels()
+    );
+    let mid_p2d = sess_p2d
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph(0.5))
+        .unwrap();
+    // At p=0.5, r_inner is ~0.30 * r_outer (~32pt) -> exact center (120, 120) is open white,
+    // while mid-radius (r = 75pt along A at 54°) is solid red.
+    assert_eq!(pixel_at(&mid_p2d, 120, 120), [255, 255, 255, 255]);
+    let a_theta = 54.0_f64.to_radians() - std::f64::consts::FRAC_PI_2;
+    assert!(is_red(pixel_at(
+        &mid_p2d,
+        (120.0 + 75.0 * a_theta.cos()).round() as u32,
+        (120.0 + 75.0 * a_theta.sin()).round() as u32,
+    )));
+
+    // 4. HollowDonutRing (1-slice donut) <-> DonutWedge (matched slice A + entering slice B):
+    //    opens cleanly from 360° -> 180° (270° at p=0.5) while keeping its center hole pure white.
+    let donut_1 = json!({
+        "type": "box",
+        "width": 240.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "pol",
+            "spec": {
+                "type": "donut",
+                "innerRadiusRatio": 0.55,
+                "slices": [{ "label": "A", "value": 100.0, "color": "#dc2626" }],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let donut_2 = json!({
+        "type": "box",
+        "width": 240.0,
+        "height": 240.0,
+        "child": {
+            "type": "chart",
+            "id": "pol",
+            "spec": {
+                "type": "donut",
+                "innerRadiusRatio": 0.55,
+                "slices": [
+                    { "label": "A", "value": 50.0, "color": "#dc2626" },
+                    { "label": "B", "value": 50.0, "color": "#2563eb" }
+                ],
+                "sliceLabels": "none",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let doc_h2w = two_page_doc(240.0, 240.0, donut_1, donut_2);
+    let compiled_h2w = compile(&doc_h2w.to_string(), &fonts, &images).unwrap();
+    let mut sess_h2w = compiled_h2w
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let rest_h1 = sess_h2w.render_frame(&page_id("p1"), None).unwrap();
+    let rest_h2 = sess_h2w.render_frame(&page_id("p2"), None).unwrap();
+    assert_eq!(
+        sess_h2w
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph(0.0))
+            .unwrap()
+            .pixels(),
+        rest_h1.pixels()
+    );
+    assert_eq!(
+        sess_h2w
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph(1.0))
+            .unwrap()
+            .pixels(),
+        rest_h2.pixels()
+    );
+    let mid_h2w = sess_h2w
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph(0.5))
+        .unwrap();
+    // Center hole remains pure white throughout.
+    for y in 110..=130 {
+        for x in 110..=130 {
+            assert_eq!(
+                pixel_at(&mid_h2w, x, y),
+                [255, 255, 255, 255],
+                "HollowDonutRing <-> DonutWedge leaked into center hole at ({x},{y})"
+            );
+        }
+    }
+    // Matched slice A sweeps [0°, 270°] at p=0.5:
+    // - 45° and 135° are pure red (slice A alone).
+    // - 225° blends entering 50% blue slice B over opaque red slice A -> purple (strong red + blue, low green).
+    // - 315° has no slice A behind entering 50% blue slice B -> pale blue over white (high green/blue).
+    for deg in [45.0_f64, 135.0] {
+        let th = deg.to_radians() - std::f64::consts::FRAC_PI_2;
+        let x = (120.0 + 80.0 * th.cos()).round() as u32;
+        let y = (120.0 + 80.0 * th.sin()).round() as u32;
+        assert!(
+            is_red(pixel_at(&mid_h2w, x, y)),
+            "expected matched HollowDonutRing->DonutWedge slice A red at {deg}° ({x},{y}), got {:?}",
+            pixel_at(&mid_h2w, x, y)
+        );
+    }
+    let sample_h2w = |deg: f64| {
+        let th = deg.to_radians() - std::f64::consts::FRAC_PI_2;
+        let x = (120.0 + 80.0 * th.cos()).round() as u32;
+        let y = (120.0 + 80.0 * th.sin()).round() as u32;
+        pixel_at(&mid_h2w, x, y)
+    };
+    let px_225 = sample_h2w(225.0);
+    assert!(
+        px_225[0] > 100 && px_225[2] > 100 && px_225[1] < 90,
+        "expected matched A (red) beneath entering B (50% blue) at 225°, got {px_225:?}"
+    );
+    let px_315 = sample_h2w(315.0);
+    assert!(
+        px_315[2] > 200 && px_315[1] > 150,
+        "expected opened gap past 270° at 315° (entering B over white, no red A), got {px_315:?}"
+    );
+}
+
+#[test]
+fn polar_1to1_tiny_2e8_donut_sliver_does_not_flash_full_ring() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let is_red = |px: [u8; 4]| px[0] > 180 && px[1] < 80 && px[2] < 80;
+
+    let morph = |progress: f32| TransitionSpec {
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
+        progress,
+        from_state: None,
+        to_state: None,
+    };
+
+    for chart_type in ["donut", "pie"] {
+        let mut spec = json!({
+            "type": chart_type,
+            "slices": [
+                { "label": "Pre", "value": 0.695, "color": "#2563eb" },
+                { "label": "Tiny", "value": 2e-8, "color": "#dc2626" },
+                { "label": "Post", "value": 0.305, "color": "#16a34a" }
+            ],
+            "sliceLabels": "none",
+            "legendLoc": "none"
+        });
+        if chart_type == "donut" {
+            spec["innerRadiusRatio"] = json!(0.55);
+        }
+        let node = json!({
+            "type": "box",
+            "width": 240.0,
+            "height": 240.0,
+            "child": {
+                "type": "chart",
+                "id": "pol",
+                "spec": spec
+            }
+        });
+
+        let doc = two_page_doc(240.0, 240.0, node.clone(), node);
+        let compiled = compile(&doc.to_string(), &fonts, &images).unwrap();
+        assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+        let mut sess = compiled
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            })
+            .unwrap();
+
+        let rest = sess.render_frame(&page_id("p1"), None).unwrap();
+        let rest_red = count_pixels_in_rect(&rest, 0, 0, 240, 240, is_red);
+        assert_eq!(
+            rest_red, 0,
+            "{chart_type}: resting 2e-8 tiny sliver should render 0 red pixels"
+        );
+
+        for p in [0.0_f32, 0.25, 0.50, 0.75, 1.0] {
+            let f = sess
+                .render_transition(&page_id("p1"), &page_id("p2"), &morph(p))
+                .unwrap();
+            assert_all_opaque(&f);
+            let red_px = count_pixels_in_rect(&f, 0, 0, 240, 240, is_red);
+            assert_eq!(
+                red_px, 0,
+                "{chart_type} at p={p}: tiny 2e-8 sliver flashed {red_px} red pixels (wrapped full ring!)"
+            );
+            let mad = mean_abs_diff(&f, &rest);
+            assert!(
+                mad < 0.2,
+                "{chart_type} at p={p}: identical-page morph drifted from resting frame (mean_abs_diff={mad:.4})"
+            );
+        }
+    }
+}

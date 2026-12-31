@@ -32,6 +32,10 @@ use self::geometry::{
     ARC_ANGLE_EPS, SliceCardinality, WedgeSpec, build_donut_wedge_primitive,
     build_pie_wedge_primitive,
 };
+#[cfg(feature = "raster")]
+pub(crate) use self::geometry::{
+    circle_point, cw_angle_from_vec, for_each_quadrant_split_arc_cubic,
+};
 use self::labels::{
     PolarDensity, PolarLabelEmitEnv, PreparedCenterText, PreparedSlice, SLICE_LABEL_WEIGHT,
     detect_polar_label_collisions, emit_polar_labels, format_and_measure_slice_labels,

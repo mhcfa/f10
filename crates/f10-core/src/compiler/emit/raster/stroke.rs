@@ -7,7 +7,7 @@ use tiny_skia::{Path, PathBuilder, PathSegment, PathStroker, StrokeDash, Transfo
 
 use crate::compiler::bind::{BoundBusConnector, BoundStrokeSide};
 use crate::compiler::emit::common::{
-    stroke_dash_pattern, trim_arrowed_segment, trim_connector_polyline,
+    STUB_EPS_PT, stroke_dash_pattern, trim_arrowed_segment, trim_connector_polyline,
 };
 use crate::compiler::emit::frame::{StrokeReveal, ValidatedTargetOverride};
 use crate::compiler::emit::raster::paint::{
@@ -38,9 +38,6 @@ const ARC_LEN_MAX_DEPTH: u8 = 8;
 
 /// Maximum bisection iterations for curved Bézier arc-length inversion.
 const BISECTION_MAX_STEPS: u8 = 24;
-
-/// Minimum remaining arc length in `pt` emitted as a trailing segment (suppresses rogue miter spikes).
-pub(super) const STUB_EPS_PT: f64 = 1e-6;
 
 /// 5-point Gauss-Legendre quadrature nodes mapped from `[-1, 1]` to `[0, 1]`.
 const GL5_T: [f64; 5] = [

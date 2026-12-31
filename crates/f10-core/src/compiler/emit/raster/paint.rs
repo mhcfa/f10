@@ -20,6 +20,8 @@ use crate::compiler::emit::common::{
     trim_connector_polyline,
 };
 use crate::compiler::emit::frame::{EmphasisFillBlend, Transform2D, TransformAnchor};
+#[cfg(feature = "svg")]
+use crate::compiler::emit::svg_raster::render_static_svg_tree;
 use crate::compiler::emit::{MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX};
 use crate::error::{EmitTarget, F10Error};
 use crate::geometry::Point;
@@ -1432,9 +1434,9 @@ impl SvgViewport {
     }
 }
 
-/// Renders an external `usvg::Tree` via `resvg::render` into a tight-bbox isolated transparent
-/// offscreen `Pixmap` and composites it onto `target` with axis-aligned `page_transform`
-/// and `slot_rect` clipping parity.
+/// Renders an external `usvg::Tree` via `render_static_svg_tree` into a tight-bbox isolated
+/// transparent offscreen `Pixmap` and composites it onto `target` with axis-aligned
+/// `page_transform` and `slot_rect` clipping parity.
 #[cfg(feature = "svg")]
 pub(super) fn paint_svg_image(
     target: &mut RenderTarget<'_>,
@@ -1496,6 +1498,12 @@ pub(super) fn paint_svg_image(
         });
     }
 
-    resvg::render(req.tree, svg_ts, &mut svg_pixmap.as_mut());
+    render_static_svg_tree(
+        req.tree,
+        svg_ts,
+        &mut svg_pixmap.as_mut(),
+        req.asset_key,
+        EmitTarget::Raster,
+    )?;
     viewport.blit(target, &svg_pixmap)
 }
