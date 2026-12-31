@@ -8,8 +8,8 @@ use crate::charts::bars::{
     VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement, VerticalPlotBounds,
     VerticalPremeasureArgs, apply_vertical_bar_frame_pads, compute_bar_label_headroom,
     compute_inside_bar_label, compute_vertical_bar_label_geometry, emit_vertical_bar_label,
-    premeasure_inside_bar_labels, premeasure_vertical_bar_labels, resolve_bar_label,
-    value_label_placement,
+    format_bare_numeric_label, premeasure_inside_bar_labels, premeasure_vertical_bar_labels,
+    resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     AXIS_LINE_WIDTH_PT, CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
@@ -30,11 +30,12 @@ use crate::charts::scales::{
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartTextAnchor,
     ChartTextBaseline, ChartTextRenderStyle, ChartValueLabelStats, ChartViewport,
-    MeasuredMultilineText, layout_multiline_text, pt_from_f64, pt_non_neg_from_f64,
+    MeasuredMultilineText, ResolvedChartLabelText, layout_multiline_text, pt_from_f64,
+    pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color, resolve_legible_label_color};
-use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt};
 use crate::spec::{BridgeStepKind, ChartVisibility, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
@@ -169,11 +170,12 @@ fn format_step_label(
     kind: BridgeStepKind,
     value: f64,
     value_fmt: Option<&ValueFormatSpec>,
-) -> Result<String, ChartError> {
-    match kind {
-        BridgeStepKind::Total => Ok(format_number(value, value_fmt)?),
-        BridgeStepKind::Delta => Ok(format_signed_delta(value, value_fmt)?),
-    }
+) -> Result<ResolvedChartLabelText, ChartError> {
+    let sign_mode = match kind {
+        BridgeStepKind::Total => NumericSignMode::Standard,
+        BridgeStepKind::Delta => NumericSignMode::SignedDelta,
+    };
+    format_bare_numeric_label(value, value_fmt, sign_mode)
 }
 
 fn resolve_step_label_text(
@@ -181,9 +183,9 @@ fn resolve_step_label_text(
     kind: BridgeStepKind,
     value: f64,
     value_fmt: Option<&ValueFormatSpec>,
-) -> Result<String, ChartError> {
+) -> Result<ResolvedChartLabelText, ChartError> {
     match override_label {
-        Some(text) => Ok(text.to_owned()),
+        Some(text) => Ok(ResolvedChartLabelText::plain(text.to_owned())),
         None => format_step_label(kind, value, value_fmt),
     }
 }
@@ -422,7 +424,7 @@ pub fn render_variance_bridge(
                             let override_lbl =
                                 input_steps.get(idx).and_then(|s| s.value_label.as_deref());
                             Ok(PremeasureLabelEntry {
-                                text: resolve_step_label_text(
+                                label: resolve_step_label_text(
                                     override_lbl,
                                     step.kind,
                                     step.value,
@@ -471,7 +473,7 @@ pub fn render_variance_bridge(
                                 category_index: idx,
                                 series_index: None,
                                 span: (step.value != 0.0).then_some((step.lo, step.hi)),
-                                text: resolve_step_label_text(
+                                label: resolve_step_label_text(
                                     override_lbl,
                                     step.kind,
                                     step.value,

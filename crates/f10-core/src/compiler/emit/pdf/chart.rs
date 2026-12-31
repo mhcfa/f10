@@ -1034,6 +1034,7 @@ mod tests {
                     anchor: ChartTextAnchor::Start,
                     baseline: ChartTextBaseline::Alphabetic,
                     tnum: false,
+                    numeric: None,
                 })],
             }],
         )
@@ -1089,6 +1090,7 @@ mod tests {
                     anchor: ChartTextAnchor::Start,
                     baseline: ChartTextBaseline::Alphabetic,
                     tnum: false,
+                    numeric: None,
                 }),
                 ChartPrimitive::Text(ChartText {
                     content: "BOLD".to_owned(),
@@ -1100,6 +1102,7 @@ mod tests {
                     anchor: ChartTextAnchor::Start,
                     baseline: ChartTextBaseline::Alphabetic,
                     tnum: false,
+                    numeric: None,
                 }),
             ],
             zero_baseline: None,

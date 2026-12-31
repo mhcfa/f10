@@ -2284,6 +2284,7 @@ mod tests {
                     italic: false,
                     tnum: false,
                     color: INK,
+                    numeric: None,
                 }),
             ),
             (
@@ -2298,6 +2299,7 @@ mod tests {
                     italic: false,
                     tnum: false,
                     color: INK,
+                    numeric: None,
                 }),
             ),
             (
@@ -2312,6 +2314,7 @@ mod tests {
                     italic: false,
                     tnum: false,
                     color: INK,
+                    numeric: None,
                 }),
             ),
         ];
@@ -2663,6 +2666,7 @@ mod tests {
                     italic: false,
                     tnum: false,
                     color: INK,
+                    numeric: None,
                 }),
                 // 18: Transparent `a == 0` text preserved.
                 ChartPrimitive::Text(ChartText {
@@ -2680,6 +2684,7 @@ mod tests {
                         b: 0,
                         a: 0,
                     },
+                    numeric: None,
                 }),
                 // 19: ClipRect with one visible child.
                 ChartPrimitive::ClipRect {
@@ -3117,6 +3122,7 @@ mod tests {
                             italic: false,
                             tnum: false,
                             color: INK,
+                            numeric: None,
                         }),
                         // 14: Straddling text with anchor outside clip.left (x=30 < 40) whose AABB overlaps clip -> kept.
                         ChartPrimitive::Text(ChartText {
@@ -3129,6 +3135,7 @@ mod tests {
                             italic: false,
                             tnum: false,
                             color: INK,
+                            numeric: None,
                         }),
                         // Dropped: Boundary-tangent text touching clip.right (x=160, zero overlap area).
                         ChartPrimitive::Text(ChartText {
@@ -3141,6 +3148,7 @@ mod tests {
                             italic: false,
                             tnum: false,
                             color: INK,
+                            numeric: None,
                         }),
                         // Dropped: Text strictly outside clip.
                         ChartPrimitive::Text(ChartText {
@@ -3153,6 +3161,7 @@ mod tests {
                             italic: false,
                             tnum: false,
                             color: INK,
+                            numeric: None,
                         }),
                         // Dropped: Nested disjoint ClipRect & zero-area ClipRect.
                         ChartPrimitive::ClipRect {
@@ -3381,6 +3390,7 @@ mod tests {
                     italic: idx % 3 == 1,
                     tnum: true,
                     color: INK,
+                    numeric: None,
                 }));
             }
         }
@@ -3395,6 +3405,7 @@ mod tests {
             italic: false,
             tnum: false,
             color: INK,
+            numeric: None,
         }));
         // 10: Arabic RTL label.
         primitives.push(ChartPrimitive::Text(ChartText {
@@ -3407,6 +3418,7 @@ mod tests {
             italic: false,
             tnum: false,
             color: INK,
+            numeric: None,
         }));
         // 11: Filled + stroked rect with semi-transparent fill (`a=128`) under `opacity=0.5` -> alpha=25098.
         primitives.push(ChartPrimitive::Rect {

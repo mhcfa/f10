@@ -7,16 +7,18 @@
 //! label gliding/cross-fading, cross-kind centroid cross-fade fallback, and `revealChart`-aligned
 //! per-primitive anchor enter/exit animations.
 
+use std::sync::Arc;
+
 use indexmap::{IndexMap, IndexSet};
 use tiny_skia::{
     BlendMode, FillRule, FilterQuality, Path, PathBuilder, Pixmap, PixmapPaint, Transform,
 };
 
-use crate::charts::marks::{ChartMark, XyChartMark};
+use crate::charts::marks::{ChartMark, XyChartMark, label_backdrop_pad_x_pt};
 use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartMarkKind};
 use crate::charts::{
-    ChartPart, ChartPrimitive, ChartRenderSpec, ChartScene, ChartStroke, ChartTag, ChartTarget,
-    ChartText, FootballFieldMode, PathCommand,
+    ChartCompactMode, ChartPart, ChartPrimitive, ChartRenderSpec, ChartScene, ChartStroke,
+    ChartTag, ChartTarget, ChartText, ChartTextAnchor, FootballFieldMode, PathCommand,
 };
 use crate::compiler::bind::BoundChart;
 use crate::compiler::emit::common::clamp_radius;
@@ -47,6 +49,7 @@ use crate::compiler::emit::raster::stroke::{
     late_fade_opacity, parse_path, resample_subpath_uniform,
 };
 use crate::compiler::emit::raster::text::{GlyphOutlineCache, draw_shaped_glyph_run};
+use crate::compiler::emit::raster::{ShapedChartLabel, TickTextCache, TickTextRequest};
 use crate::compiler::inspect::chart::{
     BboxAccum, PreShapedChartText, count_chart_texts, include_chart_text_fallback_bounds,
 };
@@ -55,6 +58,7 @@ use crate::fonts::FontSet;
 use crate::geometry::Pt;
 use crate::id::NodeId;
 use crate::spec::{BarStyle, Rgba, SeriesEmphasis};
+use crate::text::{OwnedTextShaper, ShapedParagraph};
 
 const MAX_DIRECT_POLYGON_VERTS: usize = 128;
 const SEAM_EXIT_END: f64 = 0.08;
@@ -442,6 +446,8 @@ pub(super) struct ChartMorphArgs<'a> {
     pub fonts: &'a FontSet,
     pub glyph_cache: &'a mut GlyphOutlineCache,
     pub chart_texts: &'a mut IndexMap<NodeId, Vec<Option<PreShapedChartText>>>,
+    pub tick_shaper: &'a mut Option<OwnedTextShaper>,
+    pub tick_texts: &'a mut TickTextCache,
     pub base_scale: f32,
     pub from_node: NodeId,
     pub to_node: NodeId,
@@ -3510,74 +3516,96 @@ fn morph_closed_contour_pair(
     )
 }
 
+fn morph_rect_pair_with_horiz_override(
+    target: &mut RenderTarget<'_>,
+    args: &PrimPairArgs<'_>,
+    horiz_override: Option<(f64, f64)>,
+) -> Result<(), F10Error> {
+    let (
+        ChartPrimitive::Rect {
+            rect: ra,
+            radius: rad_a,
+            fill: fill_a,
+            stroke: stroke_a,
+        },
+        ChartPrimitive::Rect {
+            rect: rb,
+            radius: rad_b,
+            fill: fill_b,
+            stroke: stroke_b,
+        },
+    ) = (args.ga.prim, args.gb.prim)
+    else {
+        return Ok(());
+    };
+    let p = args.p_geom;
+    let rect_a = [
+        (args.ga.origin.ox + f64::from(ra.x().get())) as f32,
+        (args.ga.origin.oy + f64::from(ra.y().get())) as f32,
+        ra.width().get(),
+        ra.height().get(),
+    ];
+    let rect_b = [
+        (args.gb.origin.ox + f64::from(rb.x().get())) as f32,
+        (args.gb.origin.oy + f64::from(rb.y().get())) as f32,
+        rb.width().get(),
+        rb.height().get(),
+    ];
+    let mut rect_p = lerp_rect_edges_f64(rect_a, rect_b, p);
+    if let Some((min_l, max_r)) = horiz_override {
+        let base_l = f64::from(rect_p[0]);
+        let base_r = base_l + f64::from(rect_p[2]);
+        let exp_l = base_l.min(min_l);
+        let exp_r = base_r.max(max_r);
+        if exp_l.is_finite() && exp_r.is_finite() && exp_r > exp_l {
+            rect_p[0] = exp_l as f32;
+            rect_p[2] = (exp_r - exp_l) as f32;
+        }
+    }
+    if !rect_p[0].is_finite()
+        || !rect_p[1].is_finite()
+        || !rect_p[2].is_finite()
+        || !rect_p[3].is_finite()
+        || rect_p[2] <= 0.0
+        || rect_p[3] <= 0.0
+    {
+        return Ok(());
+    }
+    let r_a = clamp_radius(rad_a.get(), rect_a[2], rect_a[3]);
+    let r_b = clamp_radius(rad_b.get(), rect_b[2], rect_b[3]);
+    let r_p = clamp_radius(
+        lerp_f64(f64::from(r_a), f64::from(r_b), p) as f32,
+        rect_p[2],
+        rect_p[3],
+    );
+    let Some(path) = rounded_rect_path(rect_p[0], rect_p[1], rect_p[2], rect_p[3], r_p) else {
+        return Ok(());
+    };
+    paint_morphed_path_surface(
+        target,
+        args.base_scale,
+        &path,
+        PathSurfaceStyle {
+            fill_a: *fill_a,
+            stroke_a: *stroke_a,
+            op_a: args.op_a,
+            fill_b: *fill_b,
+            stroke_b: *stroke_b,
+            op_b: args.op_b,
+            p_geom: p,
+            p_color: args.p_color,
+        },
+    )
+}
+
 fn morph_primitive_pair(
     target: &mut RenderTarget<'_>,
     args: PrimPairArgs<'_>,
 ) -> Result<(), F10Error> {
     let p = args.p_geom;
     match (args.ga.prim, args.gb.prim) {
-        (
-            ChartPrimitive::Rect {
-                rect: ra,
-                radius: rad_a,
-                fill: fill_a,
-                stroke: stroke_a,
-            },
-            ChartPrimitive::Rect {
-                rect: rb,
-                radius: rad_b,
-                fill: fill_b,
-                stroke: stroke_b,
-            },
-        ) => {
-            let rect_a = [
-                (args.ga.origin.ox + f64::from(ra.x().get())) as f32,
-                (args.ga.origin.oy + f64::from(ra.y().get())) as f32,
-                ra.width().get(),
-                ra.height().get(),
-            ];
-            let rect_b = [
-                (args.gb.origin.ox + f64::from(rb.x().get())) as f32,
-                (args.gb.origin.oy + f64::from(rb.y().get())) as f32,
-                rb.width().get(),
-                rb.height().get(),
-            ];
-            let rect_p = lerp_rect_edges_f64(rect_a, rect_b, p);
-            if !rect_p[0].is_finite()
-                || !rect_p[1].is_finite()
-                || !rect_p[2].is_finite()
-                || !rect_p[3].is_finite()
-                || rect_p[2] <= 0.0
-                || rect_p[3] <= 0.0
-            {
-                return Ok(());
-            }
-            let r_a = clamp_radius(rad_a.get(), rect_a[2], rect_a[3]);
-            let r_b = clamp_radius(rad_b.get(), rect_b[2], rect_b[3]);
-            let r_p = clamp_radius(
-                lerp_f64(f64::from(r_a), f64::from(r_b), p) as f32,
-                rect_p[2],
-                rect_p[3],
-            );
-            let Some(path) = rounded_rect_path(rect_p[0], rect_p[1], rect_p[2], rect_p[3], r_p)
-            else {
-                return Ok(());
-            };
-            paint_morphed_path_surface(
-                target,
-                args.base_scale,
-                &path,
-                PathSurfaceStyle {
-                    fill_a: *fill_a,
-                    stroke_a: *stroke_a,
-                    op_a: args.op_a,
-                    fill_b: *fill_b,
-                    stroke_b: *stroke_b,
-                    op_b: args.op_b,
-                    p_geom: p,
-                    p_color: args.p_color,
-                },
-            )
+        (ChartPrimitive::Rect { .. }, ChartPrimitive::Rect { .. }) => {
+            morph_rect_pair_with_horiz_override(target, &args, None)
         }
         (
             ChartPrimitive::Circle {
@@ -4008,9 +4036,559 @@ fn label_blocks_direct_eligible(
     true
 }
 
+const fn is_compact_mode(mode: ChartCompactMode) -> bool {
+    match mode {
+        ChartCompactMode::Regular => false,
+        ChartCompactMode::Narrow | ChartCompactMode::Short | ChartCompactMode::NarrowAndShort => {
+            true
+        }
+    }
+}
+
+enum LeafClass {
+    StaticDirect,
+    StaticStyleCrossFade,
+    LiveTick {
+        live_text: String,
+        style_matches: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LeafHorizAnchor {
+    SameAnchor {
+        anchor: ChartTextAnchor,
+        anchor_x_p: f64,
+    },
+    FlippedCenter {
+        cx_p: f64,
+    },
+}
+
+impl LeafHorizAnchor {
+    fn resolve_left(self, width: f64) -> f64 {
+        match self {
+            Self::SameAnchor { anchor, anchor_x_p } => match anchor {
+                ChartTextAnchor::Start => anchor_x_p,
+                ChartTextAnchor::Middle => anchor_x_p - 0.5 * width,
+                ChartTextAnchor::End => anchor_x_p - width,
+            },
+            Self::FlippedCenter { cx_p } => cx_p - 0.5 * width,
+        }
+    }
+}
+
+enum PlannedTickLeaf {
+    StaticDirect,
+    SingleStyleLive {
+        shaped: Arc<ShapedChartLabel>,
+        left_x: f64,
+        baseline_y_p: f64,
+    },
+    DualStyleLive {
+        shaped_a: Arc<ShapedChartLabel>,
+        shaped_b: Arc<ShapedChartLabel>,
+        left_a: f64,
+        left_b: f64,
+        scale_a: f64,
+        scale_b: f64,
+        sz_p: f64,
+        baseline_y_p: f64,
+    },
+    StaticDualStyle {
+        left_a: f64,
+        left_b: f64,
+        scale_a: f64,
+        scale_b: f64,
+        sz_p: f64,
+        baseline_y_p: f64,
+    },
+}
+
+struct PlannedTickLabelBlock {
+    leaves: Vec<PlannedTickLeaf>,
+    live_min_x: f64,
+    live_max_x: f64,
+}
+
+enum LabelBlockPlan {
+    AllStaticDirect,
+    CrossFade,
+    LiveTick(PlannedTickLabelBlock),
+}
+
+struct TickPlanEnv<'a> {
+    fonts: &'a FontSet,
+    tick_shaper: &'a mut Option<OwnedTextShaper>,
+    tick_texts: &'a mut TickTextCache,
+    families_a: &'a [String],
+    families_b: &'a [String],
+    pre_a: &'a [Option<PreShapedChartText>],
+    pre_b: &'a [Option<PreShapedChartText>],
+    p_geom: f64,
+}
+
+/// Computes exact endpoint text bounds `[min_x, min_y, max_x, max_y]` in page `pt` across all
+/// leaves in `block` from actual `ShapedGlyphRun` `ascent`/`descent` metrics.
+fn endpoint_label_block_exact_bbox(
+    block: &LabelBlock<'_>,
+    pre_shaped: &[Option<PreShapedChartText>],
+) -> Option<[f64; 4]> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut any = false;
+
+    for leaf in &block.leaves {
+        let pre = pre_shaped.get(leaf.text_slot)?.as_ref()?;
+        let start_x = leaf.origin.ox + pre.start_x_offset;
+        let w = f64::from(pre.shaped.width.get()).max(0.0);
+        let base_y = leaf.origin.oy + pre.local_baseline_y;
+
+        let mut leaf_top = f64::INFINITY;
+        let mut leaf_bot = f64::NEG_INFINITY;
+        for line in &pre.shaped.lines {
+            for run in &line.glyph_runs {
+                if run.glyphs.is_empty() || !run.font_size.is_positive() {
+                    continue;
+                }
+                let run_base_y = base_y + f64::from(run.baseline_y.get()) - pre.first_baseline;
+                let run_top = run_base_y - f64::from(run.ascent.get());
+                let run_bot = run_base_y + f64::from(run.descent.get());
+                leaf_top = leaf_top.min(run_top);
+                leaf_bot = leaf_bot.max(run_bot);
+            }
+        }
+        if !leaf_top.is_finite() || !leaf_bot.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(start_x);
+        max_x = max_x.max(start_x + w);
+        min_y = min_y.min(leaf_top);
+        max_y = max_y.max(leaf_bot);
+        any = true;
+    }
+
+    if any && min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+        Some([min_x, min_y, max_x, max_y])
+    } else {
+        None
+    }
+}
+
+fn plan_tick_label_block(
+    block_a: &LabelBlock<'_>,
+    block_b: &LabelBlock<'_>,
+    env: &mut TickPlanEnv<'_>,
+) -> LabelBlockPlan {
+    if block_a.leaves.is_empty() || block_a.leaves.len() != block_b.leaves.len() {
+        return LabelBlockPlan::CrossFade;
+    }
+
+    let mut classes = Vec::with_capacity(block_a.leaves.len());
+    let mut has_live_tick = false;
+
+    for (la, lb) in block_a.leaves.iter().zip(block_b.leaves.iter()) {
+        let (Some(pa), Some(pb)) = (
+            env.pre_a.get(la.text_slot).and_then(Option::as_ref),
+            env.pre_b.get(lb.text_slot).and_then(Option::as_ref),
+        ) else {
+            return if label_blocks_direct_eligible(block_a, block_b, env.pre_a, env.pre_b) {
+                LabelBlockPlan::AllStaticDirect
+            } else {
+                LabelBlockPlan::CrossFade
+            };
+        };
+        if !la.text.size.is_positive() || !lb.text.size.is_positive() {
+            return LabelBlockPlan::CrossFade;
+        }
+        let style_matches = env.families_a == env.families_b
+            && la.text.size == lb.text.size
+            && la.text.weight == lb.text.weight
+            && la.text.italic == lb.text.italic
+            && la.text.tnum == lb.text.tnum;
+
+        if la.text.content == lb.text.content {
+            if style_matches && preshaped_runs_match(Some(pa), Some(pb)) {
+                classes.push(LeafClass::StaticDirect);
+            } else {
+                classes.push(LeafClass::StaticStyleCrossFade);
+            }
+        } else if let (Some(na), Some(nb)) =
+            (la.text.numeric.as_deref(), lb.text.numeric.as_deref())
+            && let Some(Ok(live_text)) = na.format_lerped(nb, env.p_geom)
+            && !live_text.is_empty()
+        {
+            has_live_tick = true;
+            classes.push(LeafClass::LiveTick {
+                live_text,
+                style_matches,
+            });
+        } else {
+            return LabelBlockPlan::CrossFade;
+        }
+    }
+
+    if !has_live_tick {
+        return if label_blocks_direct_eligible(block_a, block_b, env.pre_a, env.pre_b) {
+            LabelBlockPlan::AllStaticDirect
+        } else {
+            LabelBlockPlan::CrossFade
+        };
+    }
+
+    let mut planned = Vec::with_capacity(classes.len());
+    let mut live_min_x = f64::INFINITY;
+    let mut live_max_x = f64::NEG_INFINITY;
+
+    for ((la, lb), class) in block_a
+        .leaves
+        .iter()
+        .zip(block_b.leaves.iter())
+        .zip(classes)
+    {
+        let (Some(pa), Some(pb)) = (
+            env.pre_a.get(la.text_slot).and_then(Option::as_ref),
+            env.pre_b.get(lb.text_slot).and_then(Option::as_ref),
+        ) else {
+            return LabelBlockPlan::CrossFade;
+        };
+
+        let baseline_y_p = lerp_f64(
+            la.origin.oy + pa.local_baseline_y,
+            lb.origin.oy + pb.local_baseline_y,
+            env.p_geom,
+        );
+        if !baseline_y_p.is_finite() {
+            return LabelBlockPlan::CrossFade;
+        }
+
+        let horiz_anchor = if la.text.anchor == lb.text.anchor {
+            let anchor_x_p = lerp_f64(
+                la.origin.ox + f64::from(la.text.position.x.get()),
+                lb.origin.ox + f64::from(lb.text.position.x.get()),
+                env.p_geom,
+            );
+            LeafHorizAnchor::SameAnchor {
+                anchor: la.text.anchor,
+                anchor_x_p,
+            }
+        } else {
+            let cx_a = la.origin.ox + pa.start_x_offset + 0.5 * f64::from(pa.shaped.width.get());
+            let cx_b = lb.origin.ox + pb.start_x_offset + 0.5 * f64::from(pb.shaped.width.get());
+            LeafHorizAnchor::FlippedCenter {
+                cx_p: lerp_f64(cx_a, cx_b, env.p_geom),
+            }
+        };
+
+        match class {
+            LeafClass::StaticDirect => {
+                let left_x = lerp_f64(
+                    la.origin.ox + pa.start_x_offset,
+                    lb.origin.ox + pb.start_x_offset,
+                    env.p_geom,
+                );
+                let w = f64::from(pa.shaped.width.get()).max(0.0);
+                let right_x = left_x + w;
+                if !left_x.is_finite() || !right_x.is_finite() {
+                    return LabelBlockPlan::CrossFade;
+                }
+                live_min_x = live_min_x.min(left_x);
+                live_max_x = live_max_x.max(right_x);
+                planned.push(PlannedTickLeaf::StaticDirect);
+            }
+            LeafClass::LiveTick {
+                live_text,
+                style_matches: true,
+            } => {
+                let Some(shaped) = env.tick_texts.get_or_shape(
+                    env.tick_shaper,
+                    env.fonts,
+                    TickTextRequest {
+                        content: &live_text,
+                        families: env.families_a,
+                        size: la.text.size,
+                        weight: la.text.weight,
+                        italic: la.text.italic,
+                        tnum: la.text.tnum,
+                    },
+                ) else {
+                    return LabelBlockPlan::CrossFade;
+                };
+                let w = f64::from(shaped.shaped.width.get()).max(0.0);
+                let left_x = horiz_anchor.resolve_left(w);
+                let right_x = left_x + w;
+                if !left_x.is_finite() || !right_x.is_finite() {
+                    return LabelBlockPlan::CrossFade;
+                }
+                live_min_x = live_min_x.min(left_x);
+                live_max_x = live_max_x.max(right_x);
+                planned.push(PlannedTickLeaf::SingleStyleLive {
+                    shaped,
+                    left_x,
+                    baseline_y_p,
+                });
+            }
+            LeafClass::LiveTick {
+                live_text,
+                style_matches: false,
+            } => {
+                let Some(shaped_a) = env.tick_texts.get_or_shape(
+                    env.tick_shaper,
+                    env.fonts,
+                    TickTextRequest {
+                        content: &live_text,
+                        families: env.families_a,
+                        size: la.text.size,
+                        weight: la.text.weight,
+                        italic: la.text.italic,
+                        tnum: la.text.tnum,
+                    },
+                ) else {
+                    return LabelBlockPlan::CrossFade;
+                };
+                let Some(shaped_b) = env.tick_texts.get_or_shape(
+                    env.tick_shaper,
+                    env.fonts,
+                    TickTextRequest {
+                        content: &live_text,
+                        families: env.families_b,
+                        size: lb.text.size,
+                        weight: lb.text.weight,
+                        italic: lb.text.italic,
+                        tnum: lb.text.tnum,
+                    },
+                ) else {
+                    return LabelBlockPlan::CrossFade;
+                };
+                let sz_a = f64::from(la.text.size.get());
+                let sz_b = f64::from(lb.text.size.get());
+                let sz_p = lerp_f64(sz_a, sz_b, env.p_geom);
+                let scale_a = sz_p / sz_a;
+                let scale_b = sz_p / sz_b;
+                let w_a = f64::from(shaped_a.shaped.width.get()).max(0.0) * scale_a;
+                let w_b = f64::from(shaped_b.shaped.width.get()).max(0.0) * scale_b;
+                let left_a = horiz_anchor.resolve_left(w_a);
+                let left_b = horiz_anchor.resolve_left(w_b);
+                if !scale_a.is_finite()
+                    || scale_a <= 0.0
+                    || !scale_b.is_finite()
+                    || scale_b <= 0.0
+                    || !left_a.is_finite()
+                    || !left_b.is_finite()
+                    || !w_a.is_finite()
+                    || !w_b.is_finite()
+                {
+                    return LabelBlockPlan::CrossFade;
+                }
+                live_min_x = live_min_x.min(left_a.min(left_b));
+                live_max_x = live_max_x.max((left_a + w_a).max(left_b + w_b));
+                planned.push(PlannedTickLeaf::DualStyleLive {
+                    shaped_a,
+                    shaped_b,
+                    left_a,
+                    left_b,
+                    scale_a,
+                    scale_b,
+                    sz_p,
+                    baseline_y_p,
+                });
+            }
+            LeafClass::StaticStyleCrossFade => {
+                let sz_a = f64::from(la.text.size.get());
+                let sz_b = f64::from(lb.text.size.get());
+                let sz_p = lerp_f64(sz_a, sz_b, env.p_geom);
+                let scale_a = sz_p / sz_a;
+                let scale_b = sz_p / sz_b;
+                let w_a = f64::from(pa.shaped.width.get()).max(0.0) * scale_a;
+                let w_b = f64::from(pb.shaped.width.get()).max(0.0) * scale_b;
+                let left_a = horiz_anchor.resolve_left(w_a);
+                let left_b = horiz_anchor.resolve_left(w_b);
+                if !scale_a.is_finite()
+                    || scale_a <= 0.0
+                    || !scale_b.is_finite()
+                    || scale_b <= 0.0
+                    || !left_a.is_finite()
+                    || !left_b.is_finite()
+                    || !w_a.is_finite()
+                    || !w_b.is_finite()
+                {
+                    return LabelBlockPlan::CrossFade;
+                }
+                live_min_x = live_min_x.min(left_a.min(left_b));
+                live_max_x = live_max_x.max((left_a + w_a).max(left_b + w_b));
+                planned.push(PlannedTickLeaf::StaticDualStyle {
+                    left_a,
+                    left_b,
+                    scale_a,
+                    scale_b,
+                    sz_p,
+                    baseline_y_p,
+                });
+            }
+        }
+    }
+
+    LabelBlockPlan::LiveTick(PlannedTickLabelBlock {
+        leaves: planned,
+        live_min_x,
+        live_max_x,
+    })
+}
+
+struct DualStyleLeafDraw<'a> {
+    fonts: &'a FontSet,
+    glyph_cache: &'a mut GlyphOutlineCache,
+    base_scale: f32,
+    shaped_a: &'a ShapedParagraph,
+    first_baseline_a: f64,
+    left_a: f64,
+    scale_a: f64,
+    color_a: Rgba,
+    opacity_a: f64,
+    shaped_b: &'a ShapedParagraph,
+    first_baseline_b: f64,
+    left_b: f64,
+    scale_b: f64,
+    color_b: Rgba,
+    opacity_b: f64,
+    sz_p: f64,
+    baseline_y_p: f64,
+    p_color: f64,
+}
+
+fn paint_dual_style_leaf(
+    target: &mut RenderTarget<'_>,
+    draw: DualStyleLeafDraw<'_>,
+) -> Result<(), F10Error> {
+    let sz = (draw.sz_p as f32).max(1.0);
+    let w_a = (f64::from(draw.shaped_a.width.get()).max(0.0) * draw.scale_a) as f32;
+    let w_b = (f64::from(draw.shaped_b.width.get()).max(0.0) * draw.scale_b) as f32;
+    let x_min = (draw.left_a.min(draw.left_b) as f32) - sz * 0.35;
+    let x_max =
+        ((draw.left_a + f64::from(w_a)).max(draw.left_b + f64::from(w_b)) as f32) + sz * 0.35;
+    let y_base = draw.baseline_y_p as f32;
+
+    let mut max_asc = sz * 1.25;
+    let mut max_desc = sz * 0.50;
+    for (sh, sc) in [(draw.shaped_a, draw.scale_a), (draw.shaped_b, draw.scale_b)] {
+        for line in &sh.lines {
+            for run in &line.glyph_runs {
+                max_asc = max_asc.max((f64::from(run.ascent.get()) * sc) as f32 + sz * 0.25);
+                max_desc = max_desc.max((f64::from(run.descent.get()) * sc) as f32 + sz * 0.25);
+            }
+        }
+    }
+    let page_bbox = [x_min, y_base - max_asc, x_max, y_base + max_desc];
+    let Some(px_bounds) = transform_bbox_corners(target.page_transform(), page_bbox) else {
+        return Ok(());
+    };
+    let Some((lx0, ly0, lw, lh)) = allocate_tight_actor_rect(target, px_bounds)? else {
+        return Ok(());
+    };
+
+    let off_ts =
+        Transform::from_translate(-(lx0 as f32), -(ly0 as f32)).pre_concat(target.page_transform());
+
+    let mut pm_a = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+        reason: format!("failed to allocate dual-style tick label A ({lw}x{lh})"),
+    })?;
+    let mut pm_b = Pixmap::new(lw, lh).ok_or_else(|| F10Error::RasterEmitFailed {
+        reason: format!("failed to allocate dual-style tick label B ({lw}x{lh})"),
+    })?;
+
+    let render_side = |pm: &mut Pixmap,
+                       mask_pool: &mut super::paint::MaskPool,
+                       gc: &mut GlyphOutlineCache,
+                       shaped: &ShapedParagraph,
+                       first_baseline: f64,
+                       left: f64,
+                       scale: f64,
+                       color: Rgba,
+                       opacity: f64|
+     -> Result<(), F10Error> {
+        if opacity <= 0.0 || color.a == 0 {
+            return Ok(());
+        }
+        let sub_ts = off_ts
+            .pre_translate(left as f32, draw.baseline_y_p as f32)
+            .pre_scale(scale as f32, scale as f32);
+        let mut sub_t = RenderTarget::with_transform(pm, mask_pool, draw.base_scale, sub_ts, false);
+        let mut res = Ok(());
+        'outer: for line in &shaped.lines {
+            for run in &line.glyph_runs {
+                if run.glyphs.is_empty() || !run.font_size.is_positive() {
+                    continue;
+                }
+                let run_x = run.x.get();
+                let run_y = (f64::from(run.baseline_y.get()) - first_baseline) as f32;
+                if !run_x.is_finite() || !run_y.is_finite() {
+                    continue;
+                }
+                if let Err(err) =
+                    draw_shaped_glyph_run(&mut sub_t, draw.fonts, gc, run, run_x, run_y, color)
+                {
+                    res = Err(err);
+                    break 'outer;
+                }
+            }
+        }
+        sub_t.finish();
+        res?;
+        if opacity < 1.0 {
+            scale_pixmap_premultiplied(pm, opacity as f32);
+        }
+        Ok(())
+    };
+
+    render_side(
+        &mut pm_a,
+        target.mask_pool,
+        draw.glyph_cache,
+        draw.shaped_a,
+        draw.first_baseline_a,
+        draw.left_a,
+        draw.scale_a,
+        draw.color_a,
+        draw.opacity_a,
+    )?;
+    render_side(
+        &mut pm_b,
+        target.mask_pool,
+        draw.glyph_cache,
+        draw.shaped_b,
+        draw.first_baseline_b,
+        draw.left_b,
+        draw.scale_b,
+        draw.color_b,
+        draw.opacity_b,
+    )?;
+
+    blend_pixmaps_premultiplied_in_place(&mut pm_a, &pm_b, draw.p_color as f32);
+    let blit_paint = PixmapPaint {
+        opacity: 1.0,
+        blend_mode: BlendMode::SourceOver,
+        quality: FilterQuality::Nearest,
+    };
+    target.pixmap.draw_pixmap(
+        lx0,
+        ly0,
+        pm_a.as_ref(),
+        &blit_paint,
+        Transform::identity(),
+        target.clips.active(),
+    );
+    Ok(())
+}
+
 struct LabelPairArgs<'a> {
     fonts: &'a FontSet,
     glyph_cache: &'a mut GlyphOutlineCache,
+    tick_shaper: &'a mut Option<OwnedTextShaper>,
+    tick_texts: &'a mut TickTextCache,
+    families_a: &'a [String],
+    families_b: &'a [String],
     base_scale: f32,
     block_a: &'a LabelBlock<'a>,
     block_b: &'a LabelBlock<'a>,
@@ -4018,6 +4596,85 @@ struct LabelPairArgs<'a> {
     pre_b: &'a [Option<PreShapedChartText>],
     p_geom: f64,
     p_color: f64,
+    preplanned: Option<LabelBlockPlan>,
+}
+
+struct StaticDirectLeafDraw<'a> {
+    la: &'a ExtractedTextLeaf<'a>,
+    lb: &'a ExtractedTextLeaf<'a>,
+    pa: &'a PreShapedChartText,
+    pb: &'a PreShapedChartText,
+    color_p: Rgba,
+    p_geom: f64,
+}
+
+fn draw_static_direct_leaf(
+    target: &mut RenderTarget<'_>,
+    fonts: &FontSet,
+    glyph_cache: &mut GlyphOutlineCache,
+    draw: StaticDirectLeafDraw<'_>,
+) -> Result<(), F10Error> {
+    let StaticDirectLeafDraw {
+        la,
+        lb,
+        pa,
+        pb,
+        color_p,
+        p_geom,
+    } = draw;
+    if color_p.a == 0 {
+        return Ok(());
+    }
+    for (line_a, line_b) in pa.shaped.lines.iter().zip(pb.shaped.lines.iter()) {
+        for (run_a, run_b) in line_a.glyph_runs.iter().zip(line_b.glyph_runs.iter()) {
+            if run_a.glyphs.is_empty() || !run_a.font_size.is_positive() {
+                continue;
+            }
+            let x_a = la.origin.ox + pa.start_x_offset + f64::from(run_a.x.get());
+            let y_a = la.origin.oy + pa.local_baseline_y + f64::from(run_a.baseline_y.get())
+                - pa.first_baseline;
+            let x_b = lb.origin.ox + pb.start_x_offset + f64::from(run_b.x.get());
+            let y_b = lb.origin.oy + pb.local_baseline_y + f64::from(run_b.baseline_y.get())
+                - pb.first_baseline;
+            let run_x = lerp_f64(x_a, x_b, p_geom) as f32;
+            let run_y = lerp_f64(y_a, y_b, p_geom) as f32;
+            if !run_x.is_finite() || !run_y.is_finite() {
+                continue;
+            }
+            let _ =
+                draw_shaped_glyph_run(target, fonts, glyph_cache, run_a, run_x, run_y, color_p)?;
+        }
+    }
+    Ok(())
+}
+
+fn draw_single_style_live_leaf(
+    target: &mut RenderTarget<'_>,
+    fonts: &FontSet,
+    glyph_cache: &mut GlyphOutlineCache,
+    shaped: &ShapedChartLabel,
+    left_x: f64,
+    baseline_y_p: f64,
+    color_p: Rgba,
+) -> Result<(), F10Error> {
+    if color_p.a == 0 {
+        return Ok(());
+    }
+    for line in &shaped.shaped.lines {
+        for run in &line.glyph_runs {
+            if run.glyphs.is_empty() || !run.font_size.is_positive() {
+                continue;
+            }
+            let run_x = (left_x + f64::from(run.x.get())) as f32;
+            let run_y =
+                (baseline_y_p + f64::from(run.baseline_y.get()) - shaped.first_baseline) as f32;
+            if !run_x.is_finite() || !run_y.is_finite() {
+                continue;
+            }
+            let _ = draw_shaped_glyph_run(target, fonts, glyph_cache, run, run_x, run_y, color_p)?;
+        }
+    }
+    Ok(())
 }
 
 fn morph_label_block_pair(
@@ -4027,6 +4684,10 @@ fn morph_label_block_pair(
     let LabelPairArgs {
         fonts,
         glyph_cache,
+        tick_shaper,
+        tick_texts,
+        families_a,
+        families_b,
         base_scale,
         block_a,
         block_b,
@@ -4034,53 +4695,40 @@ fn morph_label_block_pair(
         pre_b,
         p_geom,
         p_color,
+        preplanned,
     } = args;
 
-    if label_blocks_direct_eligible(block_a, block_b, pre_a, pre_b) {
-        let op_sub_p = lerp_f64(block_a.opacity, block_b.opacity, p_color);
-        if !op_sub_p.is_finite() || op_sub_p <= 0.0 {
-            return Ok(());
-        }
-        let (wa, wb) = if op_sub_p < 1.0 {
-            (block_a.opacity / op_sub_p, block_b.opacity / op_sub_p)
-        } else {
-            (1.0, 1.0)
-        };
+    let plan = match preplanned {
+        Some(existing) => existing,
+        None => plan_tick_label_block(
+            block_a,
+            block_b,
+            &mut TickPlanEnv {
+                fonts,
+                tick_shaper,
+                tick_texts,
+                families_a,
+                families_b,
+                pre_a,
+                pre_b,
+                p_geom,
+            },
+        ),
+    };
 
-        let mut bounds_acc = BboxAccum::new();
-        for (la, lb) in block_a.leaves.iter().zip(block_b.leaves.iter()) {
-            let (Some(pa), Some(pb)) = (
-                pre_a.get(la.text_slot).and_then(Option::as_ref),
-                pre_b.get(lb.text_slot).and_then(Option::as_ref),
-            ) else {
-                continue;
+    match plan {
+        LabelBlockPlan::AllStaticDirect => {
+            let op_sub_p = lerp_f64(block_a.opacity, block_b.opacity, p_color);
+            if !op_sub_p.is_finite() || op_sub_p <= 0.0 {
+                return Ok(());
+            }
+            let (wa, wb) = if op_sub_p < 1.0 {
+                (block_a.opacity / op_sub_p, block_b.opacity / op_sub_p)
+            } else {
+                (1.0, 1.0)
             };
-            let start_x = lerp_f64(
-                la.origin.ox + pa.start_x_offset,
-                lb.origin.ox + pb.start_x_offset,
-                p_geom,
-            ) as f32;
-            let base_y = lerp_f64(
-                la.origin.oy + pa.local_baseline_y,
-                lb.origin.oy + pb.local_baseline_y,
-                p_geom,
-            ) as f32;
-            let sz = la.text.size.get().max(1.0);
-            let w = pa.shaped.width.get().max(0.0);
-            bounds_acc.include_rect(
-                start_x - sz * 0.3,
-                base_y - sz * 1.25,
-                w + sz * 0.6,
-                sz * 1.75,
-            );
-        }
-        let Some(interp_bounds) = bounds_acc.finish() else {
-            return Ok(());
-        };
 
-        let draw_direct = |t: &mut RenderTarget<'_>,
-                           gc: &mut GlyphOutlineCache|
-         -> Result<(), F10Error> {
+            let mut bounds_acc = BboxAccum::new();
             for (la, lb) in block_a.leaves.iter().zip(block_b.leaves.iter()) {
                 let (Some(pa), Some(pb)) = (
                     pre_a.get(la.text_slot).and_then(Option::as_ref),
@@ -4088,43 +4736,273 @@ fn morph_label_block_pair(
                 ) else {
                     continue;
                 };
-                let color_p =
-                    lerp_premul_rgba_weighted(la.text.color, wa, lb.text.color, wb, p_color);
-                if color_p.a == 0 {
-                    continue;
+                let start_x = lerp_f64(
+                    la.origin.ox + pa.start_x_offset,
+                    lb.origin.ox + pb.start_x_offset,
+                    p_geom,
+                ) as f32;
+                let base_y = lerp_f64(
+                    la.origin.oy + pa.local_baseline_y,
+                    lb.origin.oy + pb.local_baseline_y,
+                    p_geom,
+                ) as f32;
+                let sz = la.text.size.get().max(1.0);
+                let w = pa.shaped.width.get().max(0.0);
+                bounds_acc.include_rect(
+                    start_x - sz * 0.3,
+                    base_y - sz * 1.25,
+                    w + sz * 0.6,
+                    sz * 1.75,
+                );
+            }
+            let Some(interp_bounds) = bounds_acc.finish() else {
+                return Ok(());
+            };
+
+            let draw_direct = |t: &mut RenderTarget<'_>,
+                               gc: &mut GlyphOutlineCache|
+             -> Result<(), F10Error> {
+                for (la, lb) in block_a.leaves.iter().zip(block_b.leaves.iter()) {
+                    let (Some(pa), Some(pb)) = (
+                        pre_a.get(la.text_slot).and_then(Option::as_ref),
+                        pre_b.get(lb.text_slot).and_then(Option::as_ref),
+                    ) else {
+                        continue;
+                    };
+                    let color_p =
+                        lerp_premul_rgba_weighted(la.text.color, wa, lb.text.color, wb, p_color);
+                    draw_static_direct_leaf(
+                        t,
+                        fonts,
+                        gc,
+                        StaticDirectLeafDraw {
+                            la,
+                            lb,
+                            pa,
+                            pb,
+                            color_p,
+                            p_geom,
+                        },
+                    )?;
                 }
-                for (line_a, line_b) in pa.shaped.lines.iter().zip(pb.shaped.lines.iter()) {
-                    for (run_a, run_b) in line_a.glyph_runs.iter().zip(line_b.glyph_runs.iter()) {
-                        if run_a.glyphs.is_empty() || !run_a.font_size.is_positive() {
-                            continue;
+                Ok(())
+            };
+
+            return if op_sub_p < 1.0 {
+                target.with_opacity_layer(op_sub_p.clamp(0.0, 1.0) as f32, interp_bounds, |lt| {
+                    draw_direct(lt, glyph_cache)
+                })
+            } else {
+                draw_direct(target, glyph_cache)
+            };
+        }
+        LabelBlockPlan::LiveTick(planned) => {
+            let op_sub_p = lerp_f64(block_a.opacity, block_b.opacity, p_color);
+            if !op_sub_p.is_finite() || op_sub_p <= 0.0 {
+                return Ok(());
+            }
+            let (wa, wb) = if op_sub_p < 1.0 {
+                (block_a.opacity / op_sub_p, block_b.opacity / op_sub_p)
+            } else {
+                (1.0, 1.0)
+            };
+
+            for ((la, lb), leaf_plan) in block_a
+                .leaves
+                .iter()
+                .zip(block_b.leaves.iter())
+                .zip(planned.leaves)
+            {
+                let (Some(pa), Some(pb)) = (
+                    pre_a.get(la.text_slot).and_then(Option::as_ref),
+                    pre_b.get(lb.text_slot).and_then(Option::as_ref),
+                ) else {
+                    continue;
+                };
+                match leaf_plan {
+                    PlannedTickLeaf::StaticDirect => {
+                        let color_p = lerp_premul_rgba_weighted(
+                            la.text.color,
+                            wa,
+                            lb.text.color,
+                            wb,
+                            p_color,
+                        );
+                        if op_sub_p < 1.0 {
+                            let start_x = lerp_f64(
+                                la.origin.ox + pa.start_x_offset,
+                                lb.origin.ox + pb.start_x_offset,
+                                p_geom,
+                            ) as f32;
+                            let base_y = lerp_f64(
+                                la.origin.oy + pa.local_baseline_y,
+                                lb.origin.oy + pb.local_baseline_y,
+                                p_geom,
+                            ) as f32;
+                            let sz = la.text.size.get().max(1.0);
+                            let w = pa.shaped.width.get().max(0.0);
+                            let bbox = [
+                                start_x - sz * 0.3,
+                                base_y - sz * 1.25,
+                                start_x + w + sz * 0.3,
+                                base_y + sz * 0.5,
+                            ];
+                            target.with_opacity_layer(
+                                op_sub_p.clamp(0.0, 1.0) as f32,
+                                bbox,
+                                |lt| {
+                                    draw_static_direct_leaf(
+                                        lt,
+                                        fonts,
+                                        glyph_cache,
+                                        StaticDirectLeafDraw {
+                                            la,
+                                            lb,
+                                            pa,
+                                            pb,
+                                            color_p,
+                                            p_geom,
+                                        },
+                                    )
+                                },
+                            )?;
+                        } else {
+                            draw_static_direct_leaf(
+                                target,
+                                fonts,
+                                glyph_cache,
+                                StaticDirectLeafDraw {
+                                    la,
+                                    lb,
+                                    pa,
+                                    pb,
+                                    color_p,
+                                    p_geom,
+                                },
+                            )?;
                         }
-                        let x_a = la.origin.ox + pa.start_x_offset + f64::from(run_a.x.get());
-                        let y_a =
-                            la.origin.oy + pa.local_baseline_y + f64::from(run_a.baseline_y.get())
-                                - pa.first_baseline;
-                        let x_b = lb.origin.ox + pb.start_x_offset + f64::from(run_b.x.get());
-                        let y_b =
-                            lb.origin.oy + pb.local_baseline_y + f64::from(run_b.baseline_y.get())
-                                - pb.first_baseline;
-                        let run_x = lerp_f64(x_a, x_b, p_geom) as f32;
-                        let run_y = lerp_f64(y_a, y_b, p_geom) as f32;
-                        if !run_x.is_finite() || !run_y.is_finite() {
-                            continue;
+                    }
+                    PlannedTickLeaf::SingleStyleLive {
+                        shaped,
+                        left_x,
+                        baseline_y_p,
+                    } => {
+                        let color_p = lerp_premul_rgba_weighted(
+                            la.text.color,
+                            wa,
+                            lb.text.color,
+                            wb,
+                            p_color,
+                        );
+                        if op_sub_p < 1.0 {
+                            let sz = la.text.size.get().max(1.0);
+                            let w = shaped.shaped.width.get().max(0.0);
+                            let lx = left_x as f32;
+                            let by = baseline_y_p as f32;
+                            let bbox = [
+                                lx - sz * 0.3,
+                                by - sz * 1.25,
+                                lx + w + sz * 0.3,
+                                by + sz * 0.5,
+                            ];
+                            target.with_opacity_layer(
+                                op_sub_p.clamp(0.0, 1.0) as f32,
+                                bbox,
+                                |lt| {
+                                    draw_single_style_live_leaf(
+                                        lt,
+                                        fonts,
+                                        glyph_cache,
+                                        &shaped,
+                                        left_x,
+                                        baseline_y_p,
+                                        color_p,
+                                    )
+                                },
+                            )?;
+                        } else {
+                            draw_single_style_live_leaf(
+                                target,
+                                fonts,
+                                glyph_cache,
+                                &shaped,
+                                left_x,
+                                baseline_y_p,
+                                color_p,
+                            )?;
                         }
-                        let _ = draw_shaped_glyph_run(t, fonts, gc, run_a, run_x, run_y, color_p)?;
+                    }
+                    PlannedTickLeaf::DualStyleLive {
+                        shaped_a,
+                        shaped_b,
+                        left_a,
+                        left_b,
+                        scale_a,
+                        scale_b,
+                        sz_p,
+                        baseline_y_p,
+                    } => {
+                        paint_dual_style_leaf(
+                            target,
+                            DualStyleLeafDraw {
+                                fonts,
+                                glyph_cache,
+                                base_scale,
+                                shaped_a: &shaped_a.shaped,
+                                first_baseline_a: shaped_a.first_baseline,
+                                left_a,
+                                scale_a,
+                                color_a: la.text.color,
+                                opacity_a: block_a.opacity,
+                                shaped_b: &shaped_b.shaped,
+                                first_baseline_b: shaped_b.first_baseline,
+                                left_b,
+                                scale_b,
+                                color_b: lb.text.color,
+                                opacity_b: block_b.opacity,
+                                sz_p,
+                                baseline_y_p,
+                                p_color,
+                            },
+                        )?;
+                    }
+                    PlannedTickLeaf::StaticDualStyle {
+                        left_a,
+                        left_b,
+                        scale_a,
+                        scale_b,
+                        sz_p,
+                        baseline_y_p,
+                    } => {
+                        paint_dual_style_leaf(
+                            target,
+                            DualStyleLeafDraw {
+                                fonts,
+                                glyph_cache,
+                                base_scale,
+                                shaped_a: &pa.shaped,
+                                first_baseline_a: pa.first_baseline,
+                                left_a,
+                                scale_a,
+                                color_a: la.text.color,
+                                opacity_a: block_a.opacity,
+                                shaped_b: &pb.shaped,
+                                first_baseline_b: pb.first_baseline,
+                                left_b,
+                                scale_b,
+                                color_b: lb.text.color,
+                                opacity_b: block_b.opacity,
+                                sz_p,
+                                baseline_y_p,
+                                p_color,
+                            },
+                        )?;
                     }
                 }
             }
-            Ok(())
-        };
-
-        return if op_sub_p < 1.0 {
-            target.with_opacity_layer(op_sub_p.clamp(0.0, 1.0) as f32, interp_bounds, |lt| {
-                draw_direct(lt, glyph_cache)
-            })
-        } else {
-            draw_direct(target, glyph_cache)
-        };
+            return Ok(());
+        }
+        LabelBlockPlan::CrossFade => {}
     }
 
     // Centroid cross-fade glide reusing cached `PreShapedChartText` (zero `parley` re-shaping).
@@ -4503,11 +5381,17 @@ fn paint_excess_label_block(
 struct MatchedGroupCtx<'a> {
     fonts: &'a FontSet,
     glyph_cache: &'a mut GlyphOutlineCache,
+    tick_shaper: &'a mut Option<OwnedTextShaper>,
+    tick_texts: &'a mut TickTextCache,
+    families_a: &'a [String],
+    families_b: &'a [String],
     base_scale: f32,
     pre_a: &'a [Option<PreShapedChartText>],
     pre_b: &'a [Option<PreShapedChartText>],
     p_geom: f64,
     p_color: f64,
+    backdrop_horiz_override: Option<(f64, f64)>,
+    preplanned_label: Option<LabelBlockPlan>,
 }
 
 #[derive(Clone, Copy)]
@@ -4604,6 +5488,22 @@ fn paint_matched_group(
             paint_paired_geom_slices(target, &diamonds_a, &diamonds_b, blend)?;
             paint_paired_geom_slices(target, &dots_a, &dots_b, blend)?;
             paint_paired_geom_slices(target, &other_a, &other_b, blend)?;
+        } else if let Some(horiz_override) = ctx.backdrop_horiz_override
+            && let ([ga], [gb]) = (group_a.geoms.as_slice(), group_b.geoms.as_slice())
+        {
+            morph_rect_pair_with_horiz_override(
+                target,
+                &PrimPairArgs {
+                    base_scale: blend.base_scale,
+                    ga: *ga,
+                    op_a: blend.op_a,
+                    gb: *gb,
+                    op_b: blend.op_b,
+                    p_geom: blend.p_geom,
+                    p_color: blend.p_color,
+                },
+                Some(horiz_override),
+            )?;
         } else {
             paint_paired_geom_slices(target, &group_a.geoms, &group_b.geoms, blend)?;
         }
@@ -4611,12 +5511,17 @@ fn paint_matched_group(
 
     if !group_a.label_blocks.is_empty() || !group_b.label_blocks.is_empty() {
         let paired = group_a.label_blocks.len().min(group_b.label_blocks.len());
+        let mut preplanned_first = ctx.preplanned_label.take();
         for (ba, bb) in group_a.label_blocks.iter().zip(group_b.label_blocks.iter()) {
             morph_label_block_pair(
                 target,
                 LabelPairArgs {
                     fonts: ctx.fonts,
                     glyph_cache: ctx.glyph_cache,
+                    tick_shaper: ctx.tick_shaper,
+                    tick_texts: ctx.tick_texts,
+                    families_a: ctx.families_a,
+                    families_b: ctx.families_b,
                     base_scale: ctx.base_scale,
                     block_a: ba,
                     block_b: bb,
@@ -4624,6 +5529,7 @@ fn paint_matched_group(
                     pre_b: ctx.pre_b,
                     p_geom: ctx.p_geom,
                     p_color: ctx.p_color,
+                    preplanned: preplanned_first.take(),
                 },
             )?;
         }
@@ -4865,7 +5771,121 @@ pub(super) fn render_chart_actor(
         }
     }
 
+    // Pre-plan 1:1 matched `(Backdrop, Label)` pairs sharing a `SemanticChartKey` before the tier
+    // loop so `DataBackdrop`/`InlineMarkBackdrop` expand horizontally around live ticked labels
+    // and reuse the `PlannedTickLabelBlock` during label rendering with zero duplicate work.
+    let mut matched_label_by_key: IndexMap<&SemanticChartKey, (usize, usize)> = IndexMap::new();
+    for item in &render_items {
+        let RenderItemKind::Matched { idx_a, idx_b } = item.kind else {
+            continue;
+        };
+        let (Some(grp_a), Some(grp_b)) = (ext_a.groups.get(idx_a), ext_b.groups.get(idx_b)) else {
+            continue;
+        };
+        if grp_a.norm_part == NormalizedChartPart::Label
+            && grp_b.norm_part == NormalizedChartPart::Label
+            && let Some((sem_key, _)) = &grp_b.match_key
+        {
+            matched_label_by_key.insert(sem_key, (idx_a, idx_b));
+        }
+    }
+
+    let min_pad_x_a = label_backdrop_pad_x_pt(is_compact_mode(args.scene_a.compact_mode)) - 0.05;
+    let min_pad_x_b = label_backdrop_pad_x_pt(is_compact_mode(args.scene_b.compact_mode)) - 0.05;
+    let mut expanded_backdrops: IndexMap<(usize, usize), (f64, f64)> = IndexMap::new();
+    let mut preplanned_labels: IndexMap<(usize, usize), LabelBlockPlan> = IndexMap::new();
+
+    for item in &render_items {
+        let RenderItemKind::Matched {
+            idx_a: bd_idx_a,
+            idx_b: bd_idx_b,
+        } = item.kind
+        else {
+            continue;
+        };
+        let (Some(bd_a), Some(bd_b)) = (ext_a.groups.get(bd_idx_a), ext_b.groups.get(bd_idx_b))
+        else {
+            continue;
+        };
+        if bd_a.norm_part != NormalizedChartPart::Backdrop
+            || bd_b.norm_part != NormalizedChartPart::Backdrop
+        {
+            continue;
+        }
+        let (Some(edges_bd_a), Some(edges_bd_b)) =
+            (single_group_rect_edges(bd_a), single_group_rect_edges(bd_b))
+        else {
+            continue;
+        };
+        let Some((sem_key, _)) = &bd_b.match_key else {
+            continue;
+        };
+        let Some(&(lbl_idx_a, lbl_idx_b)) = matched_label_by_key.get(sem_key) else {
+            continue;
+        };
+        let (Some(lbl_a), Some(lbl_b)) = (ext_a.groups.get(lbl_idx_a), ext_b.groups.get(lbl_idx_b))
+        else {
+            continue;
+        };
+        let ([block_a], [block_b]) = (lbl_a.label_blocks.as_slice(), lbl_b.label_blocks.as_slice())
+        else {
+            continue;
+        };
+        let (Some([ta_l, ta_t, ta_r, ta_b]), Some([tb_l, tb_t, tb_r, tb_b])) = (
+            endpoint_label_block_exact_bbox(block_a, pre_a),
+            endpoint_label_block_exact_bbox(block_b, pre_b),
+        ) else {
+            continue;
+        };
+        let pad_l_a = ta_l - edges_bd_a[0];
+        let pad_r_a = edges_bd_a[2] - ta_r;
+        let pad_l_b = tb_l - edges_bd_b[0];
+        let pad_r_b = edges_bd_b[2] - tb_r;
+        let encloses_a = pad_l_a >= min_pad_x_a
+            && pad_r_a >= min_pad_x_a
+            && edges_bd_a[1] <= ta_t + 0.5
+            && edges_bd_a[3] >= ta_b - 0.5;
+        let encloses_b = pad_l_b >= min_pad_x_b
+            && pad_r_b >= min_pad_x_b
+            && edges_bd_b[1] <= tb_t + 0.5
+            && edges_bd_b[3] >= tb_b - 0.5;
+        if !encloses_a || !encloses_b {
+            continue;
+        }
+        let plan = plan_tick_label_block(
+            block_a,
+            block_b,
+            &mut TickPlanEnv {
+                fonts: args.fonts,
+                tick_shaper: args.tick_shaper,
+                tick_texts: args.tick_texts,
+                families_a: &args.scene_a.font_families,
+                families_b: &args.scene_b.font_families,
+                pre_a,
+                pre_b,
+                p_geom: p,
+            },
+        );
+        if let LabelBlockPlan::LiveTick(ref planned) = plan
+            && planned.live_min_x.is_finite()
+            && planned.live_max_x.is_finite()
+            && planned.live_max_x > planned.live_min_x
+        {
+            let pad_l_p = lerp_f64(pad_l_a, pad_l_b, p);
+            let pad_r_p = lerp_f64(pad_r_a, pad_r_b, p);
+            expanded_backdrops.insert(
+                (bd_idx_a, bd_idx_b),
+                (planned.live_min_x - pad_l_p, planned.live_max_x + pad_r_p),
+            );
+        }
+        preplanned_labels.insert((lbl_idx_a, lbl_idx_b), plan);
+    }
+
     let glyph_cache = args.glyph_cache;
+    let tick_shaper = args.tick_shaper;
+    let tick_texts = args.tick_texts;
+    let families_a = args.scene_a.font_families.as_slice();
+    let families_b = args.scene_b.font_families.as_slice();
     let fonts = args.fonts;
     let base_scale = args.base_scale;
     let resting_snap_baseline_y = args.resting_snap_baseline_y;
@@ -4946,15 +5966,24 @@ pub(super) fn render_chart_actor(
                                 ResolvedGroupClip::ClippedOut => continue,
                                 ResolvedGroupClip::Rect(r) => Some(r),
                             };
+                            let backdrop_horiz_override =
+                                expanded_backdrops.get(&(idx_a, idx_b)).copied();
+                            let preplanned_label = preplanned_labels.swap_remove(&(idx_a, idx_b));
                             with_optional_clip_rect(ut, clip_opt, |ct| {
                                 let mut mctx = MatchedGroupCtx {
                                     fonts,
                                     glyph_cache,
+                                    tick_shaper,
+                                    tick_texts,
+                                    families_a,
+                                    families_b,
                                     base_scale,
                                     pre_a,
                                     pre_b,
                                     p_geom: p,
                                     p_color: t_eff,
+                                    backdrop_horiz_override,
+                                    preplanned_label,
                                 };
                                 paint_matched_group(ct, &mut mctx, grp_a, grp_b)
                             })?;

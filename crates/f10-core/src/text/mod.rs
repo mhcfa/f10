@@ -20,6 +20,8 @@ use crate::spec::TextAlign;
 
 #[cfg(test)]
 pub(crate) use metrics::{CAP_HEIGHT_FALLBACK_RATIO, cap_height_pt};
+#[cfg(any(feature = "raster", test))]
+pub(crate) use shaper::OwnedTextShaper;
 pub(crate) use shaper::TextShaper;
 
 /// Maximum unique codepoints listed inline in a `MISSING_GLYPH` diagnostic message.

@@ -68,6 +68,8 @@ pub(crate) use self::reference_line::{
     ref_line_stroke_width_pt,
 };
 use self::render::render_overlay_marks;
+#[cfg(feature = "raster")]
+pub(crate) use self::scoring::label_backdrop_pad_x_pt;
 pub(crate) use self::scoring::{
     LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
     expand_label_backdrop, label_backdrop_pad_y_pt, score_label_slot,
@@ -1376,6 +1378,7 @@ mod fixed_obstacle_and_pill_tests {
                     italic: false,
                     tnum: true,
                     color: theme.marker_halo_color,
+                    numeric: None,
                 }),
             ));
 

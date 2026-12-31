@@ -2380,6 +2380,51 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       }
     }
 
+    // 6d. Morph chart numeric ticking native-vs-WASM SIMD128 parity (Spec 7 Scenario 9).
+    const morphTickSpec = readOracleUtf8(
+      "fixtures",
+      "morph_chart_ticking",
+      "spec.json",
+    );
+    using tickDoc = defaultMod.compile(morphTickSpec, fonts, images);
+    using tickSess = tickDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    for (const caseName of ["morph_tick_mid", "morph_tick_wide"]) {
+      const transJson = readOracleUtf8(
+        "fixtures",
+        "morph_chart_ticking",
+        `${caseName}.json`,
+      );
+      const expectedRgba = readOracleBytes(
+        "fixtures",
+        "morph_chart_ticking",
+        `${caseName}.rgba`,
+      );
+      const expectedPng = readOracleBytes(
+        "fixtures",
+        "morph_chart_ticking",
+        `${caseName}.png`,
+      );
+      const actualRgba = tickSess.renderTransition(
+        '"tick-a"',
+        '"tick-b"',
+        transJson,
+      );
+      assert.strictEqual(tickSess.lastFrameWidth(), 640);
+      assert.strictEqual(tickSess.lastFrameHeight(), 360);
+      assertBytesEqual(
+        actualRgba,
+        expectedRgba,
+        `${caseName} RGBA8 parity`,
+      );
+      assertBytesEqual(
+        tickSess.renderTransitionPng('"tick-a"', '"tick-b"', transJson),
+        expectedPng,
+        `${caseName} PNG parity`,
+      );
+    }
+
     // 7. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
     assert.strictEqual(minimalMod.hasRasterSupport(), false);
     using minFonts = new minimalMod.FontSet();

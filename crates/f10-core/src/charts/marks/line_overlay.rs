@@ -28,12 +28,12 @@ use crate::charts::multi_scenario_lines::series::{
 };
 use crate::charts::scales::{LinearScale, normalize_f64_zero};
 use crate::charts::scene::{
-    ChartClipState, ChartError, ChartMarkerShape, ChartStroke, ChartTextAnchor, ChartTextBaseline,
-    pt_non_neg_from_f64, quote_collision_text,
+    ChartClipState, ChartError, ChartMarkerShape, ChartNumericText, ChartStroke, ChartTextAnchor,
+    ChartTextBaseline, ResolvedChartLabelText, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::ChartTarget;
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
-use crate::format::format_number;
+use crate::format::NumericSignMode;
 use crate::geometry::Point;
 use crate::spec::{
     LineGapMode, MarkerPlacement, Rgba, SeriesEmphasis, StrokeStyle, ValueDomainMode,
@@ -631,7 +631,11 @@ pub(super) fn render_line_overlays(
             });
             let offset =
                 line_overlay_label_offset_pt(point_marker, style.emphasis, ctx.resolved_viewport);
-            let formatted = format_number(val, value_fmt)?;
+            let resolved = ResolvedChartLabelText::from_numeric(ChartNumericText::bare(
+                val,
+                value_fmt.cloned(),
+                NumericSignMode::Standard,
+            )?)?;
             let ax = f64::from(category_center(ctx, cat_idx)?.get());
             let ay = f64::from(scale.map(val)?.get());
             place_scored_inline_label(
@@ -639,7 +643,9 @@ pub(super) fn render_line_overlays(
                 env.as_canvas_env(),
                 InlineLabelRequest {
                     mark_index,
-                    text: &formatted,
+                    text: &resolved.text,
+                    #[cfg(any(feature = "raster", test))]
+                    numeric: resolved.numeric,
                     color: InlineLabelColor::SurfaceContrastGated {
                         base_color: style.color,
                         fallback,

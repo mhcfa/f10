@@ -8,9 +8,9 @@ use crate::charts::bars::{
     VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPads,
     VerticalLabelPlacement, VerticalPlotBounds, VerticalPremeasureArgs, accumulate_stacked_bars,
     apply_vertical_bar_frame_pads, box_legend_entries, compute_bar_label_headroom,
-    emit_vertical_bar_label, has_multiline_override, is_valid_explicit_lim,
-    premeasure_segment_labels, premeasure_vertical_bar_labels, prepare_bar_series,
-    resolve_bar_label, resolve_override_or_format, stacked_collision_prefix,
+    emit_vertical_bar_label, format_bare_numeric_label, has_multiline_override,
+    is_valid_explicit_lim, premeasure_segment_labels, premeasure_vertical_bar_labels,
+    prepare_bar_series, resolve_bar_label, resolve_override_or_format, stacked_collision_prefix,
     try_emit_inside_segment_label, validate_optional_label_overrides,
 };
 use crate::charts::cartesian::{
@@ -31,13 +31,13 @@ use crate::charts::multi_scenario_lines::{
 };
 use crate::charts::scales::{CompensatedSum, normalize_f64_zero, validate_categories};
 use crate::charts::scene::{
-    ChartClipState, ChartEndLabelStats, ChartError, ChartOutput, ChartPrimitive,
-    ChartSegmentLabelStats, ChartStroke, ChartViewport, TextBoxMetrics, pt_from_f64,
-    pt_non_neg_from_f64,
+    ChartClipState, ChartEndLabelStats, ChartError, ChartNumericText, ChartOutput, ChartPrimitive,
+    ChartSegmentLabelStats, ChartStroke, ChartViewport, ResolvedChartLabelText, TextBoxMetrics,
+    pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt};
 use crate::spec::{EndLabelMode, Rgba, SegmentLabelMode, SeriesEmphasis, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
@@ -81,7 +81,7 @@ fn total_label_placement(pos_sum: f64, neg_sum: f64) -> VerticalLabelPlacement {
 }
 
 struct PreparedStackedEndLabel {
-    text: String,
+    label: ResolvedChartLabelText,
     metrics: TextBoxMetrics,
     top_offset: f64,
     bottom_offset: f64,
@@ -148,18 +148,23 @@ fn premeasure_stacked_end_labels(
             labels.push(None);
             continue;
         }
-        let content = match end_labels {
+        let label = match end_labels {
             EndLabelMode::None => {
                 labels.push(None);
                 continue;
             }
-            EndLabelMode::Name => s.name.clone(),
+            EndLabelMode::Name => ResolvedChartLabelText::plain(s.name.clone()),
             EndLabelMode::NameAndValue => {
-                let formatted = format_number(last_val, value_fmt)?;
-                format!("{} {formatted}", s.name)
+                ResolvedChartLabelText::from_numeric(ChartNumericText::single(
+                    format!("{} ", s.name),
+                    last_val,
+                    value_fmt.cloned(),
+                    NumericSignMode::Standard,
+                    String::new(),
+                )?)?
             }
         };
-        let measured = fonts.measure_text(&content, &end_label_style);
+        let measured = fonts.measure_text(&label.text, &end_label_style);
         missing_glyphs.extend(measured.missing_glyphs.iter().copied());
         let metrics = TextBoxMetrics::from_measured(&measured);
         let (top_offset, bottom_offset) = cap_center_offsets(metrics);
@@ -168,7 +173,7 @@ fn premeasure_stacked_end_labels(
         max_right_top_offset = max_right_top_offset.max(top_offset);
         max_right_bot_offset = max_right_bot_offset.max(bottom_offset);
         labels.push(Some(PreparedStackedEndLabel {
-            text: content,
+            label,
             metrics,
             top_offset,
             bottom_offset,
@@ -300,8 +305,12 @@ pub fn render_stacked_timeline_bars(
                             VerticalLabelPlacement::Above => pos_sum,
                         };
                         Ok(PremeasureLabelEntry {
-                            text: resolve_override_or_format(total_overrides, c_idx, || {
-                                Ok(format_number(net_total, value_fmt)?)
+                            label: resolve_override_or_format(total_overrides, c_idx, || {
+                                format_bare_numeric_label(
+                                    net_total,
+                                    value_fmt,
+                                    NumericSignMode::Standard,
+                                )
                             })?,
                             anchor_val,
                             placement,
@@ -563,7 +572,13 @@ pub fn render_stacked_timeline_bars(
                                     resolve_override_or_format(
                                         s.value_labels.as_deref(),
                                         c_idx,
-                                        || Ok(format_number(val, spec.value_fmt.as_ref())?),
+                                        || {
+                                            format_bare_numeric_label(
+                                                val,
+                                                spec.value_fmt.as_ref(),
+                                                NumericSignMode::Standard,
+                                            )
+                                        },
                                     )
                                 },
                                 ctx,
@@ -656,7 +671,11 @@ pub fn render_stacked_timeline_bars(
                         premeasured_labels.get(c_idx),
                         || {
                             resolve_override_or_format(spec.total_labels.as_deref(), c_idx, || {
-                                Ok(format_number(net_total, spec.value_fmt.as_ref())?)
+                                format_bare_numeric_label(
+                                    net_total,
+                                    spec.value_fmt.as_ref(),
+                                    NumericSignMode::Standard,
+                                )
                             })
                         },
                         ctx,
@@ -735,7 +754,9 @@ pub fn render_stacked_timeline_bars(
                             series_index: s_idx,
                         },
                         tie_key,
-                        text: &label.text,
+                        text: &label.label.text,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: label.label.numeric.as_ref(),
                         color,
                         emphasis: SeriesEmphasis::Secondary,
                         metrics: label.metrics,

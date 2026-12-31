@@ -7,11 +7,12 @@ use crate::charts::bars::{
     HorizontalLabelPads, HorizontalPlotBounds, InsideBarFallbackProbe, InsideBarLabelPlacement,
     InsideBarProbeSide, InsideBarValueLabel, PremeasureHorizontalLabelEntry, PremeasureInsideEntry,
     TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, ValueLabelMode,
-    compute_bar_label_headroom, emit_horizontal_bar_label, horizontal_label_placement,
-    max_stem_dot_outer_radius_pt, premeasure_horizontal_bar_labels, premeasure_inside_bar_labels,
-    prepare_single_series_values, resolve_bar_label, resolve_override_or_format,
-    resolve_stem_dot_radius, stem_width_pt, try_emit_inside_bar_value_label,
-    validate_bar_style_value_label_mode, validate_optional_label_overrides,
+    compute_bar_label_headroom, emit_horizontal_bar_label, format_bare_numeric_label,
+    horizontal_label_placement, max_stem_dot_outer_radius_pt, premeasure_horizontal_bar_labels,
+    premeasure_inside_bar_labels, prepare_single_series_values, resolve_bar_label,
+    resolve_override_or_format, resolve_stem_dot_radius, stem_width_pt,
+    try_emit_inside_bar_value_label, validate_bar_style_value_label_mode,
+    validate_optional_label_overrides,
 };
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, LegendEntry,
@@ -32,7 +33,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt};
 use crate::spec::{BarColorMode, BarStyle, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
@@ -326,8 +327,12 @@ pub fn render_horizontal_bars(
                                 VALUE_LABEL_WEIGHT
                             };
                             Ok(PremeasureHorizontalLabelEntry {
-                                text: resolve_override_or_format(overrides, idx, || {
-                                    Ok(format_number(val, value_fmt)?)
+                                label: resolve_override_or_format(overrides, idx, || {
+                                    format_bare_numeric_label(
+                                        val,
+                                        value_fmt,
+                                        NumericSignMode::Standard,
+                                    )
                                 })?,
                                 anchor_val: val,
                                 placement: horizontal_label_placement(val, baseline_val),
@@ -396,8 +401,12 @@ pub fn render_horizontal_bars(
                                 category_index: idx,
                                 series_index: None,
                                 span: (val != 0.0).then_some((val.min(0.0), val.max(0.0))),
-                                text: resolve_override_or_format(overrides, idx, || {
-                                    Ok(format_number(val, value_fmt)?)
+                                label: resolve_override_or_format(overrides, idx, || {
+                                    format_bare_numeric_label(
+                                        val,
+                                        value_fmt,
+                                        NumericSignMode::Standard,
+                                    )
                                 })?,
                                 anchor_val: val,
                                 side: InsideBarProbeSide::Horizontal(horizontal_label_placement(
@@ -641,7 +650,11 @@ pub fn render_horizontal_bars(
                         premeasured_labels.get(idx),
                         || {
                             resolve_override_or_format(spec.value_labels.as_deref(), idx, || {
-                                Ok(format_number(val, spec.value_fmt.as_ref())?)
+                                format_bare_numeric_label(
+                                    val,
+                                    spec.value_fmt.as_ref(),
+                                    NumericSignMode::Standard,
+                                )
                             })
                         },
                         ctx,

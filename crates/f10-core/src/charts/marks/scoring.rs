@@ -94,6 +94,16 @@ pub(crate) fn compute_series_overlap_score(cand: Aabb, series_obstacles: &Series
         + compute_series_area_overlap(cand, series_obstacles)
 }
 
+/// Horizontal expansion padding applied to opaque in-plot label backdrop pills (`2.5pt` regular /
+/// `2.0pt` compact), shared with `morph_chart` backdrop expansion.
+pub(crate) const fn label_backdrop_pad_x_pt(is_compact: bool) -> f64 {
+    if is_compact {
+        LABEL_BACKDROP_PAD_X_COMPACT_PT
+    } else {
+        LABEL_BACKDROP_PAD_X_REGULAR_PT
+    }
+}
+
 /// Vertical expansion padding applied to opaque in-plot label backdrop pills (`0.75pt` regular /
 /// `0.5pt` compact), shared with `collect_fixed_mark_marker_obstacles`.
 pub(crate) const fn label_backdrop_pad_y_pt(is_compact: bool) -> f64 {
@@ -106,12 +116,10 @@ pub(crate) const fn label_backdrop_pad_y_pt(is_compact: bool) -> f64 {
 
 /// Expands a label text AABB into its opaque backdrop pill bounds for occluded labels.
 pub(crate) fn expand_label_backdrop(cand: Aabb, is_compact: bool) -> Aabb {
-    let pad_x = if is_compact {
-        LABEL_BACKDROP_PAD_X_COMPACT_PT
-    } else {
-        LABEL_BACKDROP_PAD_X_REGULAR_PT
-    };
-    cand.expand(pad_x, label_backdrop_pad_y_pt(is_compact))
+    cand.expand(
+        label_backdrop_pad_x_pt(is_compact),
+        label_backdrop_pad_y_pt(is_compact),
+    )
 }
 
 /// Scores a candidate in-plot label slot, accounting for backdrop expansion when series overlap > 0.

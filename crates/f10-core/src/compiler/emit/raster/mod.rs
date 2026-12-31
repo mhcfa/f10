@@ -16,10 +16,11 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use indexmap::{IndexMap, IndexSet};
+use indexmap::{Equivalent, IndexMap, IndexSet};
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, Mask, Paint, PathBuilder, Pixmap, PixmapPaint,
     Rect as SkiaRect, Shader, Transform,
@@ -85,8 +86,11 @@ use crate::id::NodeId;
 use crate::images::DecodedImagePayload;
 #[cfg(feature = "svg")]
 use crate::images::{index_svg_elements, svg_element_page_rect};
-use crate::spec::{ArrowHead, Direction, ImageFit, StrokeStyle};
-use crate::text::{ShapedParagraph, extract_span_rects};
+use crate::spec::{ArrowHead, Direction, ImageFit, StrokeStyle, TextAlign};
+use crate::text::{
+    OwnedTextShaper, ParagraphSpec, ShapedParagraph, ShapingRun, ShapingRunStyle,
+    TextWidthConstraint, extract_span_rects,
+};
 
 /// Validated `RasterOptions` produced once when constructing a `RasterSession`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,6 +109,186 @@ pub(crate) struct ResolvedPageViewport {
     pub needs_mediabox_clip: bool,
 }
 
+/// Maximum number of shaped live-ticking chart label strings retained per `RasterSession`.
+pub(super) const MAX_TICK_TEXT_CACHE_ENTRIES: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TickTextCacheKey {
+    pub(super) content: String,
+    pub(super) families: Vec<String>,
+    pub(super) size_bits: u32,
+    pub(super) weight: u16,
+    pub(super) italic: bool,
+    pub(super) tnum: bool,
+}
+
+impl Hash for TickTextCacheKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.content.as_str().hash(state);
+        self.families.as_slice().hash(state);
+        self.size_bits.hash(state);
+        self.weight.hash(state);
+        self.italic.hash(state);
+        self.tnum.hash(state);
+    }
+}
+
+pub(super) struct TickTextCacheLookup<'a> {
+    pub(super) content: &'a str,
+    pub(super) families: &'a [String],
+    pub(super) size_bits: u32,
+    pub(super) weight: u16,
+    pub(super) italic: bool,
+    pub(super) tnum: bool,
+}
+
+impl Hash for TickTextCacheLookup<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.content.hash(state);
+        self.families.hash(state);
+        self.size_bits.hash(state);
+        self.weight.hash(state);
+        self.italic.hash(state);
+        self.tnum.hash(state);
+    }
+}
+
+impl Equivalent<TickTextCacheKey> for TickTextCacheLookup<'_> {
+    fn equivalent(&self, key: &TickTextCacheKey) -> bool {
+        self.content == key.content
+            && self.families == key.families.as_slice()
+            && self.size_bits == key.size_bits
+            && self.weight == key.weight
+            && self.italic == key.italic
+            && self.tnum == key.tnum
+    }
+}
+
+/// Position-independent shaped paragraph and first-line baseline cached for live numeric ticking.
+#[derive(Debug, Clone)]
+pub(super) struct ShapedChartLabel {
+    pub(super) shaped: ShapedParagraph,
+    pub(super) first_baseline: f64,
+}
+
+/// Borrowed style and content query for `TickTextCache::get_or_shape`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TickTextRequest<'a> {
+    pub(super) content: &'a str,
+    pub(super) families: &'a [String],
+    pub(super) size: Pt,
+    pub(super) weight: u16,
+    pub(super) italic: bool,
+    pub(super) tnum: bool,
+}
+
+/// Bounded 512-entry FIFO cache of live-ticking chart label shapes (`None` caches missing-glyph aborts).
+#[derive(Debug, Default)]
+pub(super) struct TickTextCache {
+    entries: IndexMap<TickTextCacheKey, Option<Arc<ShapedChartLabel>>>,
+}
+
+impl TickTextCache {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: IndexMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains_none_for(&self, req: TickTextRequest<'_>) -> bool {
+        let lookup = TickTextCacheLookup {
+            content: req.content,
+            families: req.families,
+            size_bits: req.size.get().to_bits(),
+            weight: req.weight,
+            italic: req.italic,
+            tnum: req.tnum,
+        };
+        matches!(self.entries.get(&lookup), Some(None))
+    }
+
+    pub(super) fn get_or_shape(
+        &mut self,
+        shaper_slot: &mut Option<OwnedTextShaper>,
+        fonts: &crate::fonts::FontSet,
+        req: TickTextRequest<'_>,
+    ) -> Option<Arc<ShapedChartLabel>> {
+        if req.content.is_empty() || !req.size.is_positive() {
+            return None;
+        }
+        let size_bits = req.size.get().to_bits();
+        let lookup = TickTextCacheLookup {
+            content: req.content,
+            families: req.families,
+            size_bits,
+            weight: req.weight,
+            italic: req.italic,
+            tnum: req.tnum,
+        };
+        if let Some(cached) = self.entries.get(&lookup) {
+            return cached.clone();
+        }
+
+        let shaper = shaper_slot.get_or_insert_with(|| OwnedTextShaper::new(fonts));
+        let family_refs: Vec<&str> = req.families.iter().map(String::as_str).collect();
+        let run_style = ShapingRunStyle {
+            families: &family_refs,
+            size: req.size,
+            weight: req.weight,
+            italic: req.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: req.tnum,
+            superscript: false,
+        };
+        let runs = [ShapingRun {
+            text: req.content,
+            style: run_style,
+            run_index: 0,
+            link_index: None,
+        }];
+        let spec = ParagraphSpec {
+            base_style: run_style,
+            leading: req.size,
+            align: TextAlign::Start,
+            runs: &runs,
+        };
+        let shaped = shaper.shape_paragraph(fonts, &spec, TextWidthConstraint::Unbounded);
+        let value = if !shaped.missing_glyphs.is_empty() {
+            None
+        } else {
+            let first_baseline = shaped
+                .first_baseline()
+                .map_or(0.0_f64, |b| f64::from(b.get()));
+            Some(Arc::new(ShapedChartLabel {
+                shaped,
+                first_baseline,
+            }))
+        };
+
+        if self.entries.len() >= MAX_TICK_TEXT_CACHE_ENTRIES {
+            self.entries.shift_remove_index(0);
+        }
+        self.entries.insert(
+            TickTextCacheKey {
+                content: req.content.to_owned(),
+                families: req.families.to_vec(),
+                size_bits,
+                weight: req.weight,
+                italic: req.italic,
+                tnum: req.tnum,
+            },
+            value.clone(),
+        );
+        value
+    }
+}
+
 /// Per-session mutable caches split from scratch pixmaps to avoid borrow conflicts across frames
 /// and multi-buffer transitions.
 #[derive(Debug, Default)]
@@ -114,6 +298,8 @@ pub(crate) struct RasterCaches {
     chart_texts: IndexMap<NodeId, Vec<Option<PreShapedChartText>>>,
     dashed_paths: DashedPathCache,
     mask_pool: MaskPool,
+    tick_shaper: Option<OwnedTextShaper>,
+    tick_texts: TickTextCache,
 }
 
 impl RasterCaches {
@@ -124,6 +310,8 @@ impl RasterCaches {
             chart_texts: IndexMap::new(),
             dashed_paths: DashedPathCache::new(),
             mask_pool: MaskPool::new(),
+            tick_shaper: None,
+            tick_texts: TickTextCache::new(),
         }
     }
 }
@@ -562,6 +750,19 @@ impl RasterSession {
             self.caches.dashed_paths.len(),
             self.caches.dashed_paths.hit_count(),
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_cache_stats(&self) -> (bool, usize) {
+        (
+            self.caches.tick_shaper.is_some(),
+            self.caches.tick_texts.len(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn tick_cache_contains_none(&self, req: TickTextRequest<'_>) -> bool {
+        self.caches.tick_texts.contains_none_for(req)
     }
 
     #[cfg(test)]

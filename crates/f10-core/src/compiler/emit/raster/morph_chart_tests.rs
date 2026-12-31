@@ -980,6 +980,8 @@ fn scenario1_outer_node_opacity_clip_box_subtarget_translation_and_mask_pool_zer
     pm.fill(Color::WHITE);
     let mut glyph_cache = GlyphOutlineCache::new();
     let mut chart_texts = IndexMap::new();
+    let mut tick_shaper = None;
+    let mut tick_texts = crate::compiler::emit::raster::TickTextCache::new();
     let mut run_once = |p_pool: &mut MaskPool| {
         let mut rt = RenderTarget::new(&mut pm, p_pool, 1.0, 0.0, 0.0);
         render_chart_actor(
@@ -988,6 +990,8 @@ fn scenario1_outer_node_opacity_clip_box_subtarget_translation_and_mask_pool_zer
                 fonts: &fonts,
                 glyph_cache: &mut glyph_cache,
                 chart_texts: &mut chart_texts,
+                tick_shaper: &mut tick_shaper,
+                tick_texts: &mut tick_texts,
                 base_scale: 1.0,
                 from_node: node_a,
                 to_node: node_b,
@@ -6493,6 +6497,8 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
     let mut pool = MaskPool::new();
     let mut gc = GlyphOutlineCache::new();
     let mut ct = IndexMap::new();
+    let mut tick_shaper = None;
+    let mut tick_texts = crate::compiler::emit::raster::TickTextCache::new();
     {
         let mut target = RenderTarget::new(&mut pm, &mut pool, 1.0, 0.0, 0.0);
         render_chart_actor(
@@ -6501,6 +6507,8 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
                 fonts: &fonts,
                 glyph_cache: &mut gc,
                 chart_texts: &mut ct,
+                tick_shaper: &mut tick_shaper,
+                tick_texts: &mut tick_texts,
                 base_scale: 1.0,
                 from_node: n_rc_a,
                 to_node: n_rc_b,
@@ -7841,5 +7849,3177 @@ fn morph_pair_overrides_scenario_4_cross_id_chart_morph() {
         mid_cross.pixels(),
         mid_same.pixels(),
         "cross-ID paired chart morph must render byte-identically to same-ID semantic chart morph"
+    );
+}
+
+// ============================================================================
+// Spec 7 (`morph-chart-numeric-ticking`) — Scenarios 1–8
+// ============================================================================
+
+fn morph_only_spec(progress: f32) -> TransitionSpec {
+    TransitionSpec {
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
+        progress,
+        from_state: None,
+        to_state: None,
+    }
+}
+
+fn find_chart_part_rects(
+    compiled: &crate::CompiledDocument,
+    page_idx: usize,
+    chart_id: &str,
+    want_target: &ChartTarget,
+    want_part: ChartPart,
+) -> Vec<[f32; 4]> {
+    fn walk(
+        prims: &[ChartPrimitive],
+        ox: f32,
+        oy: f32,
+        want_target: &ChartTarget,
+        want_part: ChartPart,
+        out: &mut Vec<[f32; 4]>,
+    ) {
+        for prim in prims {
+            match prim {
+                ChartPrimitive::ClipRect { children, .. } => {
+                    walk(children, ox, oy, want_target, want_part, out);
+                }
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target { target, part, .. } = tag
+                        && target == want_target
+                        && *part == want_part
+                    {
+                        for leaf in children {
+                            if let ChartPrimitive::Rect { rect, .. } = leaf {
+                                let x0 = ox + rect.x().get();
+                                let y0 = oy + rect.y().get();
+                                out.push([
+                                    x0,
+                                    y0,
+                                    x0 + rect.width().get(),
+                                    y0 + rect.height().get(),
+                                ]);
+                            }
+                        }
+                    } else {
+                        walk(children, ox, oy, want_target, want_part, out);
+                    }
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+    }
+
+    let node_id = compiled.doc().pages[page_idx].node_by_element_id[chart_id];
+    let laid = compiled.layout().node(node_id).unwrap();
+    let LaidOutNodeKind::Chart(scene) = &laid.kind else {
+        panic!("expected LaidOutNodeKind::Chart for {chart_id}");
+    };
+    let mut out = Vec::new();
+    walk(
+        &scene.primitives,
+        laid.rect.x().get(),
+        laid.rect.y().get(),
+        want_target,
+        want_part,
+        &mut out,
+    );
+    out
+}
+
+fn find_chart_label_texts(
+    compiled: &crate::CompiledDocument,
+    page_idx: usize,
+    chart_id: &str,
+    want_target: &ChartTarget,
+) -> Vec<(String, f32, f32, f32, crate::charts::ChartTextAnchor)> {
+    fn walk(
+        prims: &[ChartPrimitive],
+        ox: f32,
+        oy: f32,
+        want_target: &ChartTarget,
+        out: &mut Vec<(String, f32, f32, f32, crate::charts::ChartTextAnchor)>,
+    ) {
+        for prim in prims {
+            match prim {
+                ChartPrimitive::ClipRect { children, .. } => {
+                    walk(children, ox, oy, want_target, out);
+                }
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target {
+                        target,
+                        part: ChartPart::Label,
+                        ..
+                    } = tag
+                        && target == want_target
+                    {
+                        for leaf in children {
+                            if let ChartPrimitive::Text(t) = leaf {
+                                out.push((
+                                    t.content.clone(),
+                                    ox + t.position.x.get(),
+                                    oy + t.position.y.get(),
+                                    t.size.get(),
+                                    t.anchor,
+                                ));
+                            }
+                        }
+                    } else {
+                        walk(children, ox, oy, want_target, out);
+                    }
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+    }
+
+    let node_id = compiled.doc().pages[page_idx].node_by_element_id[chart_id];
+    let laid = compiled.layout().node(node_id).unwrap();
+    let LaidOutNodeKind::Chart(scene) = &laid.kind else {
+        panic!("expected LaidOutNodeKind::Chart for {chart_id}");
+    };
+    let mut out = Vec::new();
+    walk(
+        &scene.primitives,
+        laid.rect.x().get(),
+        laid.rect.y().get(),
+        want_target,
+        &mut out,
+    );
+    out
+}
+
+fn find_chart_label_weights(
+    compiled: &crate::CompiledDocument,
+    page_idx: usize,
+    chart_id: &str,
+    want_target: &ChartTarget,
+) -> Vec<u16> {
+    fn walk(prims: &[ChartPrimitive], want_target: &ChartTarget, out: &mut Vec<u16>) {
+        for prim in prims {
+            match prim {
+                ChartPrimitive::ClipRect { children, .. } => walk(children, want_target, out),
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target {
+                        target,
+                        part: ChartPart::Label,
+                        ..
+                    } = tag
+                        && target == want_target
+                    {
+                        for leaf in children {
+                            if let ChartPrimitive::Text(t) = leaf {
+                                out.push(t.weight);
+                            }
+                        }
+                    } else {
+                        walk(children, want_target, out);
+                    }
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+    }
+
+    let node_id = compiled.doc().pages[page_idx].node_by_element_id[chart_id];
+    let laid = compiled.layout().node(node_id).unwrap();
+    let LaidOutNodeKind::Chart(scene) = &laid.kind else {
+        panic!("expected LaidOutNodeKind::Chart for {chart_id}");
+    };
+    let mut out = Vec::new();
+    walk(&scene.primitives, want_target, &mut out);
+    out
+}
+
+fn horizontal_ink_span(
+    frame: &RasterFrame,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+    pred: impl Fn([u8; 4]) -> bool,
+) -> Option<(u32, u32)> {
+    let mut min_x = u32::MAX;
+    let mut max_x = 0_u32;
+    let mut any = false;
+    let max_xw = x1.min(frame.width());
+    let max_yh = y1.min(frame.height());
+    for y in y0.min(max_yh)..max_yh {
+        for x in x0.min(max_xw)..max_xw {
+            if pred(pixel_at(frame, x, y)) {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                any = true;
+            }
+        }
+    }
+    any.then_some((min_x, max_x))
+}
+
+fn walk_scene_numeric_invariants(scene: &ChartScene) -> usize {
+    fn walk(prims: &[ChartPrimitive], in_chrome: bool, count: &mut usize) {
+        for prim in prims {
+            match prim {
+                ChartPrimitive::Text(t) => {
+                    if in_chrome {
+                        assert!(
+                            t.numeric.is_none(),
+                            "chrome text {:?} must not carry numeric provenance",
+                            t.content
+                        );
+                    }
+                    if let Some(num) = t.numeric.as_deref() {
+                        assert_eq!(
+                            num.format().unwrap(),
+                            t.content,
+                            "Pass 3 content drift for {:?}",
+                            t.content
+                        );
+                        *count += 1;
+                    }
+                }
+                ChartPrimitive::ClipRect { children, .. } => walk(children, in_chrome, count),
+                ChartPrimitive::Tagged { tag, children } => {
+                    walk(
+                        children,
+                        in_chrome || matches!(tag, ChartTag::Chrome { .. }),
+                        count,
+                    );
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. } => {}
+            }
+        }
+    }
+    let mut count = 0;
+    walk(&scene.primitives, false, &mut count);
+    count
+}
+
+#[test]
+fn spec7_scenario1_byte_exact_static_and_endpoint_invariance_all_18_presets() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let cell = |x: f64, y: f64, w: f64, h: f64, id: &str, spec: Value| {
+        json!({
+            "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+            "node": {
+                "type": "box",
+                "width": w,
+                "height": h,
+                "child": { "type": "chart", "id": id, "spec": spec }
+            }
+        })
+    };
+
+    let make_pair = |idx: usize, a_specs: [(&str, Value); 3], b_specs: [(&str, Value); 3]| {
+        let mk_page = |pid: String, specs: [(&str, Value); 3]| {
+            json!({
+                "type": "page",
+                "id": pid,
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        cell(10.0, 10.0, 300.0, 165.0, specs[0].0, specs[0].1.clone()),
+                        cell(320.0, 10.0, 300.0, 165.0, specs[1].0, specs[1].1.clone()),
+                        cell(10.0, 185.0, 610.0, 165.0, specs[2].0, specs[2].1.clone()),
+                    ]
+                }
+            })
+        };
+        (
+            mk_page(format!("from-{idx}"), a_specs),
+            mk_page(format!("to-{idx}"), b_specs),
+        )
+    };
+
+    let pairs = [
+        // Group 0: timelineBars (+lineOverlay showValues), horizontalBars, groupedBars
+        make_pair(
+            0,
+            [
+                (
+                    "c1",
+                    json!({
+                        "type": "timelineBars",
+                        "categories": ["A", "B"],
+                        "values": [100.0, 140.0],
+                        "yLim": [0.0, 260.0],
+                        "showValues": true,
+                        "marks": [{
+                            "type": "lineOverlay",
+                            "values": [60.0, 90.0],
+                            "axis": { "type": "primary" },
+                            "showValues": true
+                        }]
+                    }),
+                ),
+                (
+                    "c2",
+                    json!({
+                        "type": "horizontalBars",
+                        "categories": ["N", "S"],
+                        "values": [80.0, 120.0],
+                        "xLim": [0.0, 250.0],
+                        "showValues": true
+                    }),
+                ),
+                (
+                    "c3",
+                    json!({
+                        "type": "groupedBars",
+                        "categories": ["Q1", "Q2"],
+                        "series": [
+                            { "name": "S1", "values": [40.0, 60.0] },
+                            { "name": "S2", "values": [55.0, 75.0] }
+                        ],
+                        "yLim": [0.0, 120.0],
+                        "showValues": true
+                    }),
+                ),
+            ],
+            [
+                (
+                    "c1",
+                    json!({
+                        "type": "timelineBars",
+                        "categories": ["A", "B"],
+                        "values": [200.0, 180.0],
+                        "yLim": [0.0, 260.0],
+                        "showValues": true,
+                        "marks": [{
+                            "type": "lineOverlay",
+                            "values": [100.0, 150.0],
+                            "axis": { "type": "primary" },
+                            "showValues": true
+                        }]
+                    }),
+                ),
+                (
+                    "c2",
+                    json!({
+                        "type": "horizontalBars",
+                        "categories": ["N", "S"],
+                        "values": [160.0, 200.0],
+                        "xLim": [0.0, 250.0],
+                        "showValues": true
+                    }),
+                ),
+                (
+                    "c3",
+                    json!({
+                        "type": "groupedBars",
+                        "categories": ["Q1", "Q2"],
+                        "series": [
+                            { "name": "S1", "values": [70.0, 90.0] },
+                            { "name": "S2", "values": [85.0, 95.0] }
+                        ],
+                        "yLim": [0.0, 120.0],
+                        "showValues": true
+                    }),
+                ),
+            ],
+        ),
+        // Group 1: groupedHorizontalBars, stackedTimelineBars, stackedHorizontalBars
+        make_pair(
+            1,
+            [
+                (
+                    "c4",
+                    json!({
+                        "type": "groupedHorizontalBars",
+                        "categories": ["Q1", "Q2"],
+                        "series": [
+                            { "name": "S1", "values": [30.0, 50.0] },
+                            { "name": "S2", "values": [40.0, 60.0] }
+                        ],
+                        "xLim": [0.0, 120.0],
+                        "showValues": true
+                    }),
+                ),
+                (
+                    "c5",
+                    json!({
+                        "type": "stackedTimelineBars",
+                        "categories": ["FY24", "FY25"],
+                        "series": [
+                            { "name": "Core", "values": [40.0, 50.0] },
+                            { "name": "Cloud", "values": [20.0, 30.0] }
+                        ],
+                        "yLim": [0.0, 120.0],
+                        "showTotals": true,
+                        "segmentLabels": "fit",
+                        "endLabels": "nameAndValue",
+                        "legendLoc": "none"
+                    }),
+                ),
+                (
+                    "c6",
+                    json!({
+                        "type": "stackedHorizontalBars",
+                        "categories": ["FY24", "FY25"],
+                        "series": [
+                            { "name": "Core", "values": [40.0, 50.0] },
+                            { "name": "Cloud", "values": [20.0, 30.0] }
+                        ],
+                        "xLim": [0.0, 120.0],
+                        "showTotals": true,
+                        "segmentLabels": "fit",
+                        "legendLoc": "none"
+                    }),
+                ),
+            ],
+            [
+                (
+                    "c4",
+                    json!({
+                        "type": "groupedHorizontalBars",
+                        "categories": ["Q1", "Q2"],
+                        "series": [
+                            { "name": "S1", "values": [60.0, 80.0] },
+                            { "name": "S2", "values": [70.0, 90.0] }
+                        ],
+                        "xLim": [0.0, 120.0],
+                        "showValues": true
+                    }),
+                ),
+                (
+                    "c5",
+                    json!({
+                        "type": "stackedTimelineBars",
+                        "categories": ["FY24", "FY25"],
+                        "series": [
+                            { "name": "Core", "values": [50.0, 60.0] },
+                            { "name": "Cloud", "values": [40.0, 50.0] }
+                        ],
+                        "yLim": [0.0, 120.0],
+                        "showTotals": true,
+                        "segmentLabels": "fit",
+                        "endLabels": "nameAndValue",
+                        "legendLoc": "none"
+                    }),
+                ),
+                (
+                    "c6",
+                    json!({
+                        "type": "stackedHorizontalBars",
+                        "categories": ["FY24", "FY25"],
+                        "series": [
+                            { "name": "Core", "values": [50.0, 60.0] },
+                            { "name": "Cloud", "values": [40.0, 50.0] }
+                        ],
+                        "xLim": [0.0, 120.0],
+                        "showTotals": true,
+                        "segmentLabels": "fit",
+                        "legendLoc": "none"
+                    }),
+                ),
+            ],
+        ),
+        // Group 2: varianceBridge, footballField, multiScenarioLines
+        make_pair(
+            2,
+            [
+                (
+                    "c7",
+                    json!({
+                        "type": "varianceBridge",
+                        "valueFmt": "${:,.0f}M",
+                        "steps": [
+                            { "label": "Start", "kind": "total", "value": 100.0 },
+                            { "label": "Swing", "kind": "delta", "value": -20.0 },
+                            { "label": "End", "kind": "total", "value": 80.0 }
+                        ]
+                    }),
+                ),
+                (
+                    "c8",
+                    json!({
+                        "type": "footballField",
+                        "ranges": [{ "label": "DCF", "low": 20.0, "high": 60.0 }],
+                        "xLim": [0.0, 100.0]
+                    }),
+                ),
+                (
+                    "c9",
+                    json!({
+                        "type": "multiScenarioLines",
+                        "categories": ["Q1", "Q2", "Q3"],
+                        "series": [{ "name": "Base", "values": [20.0, 40.0, 60.0] }],
+                        "endLabels": "nameAndValue",
+                        "legendLoc": "none"
+                    }),
+                ),
+            ],
+            [
+                (
+                    "c7",
+                    json!({
+                        "type": "varianceBridge",
+                        "valueFmt": "${:,.0f}M",
+                        "steps": [
+                            { "label": "Start", "kind": "total", "value": 100.0 },
+                            { "label": "Swing", "kind": "delta", "value": 40.0 },
+                            { "label": "End", "kind": "total", "value": 140.0 }
+                        ]
+                    }),
+                ),
+                (
+                    "c8",
+                    json!({
+                        "type": "footballField",
+                        "ranges": [{ "label": "DCF", "low": 40.0, "high": 90.0 }],
+                        "xLim": [0.0, 100.0]
+                    }),
+                ),
+                (
+                    "c9",
+                    json!({
+                        "type": "multiScenarioLines",
+                        "categories": ["Q1", "Q2", "Q3"],
+                        "series": [{ "name": "Base", "values": [30.0, 55.0, 80.0] }],
+                        "endLabels": "nameAndValue",
+                        "legendLoc": "none"
+                    }),
+                ),
+            ],
+        ),
+        // Group 3: stackedArea, xyLines, pie
+        make_pair(
+            3,
+            [
+                (
+                    "c10",
+                    json!({
+                        "type": "stackedArea",
+                        "categories": ["Q1", "Q2", "Q3"],
+                        "series": [
+                            { "name": "Core", "values": [20.0, 30.0, 40.0] },
+                            { "name": "AI", "values": [10.0, 15.0, 20.0] }
+                        ],
+                        "endLabels": "nameAndValue",
+                        "legendLoc": "none"
+                    }),
+                ),
+                (
+                    "c11",
+                    json!({
+                        "type": "xyLines",
+                        "series": [{
+                            "name": "Curve",
+                            "points": [{ "x": 1.0, "y": 20.0 }, { "x": 3.0, "y": 60.0 }]
+                        }],
+                        "endLabels": "nameAndValue",
+                        "legendLoc": "none"
+                    }),
+                ),
+                (
+                    "c12",
+                    json!({
+                        "type": "pie",
+                        "slices": [
+                            { "label": "NA", "value": 40.0 },
+                            { "label": "EU", "value": 60.0 }
+                        ],
+                        "sliceLabels": "nameAndPercent",
+                        "labelPlacement": "outside",
+                        "legendLoc": "none"
+                    }),
+                ),
+            ],
+            [
+                (
+                    "c10",
+                    json!({
+                        "type": "stackedArea",
+                        "categories": ["Q1", "Q2", "Q3"],
+                        "series": [
+                            { "name": "Core", "values": [30.0, 45.0, 60.0] },
+                            { "name": "AI", "values": [15.0, 25.0, 35.0] }
+                        ],
+                        "endLabels": "nameAndValue",
+                        "legendLoc": "none"
+                    }),
+                ),
+                (
+                    "c11",
+                    json!({
+                        "type": "xyLines",
+                        "series": [{
+                            "name": "Curve",
+                            "points": [{ "x": 1.0, "y": 30.0 }, { "x": 3.0, "y": 90.0 }]
+                        }],
+                        "endLabels": "nameAndValue",
+                        "legendLoc": "none"
+                    }),
+                ),
+                (
+                    "c12",
+                    json!({
+                        "type": "pie",
+                        "slices": [
+                            { "label": "NA", "value": 70.0 },
+                            { "label": "EU", "value": 30.0 }
+                        ],
+                        "sliceLabels": "nameAndPercent",
+                        "labelPlacement": "outside",
+                        "legendLoc": "none"
+                    }),
+                ),
+            ],
+        ),
+        // Group 4: donut, treemap, groupedTreemap
+        make_pair(
+            4,
+            [
+                (
+                    "c13",
+                    json!({
+                        "type": "donut",
+                        "centerValue": "$100M",
+                        "slices": [
+                            { "label": "Core", "value": 40.0 },
+                            { "label": "Cloud", "value": 60.0 }
+                        ],
+                        "sliceLabels": "nameAndPercent",
+                        "labelPlacement": "outside",
+                        "legendLoc": "none"
+                    }),
+                ),
+                (
+                    "c14",
+                    json!({
+                        "type": "treemap",
+                        "valueFmt": "${:,.0f}M",
+                        "tileLabels": "nameValueAndPercent",
+                        "items": [
+                            { "label": "Alpha", "value": 100.0 },
+                            { "label": "Beta", "value": 300.0 }
+                        ]
+                    }),
+                ),
+                (
+                    "c15",
+                    json!({
+                        "type": "groupedTreemap",
+                        "tiling": "columns",
+                        "valueFmt": "${:,.0f}M",
+                        "tileLabels": "nameValueAndPercent",
+                        "groupLabels": "nameAndValue",
+                        "showGroupTotals": true,
+                        "groups": [
+                            { "label": "G1", "items": [{ "label": "A", "value": 80.0 }, { "label": "B", "value": 40.0 }] },
+                            { "label": "G2", "items": [{ "label": "C", "value": 100.0 }] }
+                        ]
+                    }),
+                ),
+            ],
+            [
+                (
+                    "c13",
+                    json!({
+                        "type": "donut",
+                        "centerValue": "$200M",
+                        "slices": [
+                            { "label": "Core", "value": 70.0 },
+                            { "label": "Cloud", "value": 30.0 }
+                        ],
+                        "sliceLabels": "nameAndPercent",
+                        "labelPlacement": "outside",
+                        "legendLoc": "none"
+                    }),
+                ),
+                (
+                    "c14",
+                    json!({
+                        "type": "treemap",
+                        "valueFmt": "${:,.0f}M",
+                        "tileLabels": "nameValueAndPercent",
+                        "items": [
+                            { "label": "Alpha", "value": 200.0 },
+                            { "label": "Beta", "value": 200.0 }
+                        ]
+                    }),
+                ),
+                (
+                    "c15",
+                    json!({
+                        "type": "groupedTreemap",
+                        "tiling": "columns",
+                        "valueFmt": "${:,.0f}M",
+                        "tileLabels": "nameValueAndPercent",
+                        "groupLabels": "nameAndValue",
+                        "showGroupTotals": true,
+                        "groups": [
+                            { "label": "G1", "items": [{ "label": "A", "value": 120.0 }, { "label": "B", "value": 60.0 }] },
+                            { "label": "G2", "items": [{ "label": "C", "value": 140.0 }] }
+                        ]
+                    }),
+                ),
+            ],
+        ),
+        // Group 5: sankey, scatter, bubble
+        make_pair(
+            5,
+            [
+                (
+                    "c16",
+                    json!({
+                        "type": "sankey",
+                        "valueFmt": "${:,.0f}M",
+                        "nodeLabels": "nameValueAndPercent",
+                        "stages": [
+                            { "nodes": [{ "id": "rev", "label": "Rev" }] },
+                            { "nodes": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }] }
+                        ],
+                        "links": [
+                            { "source": "rev", "target": "a", "value": 100.0 },
+                            { "source": "rev", "target": "b", "value": 300.0 }
+                        ]
+                    }),
+                ),
+                (
+                    "c17",
+                    json!({
+                        "type": "scatter",
+                        "series": [{
+                            "name": "Pts",
+                            "points": [{ "x": 10.0, "y": 20.0, "label": "P1" }]
+                        }]
+                    }),
+                ),
+                (
+                    "c18",
+                    json!({
+                        "type": "bubble",
+                        "series": [{
+                            "name": "Bubbles",
+                            "points": [{ "x": 10.0, "y": 20.0, "size": 30.0, "label": "B1" }]
+                        }]
+                    }),
+                ),
+            ],
+            [
+                (
+                    "c16",
+                    json!({
+                        "type": "sankey",
+                        "valueFmt": "${:,.0f}M",
+                        "nodeLabels": "nameValueAndPercent",
+                        "stages": [
+                            { "nodes": [{ "id": "rev", "label": "Rev" }] },
+                            { "nodes": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }] }
+                        ],
+                        "links": [
+                            { "source": "rev", "target": "a", "value": 200.0 },
+                            { "source": "rev", "target": "b", "value": 200.0 }
+                        ]
+                    }),
+                ),
+                (
+                    "c17",
+                    json!({
+                        "type": "scatter",
+                        "series": [{
+                            "name": "Pts",
+                            "points": [{ "x": 40.0, "y": 70.0, "label": "P1" }]
+                        }]
+                    }),
+                ),
+                (
+                    "c18",
+                    json!({
+                        "type": "bubble",
+                        "series": [{
+                            "name": "Bubbles",
+                            "points": [{ "x": 40.0, "y": 70.0, "size": 60.0, "label": "B1" }]
+                        }]
+                    }),
+                ),
+            ],
+        ),
+    ];
+
+    let mut pages = Vec::new();
+    for (a, b) in pairs {
+        pages.push(a);
+        pages.push(b);
+    }
+    let doc_json = json!({
+        "defaultPageSize": { "width": 630.0, "height": 360.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": pages
+    });
+
+    let compiled = compile(&doc_json.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+
+    // Zero Pass 3 content drift on every chart across all 12 pages.
+    let mut total_numeric = 0_usize;
+    for node in compiled.doc().nodes() {
+        let laid = compiled.layout().node(node.id).unwrap();
+        if let LaidOutNodeKind::Chart(scene) = &laid.kind {
+            total_numeric += walk_scene_numeric_invariants(scene);
+        }
+    }
+    assert!(
+        total_numeric >= 60,
+        "expected >=60 numeric chart texts across all 18 presets, got {total_numeric}"
+    );
+
+    // Deterministic static emitters.
+    assert_eq!(compiled.emit_pdf().unwrap(), compiled.emit_pdf().unwrap());
+    let dbg_opts = crate::DebugPdfOptions::default();
+    assert_eq!(
+        compiled.emit_debug_pdf(&dbg_opts).unwrap(),
+        compiled.emit_debug_pdf(&dbg_opts).unwrap()
+    );
+    #[cfg(feature = "pptx")]
+    {
+        let pptx_opts = crate::PptxOptions::default();
+        assert_eq!(
+            compiled.emit_pptx(&pptx_opts).unwrap(),
+            compiled.emit_pptx(&pptx_opts).unwrap()
+        );
+    }
+
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+    let mut sess = compiled.raster_session(&opts).unwrap();
+    for idx in 0..6 {
+        let fa = page_id(&format!("from-{idx}"));
+        let fb = page_id(&format!("to-{idx}"));
+        let rest_a = sess.render_frame(&fa, None).unwrap();
+        let rest_b = sess.render_frame(&fb, None).unwrap();
+        let png_a = compiled.emit_png(&fa, &opts).unwrap();
+        assert_eq!(png_a, sess.render_png(&fa, None).unwrap());
+
+        let trans_0 = sess
+            .render_transition(&fa, &fb, &morph_only_spec(0.0))
+            .unwrap();
+        let trans_1 = sess
+            .render_transition(&fa, &fb, &morph_only_spec(1.0))
+            .unwrap();
+        assert_eq!(
+            trans_0.pixels(),
+            rest_a.pixels(),
+            "group {idx}: progress=0.0 must match render_frame(from) bit-for-bit"
+        );
+        assert_eq!(
+            trans_1.pixels(),
+            rest_b.pixels(),
+            "group {idx}: progress=1.0 must match render_frame(to) bit-for-bit"
+        );
+    }
+    assert_eq!(
+        sess.tick_cache_stats(),
+        (false, 0),
+        "endpoint-only renders must not initialize tick_shaper or tick_texts"
+    );
+}
+
+#[test]
+fn spec7_scenario2_midpoint_live_vector_numeric_ticking_100_to_200() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let bar_page = |val: f64, override_label: Option<&str>| {
+        let mut spec = json!({
+            "type": "timelineBars",
+            "categories": ["A"],
+            "values": [val],
+            "yLim": [0.0, 250.0],
+            "showValues": true,
+            "gridlines": "hidden",
+            "legendLoc": "none"
+        });
+        if let Some(ov) = override_label {
+            spec.as_object_mut()
+                .unwrap()
+                .insert("valueLabels".to_owned(), json!([ov]));
+        }
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 220.0,
+            "child": { "type": "chart", "id": "tb", "spec": spec }
+        })
+    };
+
+    let doc_morph = two_page_doc(320.0, 220.0, bar_page(100.0, None), bar_page(200.0, None));
+    let doc_ref150 = two_page_doc(320.0, 220.0, bar_page(150.0, None), bar_page(150.0, None));
+    let doc_xfade = two_page_doc(
+        320.0,
+        220.0,
+        bar_page(100.0, Some("100")),
+        bar_page(200.0, Some("200")),
+    );
+
+    let comp_morph = compile(&doc_morph.to_string(), &fonts, &images).unwrap();
+    let comp_ref = compile(&doc_ref150.to_string(), &fonts, &images).unwrap();
+    let comp_xfade = compile(&doc_xfade.to_string(), &fonts, &images).unwrap();
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 2.0 },
+    };
+
+    let mut sess_morph = comp_morph.raster_session(&opts).unwrap();
+    let mut sess_ref = comp_ref.raster_session(&opts).unwrap();
+    let mut sess_xfade = comp_xfade.raster_session(&opts).unwrap();
+
+    let mid_live = sess_morph
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_all_opaque(&mid_live);
+    assert_eq!(sess_morph.tick_cache_stats(), (true, 1));
+
+    // Reference `150 -> 150` morph at p = 0.5 uses the exact same snap_baseline_y = false path.
+    let mid_ref = sess_ref
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let mid_xfade = sess_xfade
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_xfade.tick_cache_stats(), (false, 0));
+
+    let labels =
+        find_chart_label_texts(&comp_ref, 0, "tb", &ChartTarget::Bar { category_index: 0 });
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].0, "150");
+    let (_, lx, ly, sz, _) = labels[0];
+    let x0 = ((lx - 24.0).max(0.0) * 2.0).floor() as u32;
+    let y0 = ((ly - sz * 1.6).max(0.0) * 2.0).floor() as u32;
+    let x1 = ((lx + 24.0) * 2.0).ceil() as u32;
+    let y1 = ((ly + sz * 0.8) * 2.0).ceil() as u32;
+
+    let (max_d_ref, rx, ry, pa, pb) = max_channel_diff_in_rect(&mid_live, &mid_ref, x0, y0, x1, y1);
+    assert!(
+        max_d_ref <= 1,
+        "live midpoint '150' label region must match reference 150 chart (max_d={max_d_ref} at ({rx},{ry}): {pa:?} vs {pb:?})"
+    );
+
+    // Must have crisp full-opacity dark ink (not faded 50% grey cross-fade) and differ strongly from xfade.
+    let dark_px = count_pixels_in_rect(&mid_live, x0, y0, x1, y1, |px| {
+        px[0] < 45 && px[1] < 45 && px[2] < 45
+    });
+    assert!(
+        dark_px >= 20,
+        "expected crisp dark vector ink for '150', got {dark_px} px"
+    );
+    let (max_d_xfade, _, _, _, _) = max_channel_diff_in_rect(&mid_live, &mid_xfade, x0, y0, x1, y1);
+    assert!(
+        max_d_xfade >= 80,
+        "live ticking '150' must visibly differ from 50% cross-faded '100'/'200' (max_d={max_d_xfade})"
+    );
+}
+
+#[test]
+fn spec7_scenario3_variance_bridge_sign_crossing_and_total_delta_fallback() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let bridge_page = |fmt: &str,
+                       swing: f64,
+                       swing_ov: Option<&str>,
+                       switch_kind: &str,
+                       switch_ov: Option<&str>| {
+        let mut swing_step = json!({ "label": "Swing", "kind": "delta", "value": swing });
+        if let Some(ov) = swing_ov {
+            swing_step
+                .as_object_mut()
+                .unwrap()
+                .insert("valueLabel".to_owned(), json!(ov));
+        }
+        let mut switch_step = json!({ "label": "Switch", "kind": switch_kind, "value": 40.0 });
+        if let Some(ov) = switch_ov {
+            switch_step
+                .as_object_mut()
+                .unwrap()
+                .insert("valueLabel".to_owned(), json!(ov));
+        }
+        json!({
+            "type": "box",
+            "width": 420.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "vb",
+                "spec": {
+                    "type": "varianceBridge",
+                    "valueFmt": fmt,
+                    "yLim": [-20.0, 200.0],
+                    "gridlines": "hidden",
+                    "steps": [
+                        { "label": "Start", "kind": "total", "value": 100.0 },
+                        swing_step,
+                        switch_step,
+                        { "label": "End", "kind": "total", "value": 100.0 + swing }
+                    ]
+                }
+            }
+        })
+    };
+
+    // 1. Standard `"${:,.0f}M"` crossing `-40 -> +60` + `Switch` changing `total <-> delta`.
+    let doc_std = two_page_doc(
+        420.0,
+        220.0,
+        bridge_page("${:,.0f}M", -40.0, None, "total", None),
+        bridge_page("${:,.0f}M", 60.0, None, "delta", None),
+    );
+    let comp_std = compile(&doc_std.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_std.has_errors(), "{:?}", comp_std.diagnostics());
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+    let mut sess = comp_std.raster_session(&opts).unwrap();
+
+    // Reference docs with identical geometry/bars/connectors where `Swing` has static authored
+    // text `"$0M"` or `"+$10M"` (gliding along the exact same interpolated trajectory).
+    let comp_ref_zero = compile(
+        &two_page_doc(
+            420.0,
+            220.0,
+            bridge_page("${:,.0f}M", -40.0, Some("$0M"), "total", None),
+            bridge_page("${:,.0f}M", 60.0, Some("$0M"), "delta", None),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let comp_ref_p10 = compile(
+        &two_page_doc(
+            420.0,
+            220.0,
+            bridge_page("${:,.0f}M", -40.0, Some("+$10M"), "total", None),
+            bridge_page("${:,.0f}M", 60.0, Some("+$10M"), "delta", None),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let comp_ref_sw_xfade = compile(
+        &two_page_doc(
+            420.0,
+            220.0,
+            bridge_page("${:,.0f}M", -40.0, None, "total", Some("$40M")),
+            bridge_page("${:,.0f}M", 60.0, None, "delta", Some("+$40M")),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+
+    let mut sess_zero = comp_ref_zero.raster_session(&opts).unwrap();
+    let mut sess_p10 = comp_ref_p10.raster_session(&opts).unwrap();
+    let mut sess_sw_xfade = comp_ref_sw_xfade.raster_session(&opts).unwrap();
+
+    let swing_target = ChartTarget::BridgeStep { step_index: 1 };
+    let a_lbl = find_chart_label_texts(&comp_std, 0, "vb", &swing_target);
+    let b_lbl = find_chart_label_texts(&comp_std, 1, "vb", &swing_target);
+    assert_eq!(a_lbl[0].0, "-$40M");
+    assert_eq!(b_lbl[0].0, "+$60M");
+    let swing_x = a_lbl[0].1;
+
+    // Verify p = 0.399, 0.4, 0.401 all render exact unsigned `"$0M"` (never `"-$0M"` or `"+$0M"`).
+    for &p in &[0.399_f32, 0.4, 0.401] {
+        let actual = sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let expected = sess_zero
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        assert_all_opaque(&actual);
+        let y_p = a_lbl[0].2 + (b_lbl[0].2 - a_lbl[0].2) * p;
+        let (max_d, rx, ry, pa, pb) = max_channel_diff_in_rect(
+            &actual,
+            &expected,
+            (swing_x - 32.0).max(0.0) as u32,
+            (y_p - 16.0).max(0.0) as u32,
+            (swing_x + 32.0) as u32,
+            (y_p + 16.0) as u32,
+        );
+        assert!(
+            max_d <= 1,
+            "varianceBridge crossing delta at p={p} must match unsigned '$0M' (max_d={max_d} at ({rx},{ry}): {pa:?} vs {pb:?})"
+        );
+    }
+
+    // Verify p = 0.5 renders exact `"+$10M"` AND `Total <-> Delta` (`Switch`) falls back bit-for-bit to cross-fade.
+    let f_050 = sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let exp_p10 = sess_p10
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let y_050 = a_lbl[0].2 + (b_lbl[0].2 - a_lbl[0].2) * 0.5;
+    let (max_d_p10, rx, ry, pa, pb) = max_channel_diff_in_rect(
+        &f_050,
+        &exp_p10,
+        (swing_x - 32.0).max(0.0) as u32,
+        (y_050 - 16.0).max(0.0) as u32,
+        (swing_x + 32.0) as u32,
+        (y_050 + 16.0) as u32,
+    );
+    assert!(
+        max_d_p10 <= 1,
+        "varianceBridge crossing delta at p=0.5 must match '+$10M' (max_d={max_d_p10} at ({rx},{ry}): {pa:?} vs {pb:?})"
+    );
+    let exp_sw_xfade = sess_sw_xfade
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(
+        f_050.pixels(),
+        exp_sw_xfade.pixels(),
+        "Total <-> Delta Switch step must fall back bit-for-bit to authored-override centroid cross-fade"
+    );
+
+    // 2. Accounting-parens variant `"${:(,.0f}M"` crossing `-40 -> +60`:
+    //    `($40M)` -> `($20M)` at p=0.2 -> `$0M` at p=0.4 -> `+$10M` at p=0.5.
+    let comp_acct = compile(
+        &two_page_doc(
+            420.0,
+            220.0,
+            bridge_page("${:(,.0f}M", -40.0, None, "total", None),
+            bridge_page("${:(,.0f}M", 60.0, None, "total", None),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!comp_acct.has_errors(), "{:?}", comp_acct.diagnostics());
+    let mut sess_acct = comp_acct.raster_session(&opts).unwrap();
+    let ac_a = find_chart_label_texts(&comp_acct, 0, "vb", &swing_target);
+    let ac_b = find_chart_label_texts(&comp_acct, 1, "vb", &swing_target);
+    assert_eq!(ac_a[0].0, "($40M)");
+    assert_eq!(ac_b[0].0, "+$60M");
+    for (p, want_str) in [(0.2_f32, "($20M)"), (0.4_f32, "$0M"), (0.5_f32, "+$10M")] {
+        let comp_ref_acct = compile(
+            &two_page_doc(
+                420.0,
+                220.0,
+                bridge_page("${:(,.0f}M", -40.0, Some(want_str), "total", None),
+                bridge_page("${:(,.0f}M", 60.0, Some(want_str), "total", None),
+            )
+            .to_string(),
+            &fonts,
+            &images,
+        )
+        .unwrap();
+        let mut sess_ref_acct = comp_ref_acct.raster_session(&opts).unwrap();
+        let actual = sess_acct
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let expected = sess_ref_acct
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let y_p = ac_a[0].2 + (ac_b[0].2 - ac_a[0].2) * p;
+        let (max_d, rx, ry, pa, pb) = max_channel_diff_in_rect(
+            &actual,
+            &expected,
+            (ac_a[0].1 - 32.0).max(0.0) as u32,
+            (y_p - 16.0).max(0.0) as u32,
+            (ac_a[0].1 + 32.0) as u32,
+            (y_p + 16.0) as u32,
+        );
+        assert!(
+            max_d <= 1,
+            "accounting-parens delta at p={p} must match {want_str:?} (max_d={max_d} at ({rx},{ry}): {pa:?} vs {pb:?})"
+        );
+    }
+}
+
+#[test]
+fn spec7_scenario4_decimals_none_precision_capping_in_raster() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+
+    let make_bar = |val: f64, y_max: f64, fmt: Option<&str>| {
+        let mut spec = json!({
+            "type": "timelineBars",
+            "categories": ["A"],
+            "values": [val],
+            "yLim": [0.0, y_max],
+            "showValues": true,
+            "gridlines": "hidden",
+            "legendLoc": "none"
+        });
+        if let Some(f) = fmt {
+            spec.as_object_mut()
+                .unwrap()
+                .insert("valueFmt".to_owned(), json!(f));
+        }
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 220.0,
+            "child": { "type": "chart", "id": "tb", "spec": spec }
+        })
+    };
+
+    // 1. Omitted valueFmt: 10 -> 25 at p = 0.30548 (raw 14.5822) must cap at 0 decimals -> `"15"`.
+    let doc_int = two_page_doc(
+        320.0,
+        220.0,
+        make_bar(10.0, 30.0, None),
+        make_bar(25.0, 30.0, None),
+    );
+    let ref_15 = two_page_doc(
+        320.0,
+        220.0,
+        make_bar(15.0, 30.0, None),
+        make_bar(15.0, 30.0, None),
+    );
+    let comp_int = compile(&doc_int.to_string(), &fonts, &images).unwrap();
+    let comp_15 = compile(&ref_15.to_string(), &fonts, &images).unwrap();
+    let mut sess_int = comp_int.raster_session(&opts).unwrap();
+    let mut sess_15 = comp_15.raster_session(&opts).unwrap();
+    let f_int = sess_int
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.30548))
+        .unwrap();
+    let f_15 = sess_15
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let a_lbl = find_chart_label_texts(&comp_int, 0, "tb", &ChartTarget::Bar { category_index: 0 });
+    let b_lbl = find_chart_label_texts(&comp_int, 1, "tb", &ChartTarget::Bar { category_index: 0 });
+    let r_lbl = find_chart_label_texts(&comp_15, 0, "tb", &ChartTarget::Bar { category_index: 0 });
+    let lx = a_lbl[0].1;
+    let ly_p = a_lbl[0].2 + (b_lbl[0].2 - a_lbl[0].2) * 0.30548;
+    let span_int = horizontal_ink_span(
+        &f_int,
+        (lx - 40.0) as u32,
+        (ly_p - 12.0) as u32,
+        (lx + 40.0) as u32,
+        (ly_p + 10.0) as u32,
+        |px| px[0] < 150 && px[1] < 150 && px[2] < 150,
+    )
+    .expect("expected dark ink for capped '15'");
+    let span_15 = horizontal_ink_span(
+        &f_15,
+        (lx - 40.0) as u32,
+        (r_lbl[0].2 - 12.0) as u32,
+        (lx + 40.0) as u32,
+        (r_lbl[0].2 + 10.0) as u32,
+        |px| px[0] < 150 && px[1] < 150 && px[2] < 150,
+    )
+    .expect("expected dark ink for ref '15'");
+    assert!(
+        span_int.0.abs_diff(span_15.0) <= 1 && span_int.1.abs_diff(span_15.1) <= 1,
+        "10->25 at p=0.30548 must cap to 2-digit '15' ({span_int:?} vs ref {span_15:?})"
+    );
+
+    // 2. Mixed precision: 10 -> 12.5 at p = 0.4 (exact 11.0) must strip trailing zeros -> `"11"`.
+    let doc_mix = two_page_doc(
+        320.0,
+        220.0,
+        make_bar(10.0, 20.0, None),
+        make_bar(12.5, 20.0, None),
+    );
+    let ref_11 = two_page_doc(
+        320.0,
+        220.0,
+        make_bar(11.0, 20.0, None),
+        make_bar(11.0, 20.0, None),
+    );
+    let comp_mix = compile(&doc_mix.to_string(), &fonts, &images).unwrap();
+    let comp_11 = compile(&ref_11.to_string(), &fonts, &images).unwrap();
+    let mut sess_mix = comp_mix.raster_session(&opts).unwrap();
+    let mut sess_11 = comp_11.raster_session(&opts).unwrap();
+    let f_mix = sess_mix
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.4))
+        .unwrap();
+    let f_11 = sess_11
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let r11_lbl =
+        find_chart_label_texts(&comp_11, 0, "tb", &ChartTarget::Bar { category_index: 0 });
+    let x0 = (r11_lbl[0].1 - 30.0) as u32;
+    let y0 = (r11_lbl[0].2 - 12.0) as u32;
+    let x1 = (r11_lbl[0].1 + 30.0) as u32;
+    let y1 = (r11_lbl[0].2 + 6.0) as u32;
+    let (max_d_11, _, _, _, _) = max_channel_diff_in_rect(&f_mix, &f_11, x0, y0, x1, y1);
+    assert!(
+        max_d_11 <= 1,
+        "10->12.5 at p=0.4 must render exact '11' (not '11.0'), max_d={max_d_11}"
+    );
+
+    // 3. Percent omitted precision: `{:%}` 0.14 -> 0.29 at p = 0.30548 -> `"19%"`.
+    let doc_pct = two_page_doc(
+        320.0,
+        220.0,
+        make_bar(0.14, 0.4, Some("{:%}")),
+        make_bar(0.29, 0.4, Some("{:%}")),
+    );
+    let ref_19 = two_page_doc(
+        320.0,
+        220.0,
+        make_bar(0.19, 0.4, Some("{:%}")),
+        make_bar(0.19, 0.4, Some("{:%}")),
+    );
+    let comp_pct = compile(&doc_pct.to_string(), &fonts, &images).unwrap();
+    let comp_19 = compile(&ref_19.to_string(), &fonts, &images).unwrap();
+    let mut sess_pct = comp_pct.raster_session(&opts).unwrap();
+    let mut sess_19 = comp_19.raster_session(&opts).unwrap();
+    let f_pct = sess_pct
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.30548))
+        .unwrap();
+    let f_19 = sess_19
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let pa_lbl =
+        find_chart_label_texts(&comp_pct, 0, "tb", &ChartTarget::Bar { category_index: 0 });
+    let pb_lbl =
+        find_chart_label_texts(&comp_pct, 1, "tb", &ChartTarget::Bar { category_index: 0 });
+    let r19_lbl =
+        find_chart_label_texts(&comp_19, 0, "tb", &ChartTarget::Bar { category_index: 0 });
+    assert_eq!(r19_lbl[0].0, "19%");
+    let ly_pct = pa_lbl[0].2 + (pb_lbl[0].2 - pa_lbl[0].2) * 0.30548;
+    let span_pct = horizontal_ink_span(
+        &f_pct,
+        (pa_lbl[0].1 - 40.0) as u32,
+        (ly_pct - 12.0) as u32,
+        (pa_lbl[0].1 + 40.0) as u32,
+        (ly_pct + 10.0) as u32,
+        |px| px[0] < 150 && px[1] < 150 && px[2] < 150,
+    )
+    .expect("expected dark ink for '19%'");
+    let span_19 = horizontal_ink_span(
+        &f_19,
+        (pa_lbl[0].1 - 40.0) as u32,
+        (r19_lbl[0].2 - 12.0) as u32,
+        (pa_lbl[0].1 + 40.0) as u32,
+        (r19_lbl[0].2 + 10.0) as u32,
+        |px| px[0] < 150 && px[1] < 150 && px[2] < 150,
+    )
+    .expect("expected dark ink for ref '19%'");
+    assert!(
+        span_pct.0.abs_diff(span_19.0) <= 1 && span_pct.1.abs_diff(span_19.1) <= 1,
+        "{{:%}} 0.14->0.29 at p=0.30548 must cap to '19%' ({span_pct:?} vs ref {span_19:?})"
+    );
+}
+
+#[test]
+fn spec7_scenario5_pair_ticking_football_field_line_overlay_end_labels_polar() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+
+    // (a1) Treemap `NameValueAndPercent`: Alpha `$100M (20%) -> $300M (60%)`, midpoint `$200M (40%)`.
+    let tm_page = |a_val: f64, b_val: f64| {
+        json!({
+            "type": "box",
+            "width": 360.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "tm",
+                "spec": {
+                    "type": "treemap",
+                    "sort": "none",
+                    "valueFmt": "${:,.0f}M",
+                    "tileLabels": "nameValueAndPercent",
+                    "items": [
+                        { "label": "Alpha", "value": a_val, "color": "#2563eb" },
+                        { "label": "Beta", "value": b_val, "color": "#16a34a" }
+                    ]
+                }
+            }
+        })
+    };
+    let comp_tm = compile(
+        &two_page_doc(360.0, 220.0, tm_page(100.0, 400.0), tm_page(300.0, 200.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let comp_tm_ref = compile(
+        &two_page_doc(360.0, 220.0, tm_page(200.0, 300.0), tm_page(200.0, 300.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_tm = comp_tm.raster_session(&opts).unwrap();
+    let mut sess_tm_ref = comp_tm_ref.raster_session(&opts).unwrap();
+    let tm_mid = sess_tm
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let tm_ref = sess_tm_ref
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_tm.tick_cache_stats(), (true, 2));
+    let alpha_labels = find_chart_label_texts(
+        &comp_tm_ref,
+        0,
+        "tm",
+        &ChartTarget::Tile {
+            group_index: None,
+            item_index: 0,
+        },
+    );
+    assert_eq!(alpha_labels.len(), 2);
+    assert_eq!(alpha_labels[0].0, "Alpha");
+    assert_eq!(alpha_labels[1].0, "$200M (40%)");
+    let (_, _, ay0, _, _) = alpha_labels[0];
+    let (_, ax1, ay1, _, _) = alpha_labels[1];
+    let (max_d_tm, _, _, _, _) = max_channel_diff_in_rect(
+        &tm_mid,
+        &tm_ref,
+        (ax1 - 6.0).max(0.0) as u32,
+        (ay0 - 12.0).max(0.0) as u32,
+        (ax1 + 85.0) as u32,
+        (ay1 + 6.0) as u32,
+    );
+    assert!(
+        max_d_tm <= 2,
+        "treemap NameValueAndPercent midpoint (static 'Alpha' + Pair '$200M (40%)') must match reference (max_d={max_d_tm})"
+    );
+
+    // (a2) Sankey `NameValueAndPercent`: live ticking on all 3 nodes.
+    let sk_page = |v1: f64, v2: f64| {
+        json!({
+            "type": "box",
+            "width": 400.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "sk",
+                "spec": {
+                    "type": "sankey",
+                    "valueFmt": "${:,.0f}M",
+                    "nodeLabels": "nameValueAndPercent",
+                    "stages": [
+                        { "nodes": [{ "id": "rev", "label": "Rev" }] },
+                        { "nodes": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }] }
+                    ],
+                    "links": [
+                        { "source": "rev", "target": "a", "value": v1 },
+                        { "source": "rev", "target": "b", "value": v2 }
+                    ]
+                }
+            }
+        })
+    };
+    let comp_sk = compile(
+        &two_page_doc(400.0, 220.0, sk_page(100.0, 400.0), sk_page(300.0, 200.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_sk = comp_sk.raster_session(&opts).unwrap();
+    let sk_mid = sess_sk
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_all_opaque(&sk_mid);
+    assert_eq!(sess_sk.tick_cache_stats(), (true, 2));
+
+    // (b) FootballField `[20, 60] -> [40, 90]`: independent low (`30`) and high (`75`) ticking.
+    let ff_page = |lo: f64, hi: f64| {
+        json!({
+            "type": "box",
+            "width": 380.0,
+            "height": 180.0,
+            "child": {
+                "type": "chart",
+                "id": "ff",
+                "spec": {
+                    "type": "footballField",
+                    "valueFmt": "${:,.0f}",
+                    "xLim": [0.0, 120.0],
+                    "gridlines": "hidden",
+                    "ranges": [{ "label": "DCF", "low": lo, "high": hi }]
+                }
+            }
+        })
+    };
+    let comp_ff = compile(
+        &two_page_doc(380.0, 180.0, ff_page(20.0, 60.0), ff_page(40.0, 90.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let comp_ff_ref = compile(
+        &two_page_doc(380.0, 180.0, ff_page(30.0, 75.0), ff_page(30.0, 75.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_ff = comp_ff.raster_session(&opts).unwrap();
+    let mut sess_ff_ref = comp_ff_ref.raster_session(&opts).unwrap();
+    let ff_mid = sess_ff
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let ff_ref = sess_ff_ref
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_ff.tick_cache_stats(), (true, 2));
+    let ff_labels = find_chart_label_texts(
+        &comp_ff_ref,
+        0,
+        "ff",
+        &ChartTarget::Range { range_index: 0 },
+    );
+    assert_eq!(ff_labels.len(), 2);
+    for (text, lx, ly, _, _) in &ff_labels {
+        assert!(text == "$30" || text == "$75");
+        let (max_d, _, _, _, _) = max_channel_diff_in_rect(
+            &ff_mid,
+            &ff_ref,
+            (lx - 24.0).max(0.0) as u32,
+            (ly - 12.0).max(0.0) as u32,
+            (lx + 24.0) as u32,
+            (ly + 8.0) as u32,
+        );
+        assert!(
+            max_d <= 2,
+            "footballField endpoint {text:?} must tick independently to match reference (max_d={max_d})"
+        );
+    }
+
+    // (c) `lineOverlay` `showValues: true`: live midpoint ticking.
+    let lo_page = |v0: f64, v1: f64| {
+        json!({
+            "type": "box",
+            "width": 340.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "lo",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Q1", "Q2"],
+                    "values": [20.0, 20.0],
+                    "yLim": [0.0, 140.0],
+                    "showValues": false,
+                    "gridlines": "hidden",
+                    "marks": [{
+                        "type": "lineOverlay",
+                        "values": [v0, v1],
+                        "axis": { "type": "primary" },
+                        "showValues": true
+                    }]
+                }
+            }
+        })
+    };
+    let comp_lo = compile(
+        &two_page_doc(340.0, 220.0, lo_page(40.0, 80.0), lo_page(80.0, 120.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let comp_lo_ref = compile(
+        &two_page_doc(340.0, 220.0, lo_page(60.0, 100.0), lo_page(60.0, 100.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_lo = comp_lo.raster_session(&opts).unwrap();
+    let mut sess_lo_ref = comp_lo_ref.raster_session(&opts).unwrap();
+    let lo_mid = sess_lo
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let lo_ref = sess_lo_ref
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_lo.tick_cache_stats(), (true, 2));
+    let lo_labels =
+        find_chart_label_texts(&comp_lo_ref, 0, "lo", &ChartTarget::Mark { mark_index: 0 });
+    assert_eq!(lo_labels.len(), 2);
+    for (text, lx, ly, _, _) in &lo_labels {
+        let (max_d, _, _, _, _) = max_channel_diff_in_rect(
+            &lo_mid,
+            &lo_ref,
+            (lx - 18.0).max(0.0) as u32,
+            (ly - 12.0).max(0.0) as u32,
+            (lx + 18.0) as u32,
+            (ly + 6.0) as u32,
+        );
+        assert!(
+            max_d <= 2,
+            "lineOverlay showValues label {text:?} must tick live to match reference (max_d={max_d})"
+        );
+    }
+
+    // (d) `multiScenarioLines`, `stackedArea`, `xyLines` `endLabels: "nameAndValue"`.
+    for (kind, spec_a, spec_b) in [
+        (
+            "multiScenarioLines",
+            json!({
+                "type": "multiScenarioLines",
+                "categories": ["Q1", "Q2", "Q3"],
+                "series": [{ "name": "Base", "values": [20.0, 40.0, 60.0] }],
+                "yLim": [0.0, 120.0],
+                "endLabels": "nameAndValue",
+                "legendLoc": "none"
+            }),
+            json!({
+                "type": "multiScenarioLines",
+                "categories": ["Q1", "Q2", "Q3"],
+                "series": [{ "name": "Base", "values": [30.0, 60.0, 100.0] }],
+                "yLim": [0.0, 120.0],
+                "endLabels": "nameAndValue",
+                "legendLoc": "none"
+            }),
+        ),
+        (
+            "stackedArea",
+            json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2", "Q3"],
+                "series": [
+                    { "name": "Core", "values": [20.0, 30.0, 40.0] },
+                    { "name": "AI", "values": [10.0, 15.0, 20.0] }
+                ],
+                "yLim": [0.0, 120.0],
+                "endLabels": "nameAndValue",
+                "legendLoc": "none"
+            }),
+            json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2", "Q3"],
+                "series": [
+                    { "name": "Core", "values": [30.0, 45.0, 60.0] },
+                    { "name": "AI", "values": [20.0, 30.0, 40.0] }
+                ],
+                "yLim": [0.0, 120.0],
+                "endLabels": "nameAndValue",
+                "legendLoc": "none"
+            }),
+        ),
+        (
+            "xyLines",
+            json!({
+                "type": "xyLines",
+                "series": [{
+                    "name": "Curve",
+                    "points": [{ "x": 1.0, "y": 20.0 }, { "x": 3.0, "y": 60.0 }]
+                }],
+                "yLim": [0.0, 120.0],
+                "endLabels": "nameAndValue",
+                "legendLoc": "none"
+            }),
+            json!({
+                "type": "xyLines",
+                "series": [{
+                    "name": "Curve",
+                    "points": [{ "x": 1.0, "y": 30.0 }, { "x": 3.0, "y": 100.0 }]
+                }],
+                "yLim": [0.0, 120.0],
+                "endLabels": "nameAndValue",
+                "legendLoc": "none"
+            }),
+        ),
+    ] {
+        let wrap = |sp: Value| {
+            json!({
+                "type": "box",
+                "width": 380.0,
+                "height": 220.0,
+                "child": { "type": "chart", "id": "el", "spec": sp }
+            })
+        };
+        let comp = compile(
+            &two_page_doc(380.0, 220.0, wrap(spec_a), wrap(spec_b)).to_string(),
+            &fonts,
+            &images,
+        )
+        .unwrap();
+        let mut sess = comp.raster_session(&opts).unwrap();
+        let frame = sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+            .unwrap();
+        assert_all_opaque(&frame);
+        let (init, cnt) = sess.tick_cache_stats();
+        assert!(
+            init && cnt >= 1,
+            "{kind} endLabels: 'nameAndValue' must activate live ticking, got ({init}, {cnt})"
+        );
+    }
+
+    // (e) Single-line and multi-line `\n` `pie` and `donut` slice labels.
+    for chart_type in ["pie", "donut"] {
+        let polar_page = |v0: f64, v1: f64| {
+            json!({
+                "type": "box",
+                "width": 380.0,
+                "height": 240.0,
+                "child": {
+                    "type": "chart",
+                    "id": "pol",
+                    "spec": {
+                        "type": chart_type,
+                        "slices": [
+                            { "label": "North\nAmerica", "value": v0 },
+                            { "label": "Europe", "value": v1 }
+                        ],
+                        "sliceLabels": "nameAndPercent",
+                        "labelPlacement": "outside",
+                        "legendLoc": "none"
+                    }
+                }
+            })
+        };
+        let comp = compile(
+            &two_page_doc(380.0, 240.0, polar_page(30.0, 70.0), polar_page(70.0, 30.0)).to_string(),
+            &fonts,
+            &images,
+        )
+        .unwrap();
+        let mut sess = comp.raster_session(&opts).unwrap();
+        let frame = sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+            .unwrap();
+        assert_all_opaque(&frame);
+        assert_eq!(
+            sess.tick_cache_stats(),
+            (true, 2),
+            "{chart_type} must tick both multi-line and single-line slice labels"
+        );
+    }
+}
+
+#[test]
+fn spec7_scenario6_incompatible_overrides_and_subset_font_missing_glyphs() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+
+    let assert_zero_tick = |label: &str, root_a: Value, root_b: Value| {
+        let comp = compile(
+            &two_page_doc(380.0, 220.0, root_a, root_b).to_string(),
+            &fonts,
+            &images,
+        )
+        .unwrap();
+        assert!(!comp.has_errors(), "{label}: {:?}", comp.diagnostics());
+        let mut sess = comp.raster_session(&opts).unwrap();
+        let frame = sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+            .unwrap();
+        assert_all_opaque(&frame);
+        assert_eq!(
+            sess.tick_cache_stats(),
+            (false, 0),
+            "{label}: incompatible/override morph must not activate live ticking"
+        );
+    };
+
+    let box_chart = |spec: Value| {
+        json!({
+            "type": "box",
+            "width": 380.0,
+            "height": 220.0,
+            "child": { "type": "chart", "id": "c", "spec": spec }
+        })
+    };
+
+    // (a) `timelineBars` `"{:.0f} TWh"` <-> `donut` `"{:.0%}"`.
+    assert_zero_tick(
+        "timelineBars TWh <-> donut pct",
+        box_chart(json!({
+            "type": "timelineBars",
+            "categories": ["Solar", "Wind"],
+            "values": [100.0, 200.0],
+            "valueFmt": "{:.0f} TWh",
+            "showValues": true
+        })),
+        box_chart(json!({
+            "type": "donut",
+            "slices": [
+                { "label": "Solar", "value": 40.0 },
+                { "label": "Wind", "value": 60.0 }
+            ],
+            "sliceLabels": "nameAndPercent",
+            "percentFmt": "{:.0%}",
+            "labelPlacement": "outside",
+            "legendLoc": "none"
+        })),
+    );
+
+    // (b) Unit flip `"${:,.0f}M"` <-> `"${:,.0f}B"`.
+    assert_zero_tick(
+        "unit flip M <-> B",
+        box_chart(json!({
+            "type": "timelineBars",
+            "categories": ["A"],
+            "values": [100.0],
+            "valueFmt": "${:,.0f}M",
+            "yLim": [0.0, 250.0],
+            "showValues": true
+        })),
+        box_chart(json!({
+            "type": "timelineBars",
+            "categories": ["A"],
+            "values": [200.0],
+            "valueFmt": "${:,.0f}B",
+            "yLim": [0.0, 250.0],
+            "showValues": true
+        })),
+    );
+
+    // (c) Authored overrides: valueLabels, totalLabels, step.valueLabel, donut.centerValue, growthArrow, scatter, bubble.
+    assert_zero_tick(
+        "valueLabels + growthArrow overrides",
+        box_chart(json!({
+            "type": "timelineBars",
+            "categories": ["A", "B"],
+            "values": [100.0, 140.0],
+            "valueLabels": ["$100M", "$140M"],
+            "yLim": [0.0, 260.0],
+            "showValues": true,
+            "marks": [{
+                "type": "growthArrow",
+                "startIndex": 0,
+                "endIndex": 1,
+                "startValue": 100.0,
+                "endValue": 140.0,
+                "label": "+40%"
+            }]
+        })),
+        box_chart(json!({
+            "type": "timelineBars",
+            "categories": ["A", "B"],
+            "values": [200.0, 240.0],
+            "valueLabels": ["$200M", "$240M"],
+            "yLim": [0.0, 260.0],
+            "showValues": true,
+            "marks": [{
+                "type": "growthArrow",
+                "startIndex": 0,
+                "endIndex": 1,
+                "startValue": 200.0,
+                "endValue": 240.0,
+                "label": "+20%"
+            }]
+        })),
+    );
+    assert_zero_tick(
+        "totalLabels override",
+        box_chart(json!({
+            "type": "stackedTimelineBars",
+            "categories": ["A"],
+            "series": [
+                { "name": "S1", "values": [40.0] },
+                { "name": "S2", "values": [60.0] }
+            ],
+            "yLim": [0.0, 250.0],
+            "showTotals": true,
+            "totalLabels": ["100"],
+            "legendLoc": "none"
+        })),
+        box_chart(json!({
+            "type": "stackedTimelineBars",
+            "categories": ["A"],
+            "series": [
+                { "name": "S1", "values": [80.0] },
+                { "name": "S2", "values": [120.0] }
+            ],
+            "yLim": [0.0, 250.0],
+            "showTotals": true,
+            "totalLabels": ["200"],
+            "legendLoc": "none"
+        })),
+    );
+    assert_zero_tick(
+        "varianceBridge step.valueLabel override",
+        box_chart(json!({
+            "type": "varianceBridge",
+            "steps": [{ "label": "S", "kind": "total", "value": 100.0, "valueLabel": "$100M" }]
+        })),
+        box_chart(json!({
+            "type": "varianceBridge",
+            "steps": [{ "label": "S", "kind": "total", "value": 200.0, "valueLabel": "$200M" }]
+        })),
+    );
+    assert_zero_tick(
+        "donut centerValue",
+        box_chart(json!({
+            "type": "donut",
+            "centerValue": "$100M",
+            "slices": [{ "label": "A", "value": 50.0 }, { "label": "B", "value": 50.0 }],
+            "sliceLabels": "none",
+            "legendLoc": "none"
+        })),
+        box_chart(json!({
+            "type": "donut",
+            "centerValue": "$200M",
+            "slices": [{ "label": "A", "value": 50.0 }, { "label": "B", "value": 50.0 }],
+            "sliceLabels": "none",
+            "legendLoc": "none"
+        })),
+    );
+    assert_zero_tick(
+        "scatter point labels",
+        box_chart(json!({
+            "type": "scatter",
+            "series": [{ "name": "S", "points": [{ "x": 10.0, "y": 20.0, "label": "100" }] }]
+        })),
+        box_chart(json!({
+            "type": "scatter",
+            "series": [{ "name": "S", "points": [{ "x": 40.0, "y": 80.0, "label": "200" }] }]
+        })),
+    );
+    assert_zero_tick(
+        "bubble point labels",
+        box_chart(json!({
+            "type": "bubble",
+            "series": [{ "name": "S", "points": [{ "x": 10.0, "y": 20.0, "size": 20.0, "label": "100" }] }]
+        })),
+        box_chart(json!({
+            "type": "bubble",
+            "series": [{ "name": "S", "points": [{ "x": 40.0, "y": 80.0, "size": 60.0, "label": "200" }] }]
+        })),
+    );
+
+    // (d) Synthetic subset font containing `0,1,2,$,M,A, ` while omitting `5` on `"$100M" -> "$200M"`.
+    use crate::test_support::font_fixtures::{
+        build_format4_cmap, build_sfnt, build_utf16_name_table, read_sfnt_tables,
+        strip_variation_tables,
+    };
+    use skrifa::MetadataProvider as _;
+
+    let base_bytes = DEFAULT_LATIN_FONTS[0].bytes;
+    let base_ref = skrifa::FontRef::new(base_bytes).unwrap();
+    let charmap = base_ref.charmap();
+    let mut mappings = Vec::new();
+    for ch in [' ', '$', '0', '1', '2', 'A', 'M'] {
+        let gid = charmap
+            .map(ch)
+            .expect("Instrument Sans must map ASCII test char");
+        let gid_u16 = u16::try_from(gid.to_u32()).unwrap();
+        mappings.push((u16::try_from(u32::from(ch)).unwrap(), gid_u16));
+    }
+    let (version, mut tables) = read_sfnt_tables(base_bytes);
+    strip_variation_tables(&mut tables);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Subset Sans", "Regular", "SubsetSans-Regular"),
+    ));
+    tables.push((*b"cmap", build_format4_cmap(&mappings)));
+    let subset_ttf = build_sfnt(version, tables);
+
+    let mut subset_fonts = FontSet::new();
+    subset_fonts.register(subset_ttf).unwrap();
+
+    let mut sub_themes = chart_themes();
+    sub_themes["light"]["fonts"]["sans"] = json!(["Subset Sans"]);
+    sub_themes["light"]["fonts"]["mono"] = json!(["Subset Sans"]);
+
+    let sub_bar_page = |val: f64, ov: Option<&str>| {
+        let mut spec = json!({
+            "type": "timelineBars",
+            "categories": ["A"],
+            "values": [val],
+            "valueFmt": "${:,.0f}M",
+            "yLim": [0.0, 250.0],
+            "valueAxis": "hidden",
+            "gridlines": "hidden",
+            "showValues": true,
+            "legendLoc": "none"
+        });
+        if let Some(o) = ov {
+            spec.as_object_mut()
+                .unwrap()
+                .insert("valueLabels".to_owned(), json!([o]));
+        }
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 220.0,
+            "child": { "type": "chart", "id": "sb", "spec": spec }
+        })
+    };
+    let make_sub_doc = |ra: Value, rb: Value| {
+        json!({
+            "defaultPageSize": { "width": 320.0, "height": 220.0 },
+            "themes": sub_themes,
+            "defaultTheme": "light",
+            "pages": [
+                { "type": "page", "id": "p1", "fill": { "type": "solid", "color": "#ffffff" }, "root": ra },
+                { "type": "page", "id": "p2", "fill": { "type": "solid", "color": "#ffffff" }, "root": rb }
+            ]
+        })
+    };
+
+    let comp_sub_live = compile(
+        &make_sub_doc(sub_bar_page(100.0, None), sub_bar_page(200.0, None)).to_string(),
+        &subset_fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        comp_sub_live.diagnostics().is_empty(),
+        "resting subset-font pages must compile with ZERO diagnostics (no MISSING_GLYPH), got {:?}",
+        comp_sub_live.diagnostics()
+    );
+
+    let comp_sub_xfade = compile(
+        &make_sub_doc(
+            sub_bar_page(100.0, Some("$100M")),
+            sub_bar_page(200.0, Some("$200M")),
+        )
+        .to_string(),
+        &subset_fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(comp_sub_xfade.diagnostics().is_empty());
+
+    let mut sess_sub_live = comp_sub_live.raster_session(&opts).unwrap();
+    let mut sess_sub_xfade = comp_sub_xfade.raster_session(&opts).unwrap();
+    let frame_sub_live = sess_sub_live
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let frame_sub_xfade = sess_sub_xfade
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+
+    // Must abort ticking cleanly to endpoint centroid cross-fade (exact byte parity, zero .notdef boxes)
+    // and cache `None` for `"$150M"`.
+    assert_eq!(
+        frame_sub_live.pixels(),
+        frame_sub_xfade.pixels(),
+        "missing-glyph midpoint '$150M' must abort cleanly to endpoint centroid cross-fade"
+    );
+    // Read the actual ChartText style from the compiled scene to query `TickTextCache` accurately.
+    let sub_node = comp_sub_live.doc().pages[0].node_by_element_id["sb"];
+    let LaidOutNodeKind::Chart(sub_scene) = &comp_sub_live.layout().node(sub_node).unwrap().kind
+    else {
+        panic!("expected Chart");
+    };
+    let mut sub_style: Option<(Pt, u16, bool, bool)> = None;
+    for prim in &sub_scene.primitives {
+        if let ChartPrimitive::Tagged {
+            tag:
+                ChartTag::Target {
+                    target: ChartTarget::Bar { category_index: 0 },
+                    part: ChartPart::Label,
+                    ..
+                },
+            children,
+        } = prim
+        {
+            for child in children {
+                if let ChartPrimitive::Text(t) = child {
+                    sub_style = Some((t.size, t.weight, t.italic, t.tnum));
+                }
+            }
+        }
+    }
+    let (sub_size, sub_weight, sub_italic, sub_tnum) =
+        sub_style.expect("expected bar 0 label ChartText");
+    let sub_families = vec!["Subset Sans".to_owned()];
+    assert!(
+        sess_sub_live.tick_cache_contains_none(crate::compiler::emit::raster::TickTextRequest {
+            content: "$150M",
+            families: &sub_families,
+            size: sub_size,
+            weight: sub_weight,
+            italic: sub_italic,
+            tnum: sub_tnum,
+        }),
+        "missing-glyph abort must cache None in TickTextCache for '$150M'"
+    );
+}
+
+#[test]
+fn spec7_scenario7_zero_change_cache_cap_dual_style_and_send_sync() {
+    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+    assert_send_sync_static::<crate::raster::RasterSession>();
+    assert_send_sync_static::<crate::text::OwnedTextShaper>();
+    assert_send_sync_static::<crate::compiler::emit::raster::TickTextCache>();
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+
+    // (a) Unchanged numeric values (`100 -> 100`) leave `tick_shaper` uninitialized and `tick_texts.len() == 0`.
+    let static_bar = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "sb",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["A"],
+                "values": [100.0],
+                "yLim": [0.0, 200.0],
+                "showValues": true,
+                "legendLoc": "none"
+            }
+        }
+    });
+    let comp_unchanged = compile(
+        &two_page_doc(320.0, 220.0, static_bar.clone(), static_bar).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_unchanged = comp_unchanged.raster_session(&opts).unwrap();
+    let _ = sess_unchanged
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_unchanged.tick_cache_stats(), (false, 0));
+
+    // (b) > 520 distinct intermediate progress steps cap `TickTextCache` at 512 entries.
+    let bar_v = |val: f64| {
+        json!({
+            "type": "box",
+            "width": 240.0,
+            "height": 160.0,
+            "child": {
+                "type": "chart",
+                "id": "cap",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["A"],
+                    "values": [val],
+                    "valueFmt": "{:.0f}",
+                    "yLim": [0.0, 1100.0],
+                    "showValues": true,
+                    "gridlines": "hidden",
+                    "legendLoc": "none"
+                }
+            }
+        })
+    };
+    let comp_cap = compile(
+        &two_page_doc(240.0, 160.0, bar_v(0.0), bar_v(1000.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_cap = comp_cap.raster_session(&opts).unwrap();
+    for step in 1..=530_u32 {
+        let p = (step as f32) / 531.0;
+        let _ = sess_cap
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let (_, len) = sess_cap.tick_cache_stats();
+        assert!(
+            len <= 512,
+            "TickTextCache len {len} exceeded 512 at step {step}"
+        );
+    }
+    assert_eq!(sess_cap.tick_cache_stats(), (true, 512));
+
+    // (c) Weight flip (`500 -> 600` via highlight toggle): falsifiable `DualStyleLive` rendering
+    //     + dual-style cache population + constant `GlyphOutlineCache::instance_count()`.
+    let opts_2x = RasterOptions {
+        size: RasterSize::Scale { scale: 2.0 },
+    };
+    let wt_bar = |val: f64, highlighted: bool, override_label: Option<&str>| {
+        let hl = if highlighted {
+            json!([{ "indices": [0], "color": "#dc2626" }])
+        } else {
+            json!([])
+        };
+        let mut spec = json!({
+            "type": "timelineBars",
+            "categories": ["A"],
+            "values": [val],
+            "highlights": hl,
+            "yLim": [0.0, 250.0],
+            "showValues": true,
+            "gridlines": "hidden",
+            "legendLoc": "none"
+        });
+        if let Some(ov) = override_label {
+            spec.as_object_mut()
+                .unwrap()
+                .insert("valueLabels".to_owned(), json!([ov]));
+        }
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "wt",
+                "spec": spec
+            }
+        })
+    };
+    let bar0 = ChartTarget::Bar { category_index: 0 };
+    let comp_wt = compile(
+        &two_page_doc(
+            320.0,
+            220.0,
+            wt_bar(100.0, false, None),
+            wt_bar(200.0, true, None),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let wt_weights_a = find_chart_label_weights(&comp_wt, 0, "wt", &bar0);
+    let wt_weights_b = find_chart_label_weights(&comp_wt, 1, "wt", &bar0);
+    assert_eq!(wt_weights_a, vec![500]);
+    assert_eq!(wt_weights_b, vec![600]);
+    let comp_wt_ref150 = compile(
+        &two_page_doc(
+            320.0,
+            220.0,
+            wt_bar(150.0, false, Some("150")),
+            wt_bar(150.0, true, Some("150")),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let comp_wt_xfade = compile(
+        &two_page_doc(
+            320.0,
+            220.0,
+            wt_bar(100.0, false, Some("100")),
+            wt_bar(200.0, true, Some("200")),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+
+    let mut sess_wt = comp_wt.raster_session(&opts_2x).unwrap();
+    let _ = sess_wt
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.25))
+        .unwrap();
+    let (wt_init, wt_entries_first) = sess_wt.tick_cache_stats();
+    assert!(
+        wt_init && wt_entries_first >= 2,
+        "weight flip must shape live text under both resting styles on first frame, got ({wt_init}, {wt_entries_first})"
+    );
+    let inst_wt_first = sess_wt.cache_stats().0;
+    let mut wt_mid_frame = None;
+    for &p in &[0.35_f32, 0.45, 0.5, 0.65, 0.75] {
+        let frame = sess_wt
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        assert_all_opaque(&frame);
+        assert_eq!(
+            sess_wt.cache_stats().0,
+            inst_wt_first,
+            "weight flip must keep GlyphOutlineCache instance_count constant across p={p}"
+        );
+        if (p - 0.5).abs() < 1e-6 {
+            wt_mid_frame = Some(frame);
+        }
+    }
+    let wt_mid = wt_mid_frame.expect("captured p=0.5 weight-flip frame");
+    let mut sess_wt_ref = comp_wt_ref150.raster_session(&opts_2x).unwrap();
+    let wt_ref_mid = sess_wt_ref
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_wt_ref.tick_cache_stats(), (false, 0));
+    let mut sess_wt_xfade = comp_wt_xfade.raster_session(&opts_2x).unwrap();
+    let wt_xfade_mid = sess_wt_xfade
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_wt_xfade.tick_cache_stats(), (false, 0));
+
+    let wt_ref_lbl = find_chart_label_texts(&comp_wt_ref150, 0, "wt", &bar0);
+    let (_, wt_lx, wt_ly, wt_sz, _) = wt_ref_lbl[0];
+    let wt_x0 = ((wt_lx - 24.0).max(0.0) * 2.0).floor() as u32;
+    let wt_y0 = ((wt_ly - wt_sz * 1.6).max(0.0) * 2.0).floor() as u32;
+    let wt_x1 = ((wt_lx + 24.0) * 2.0).ceil() as u32;
+    let wt_y1 = ((wt_ly + wt_sz * 0.8) * 2.0).ceil() as u32;
+    let (wt_max_d_ref, rx, ry, pa, pb) =
+        max_channel_diff_in_rect(&wt_mid, &wt_ref_mid, wt_x0, wt_y0, wt_x1, wt_y1);
+    assert!(
+        wt_max_d_ref <= 2,
+        "weight-flip DualStyleLive '150' must match static '150' weight-flip morph (max_d={wt_max_d_ref} at ({rx},{ry}): {pa:?} vs {pb:?})"
+    );
+    let wt_crisp_px = count_pixels_in_rect(&wt_mid, wt_x0, wt_y0, wt_x1, wt_y1, |px| {
+        px[1] < 90 && px[2] < 90
+    });
+    assert!(
+        wt_crisp_px >= 25,
+        "expected crisp midpoint ink for weight-flip '150', got {wt_crisp_px} px"
+    );
+    let (wt_max_d_xfade, _, _, _, _) =
+        max_channel_diff_in_rect(&wt_mid, &wt_xfade_mid, wt_x0, wt_y0, wt_x1, wt_y1);
+    assert!(
+        wt_max_d_xfade >= 80,
+        "weight-flip DualStyleLive '150' must diverge sharply from authored '100'/'200' cross-fade (max_d={wt_max_d_xfade})"
+    );
+
+    // (d) Size flip (`8pt -> 10pt` via theme typography): falsifiable `DualStyleLive` uniform-scale
+    //     rendering + dual-style cache population + constant `GlyphOutlineCache::instance_count()`.
+    let mut themes_sz = chart_themes();
+    let mut light_big = themes_sz["light"].clone();
+    light_big["chart"]["typography"]["regular"]["valueSize"] = json!(10.0);
+    themes_sz["lightBig"] = light_big;
+    let mut light_mid = themes_sz["light"].clone();
+    light_mid["chart"]["typography"]["regular"]["valueSize"] = json!(9.0);
+    themes_sz["lightMid"] = light_mid;
+    let make_sz_doc = |theme_a: &str, root_a: Value, theme_b: &str, root_b: Value| {
+        json!({
+            "defaultPageSize": { "width": 320.0, "height": 220.0 },
+            "themes": themes_sz,
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "p1",
+                    "theme": theme_a,
+                    "fill": { "type": "solid", "color": "#ffffff" },
+                    "root": root_a
+                },
+                {
+                    "type": "page",
+                    "id": "p2",
+                    "theme": theme_b,
+                    "fill": { "type": "solid", "color": "#ffffff" },
+                    "root": root_b
+                }
+            ]
+        })
+    };
+    let comp_sz = compile(
+        &make_sz_doc(
+            "light",
+            wt_bar(100.0, false, None),
+            "lightBig",
+            wt_bar(200.0, false, None),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let sz_lbl_a = find_chart_label_texts(&comp_sz, 0, "wt", &bar0);
+    let sz_lbl_b = find_chart_label_texts(&comp_sz, 1, "wt", &bar0);
+    assert!((sz_lbl_a[0].3 - 8.0).abs() < 1e-3);
+    assert!((sz_lbl_b[0].3 - 10.0).abs() < 1e-3);
+
+    let comp_sz_xfade = compile(
+        &make_sz_doc(
+            "light",
+            wt_bar(100.0, false, Some("100")),
+            "lightBig",
+            wt_bar(200.0, false, Some("200")),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let comp_sz_ref9 = compile(
+        &make_sz_doc(
+            "lightMid",
+            wt_bar(150.0, false, None),
+            "lightMid",
+            wt_bar(150.0, false, None),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+
+    let mut sess_sz = comp_sz.raster_session(&opts_2x).unwrap();
+    let _ = sess_sz
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.25))
+        .unwrap();
+    let (sz_init, sz_entries_first) = sess_sz.tick_cache_stats();
+    assert!(
+        sz_init && sz_entries_first >= 2,
+        "size flip must shape live text under both resting sizes on first frame, got ({sz_init}, {sz_entries_first})"
+    );
+    let inst_sz_first = sess_sz.cache_stats().0;
+    let mut sz_mid_frame = None;
+    for &p in &[0.35_f32, 0.45, 0.5, 0.65, 0.75] {
+        let frame = sess_sz
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        assert_all_opaque(&frame);
+        assert_eq!(
+            sess_sz.cache_stats().0,
+            inst_sz_first,
+            "size flip must render resting outlines uniformly scaled without creating new GlyphOutlineCache instances at p={p}"
+        );
+        if (p - 0.5).abs() < 1e-6 {
+            sz_mid_frame = Some(frame);
+        }
+    }
+    let sz_mid = sz_mid_frame.expect("captured p=0.5 size-flip frame");
+    let mut sess_sz_xfade = comp_sz_xfade.raster_session(&opts_2x).unwrap();
+    let sz_xfade_mid = sess_sz_xfade
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_sz_xfade.tick_cache_stats(), (false, 0));
+    let mut sess_sz_ref9 = comp_sz_ref9.raster_session(&opts_2x).unwrap();
+    let sz_ref9_mid = sess_sz_ref9
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+
+    let sz_ref9_lbl = find_chart_label_texts(&comp_sz_ref9, 0, "wt", &bar0);
+    let (_, sz_lx, sz_ly, sz_9, _) = sz_ref9_lbl[0];
+    let sz_x0 = ((sz_lx - 24.0).max(0.0) * 2.0).floor() as u32;
+    let sz_y0 = ((sz_ly - sz_9 * 1.6).max(0.0) * 2.0).floor() as u32;
+    let sz_x1 = ((sz_lx + 24.0) * 2.0).ceil() as u32;
+    let sz_y1 = ((sz_ly + sz_9 * 0.8) * 2.0).ceil() as u32;
+    let is_dark_sz = |px: [u8; 4]| px[0] < 45 && px[1] < 45 && px[2] < 45;
+    let sz_crisp_px = count_pixels_in_rect(&sz_mid, sz_x0, sz_y0, sz_x1, sz_y1, is_dark_sz);
+    assert!(
+        sz_crisp_px >= 25,
+        "expected crisp dark ink for size-flip DualStyleLive '150' at 9pt, got {sz_crisp_px} px"
+    );
+    let sz_span_mid = horizontal_ink_span(&sz_mid, sz_x0, sz_y0, sz_x1, sz_y1, |px| {
+        px[0] < 140 && px[1] < 140 && px[2] < 140
+    })
+    .expect("expected dark ink span for size-flip DualStyleLive '150'");
+    let sz_span_ref9 = horizontal_ink_span(&sz_ref9_mid, sz_x0, sz_y0, sz_x1, sz_y1, |px| {
+        px[0] < 140 && px[1] < 140 && px[2] < 140
+    })
+    .expect("expected dark ink span for 9pt reference '150'");
+    assert!(
+        sz_span_mid.0.abs_diff(sz_span_ref9.0) <= 2 && sz_span_mid.1.abs_diff(sz_span_ref9.1) <= 2,
+        "size-flip DualStyleLive '150' ink span {sz_span_mid:?} must match 9pt reference '150' {sz_span_ref9:?}"
+    );
+    let (sz_max_d_xfade, _, _, _, _) =
+        max_channel_diff_in_rect(&sz_mid, &sz_xfade_mid, sz_x0, sz_y0, sz_x1, sz_y1);
+    assert!(
+        sz_max_d_xfade >= 80,
+        "size-flip DualStyleLive '150' must diverge sharply from authored '100'/'200' cross-fade (max_d={sz_max_d_xfade})"
+    );
+
+    // (e) Multi-line `StaticDualStyle` + `DualStyleLive` (regular-to-compact `sankey` node):
+    //     name leaf `"Revenue"` (`8pt -> 7pt`) uses `StaticDualStyle`, metric leaf `"100" -> "200"`
+    //     (`8pt -> 7pt`) uses `DualStyleLive`, with crisp live rendering and constant outline cache.
+    let sk_ds_root = |box_h: f64, val: f64, fmt: &str| {
+        json!({
+            "type": "box",
+            "width": 360.0,
+            "height": box_h,
+            "child": {
+                "type": "chart",
+                "id": "sk_ds",
+                "spec": {
+                    "type": "sankey",
+                    "valueFmt": fmt,
+                    "nodeLabels": "nameAndValue",
+                    "stages": [
+                        { "nodes": [{ "id": "src", "label": "Revenue", "color": "#2563eb" }] },
+                        { "nodes": [{ "id": "dst", "label": "Margin", "color": "#16a34a" }] }
+                    ],
+                    "links": [
+                        { "source": "src", "target": "dst", "value": val }
+                    ]
+                }
+            }
+        })
+    };
+    let comp_sk_ds = compile(
+        &two_page_doc(
+            360.0,
+            180.0,
+            sk_ds_root(180.0, 100.0, "{:,.0f}"),
+            sk_ds_root(85.0, 200.0, "{:,.0f}"),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!comp_sk_ds.has_errors(), "{:?}", comp_sk_ds.diagnostics());
+    // Format-spec mismatch (`"{:,.0f}"` vs `"{:.0f}"`) keeps identical endpoint strings ("100"/"200")
+    // and identical geometry while forcing `LabelBlockPlan::CrossFade`.
+    let comp_sk_xfade = compile(
+        &two_page_doc(
+            360.0,
+            180.0,
+            sk_ds_root(180.0, 100.0, "{:,.0f}"),
+            sk_ds_root(85.0, 200.0, "{:.0f}"),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        !comp_sk_xfade.has_errors(),
+        "{:?}",
+        comp_sk_xfade.diagnostics()
+    );
+
+    let sk_node_a = comp_sk_ds.doc().pages[0].node_by_element_id["sk_ds"];
+    let sk_node_b = comp_sk_ds.doc().pages[1].node_by_element_id["sk_ds"];
+    let (LaidOutNodeKind::Chart(sk_scene_a), LaidOutNodeKind::Chart(sk_scene_b)) = (
+        &comp_sk_ds.layout().node(sk_node_a).unwrap().kind,
+        &comp_sk_ds.layout().node(sk_node_b).unwrap().kind,
+    ) else {
+        panic!("expected LaidOutNodeKind::Chart for sk_ds");
+    };
+    assert_eq!(sk_scene_a.compact_mode, ChartCompactMode::Regular);
+    assert_ne!(sk_scene_b.compact_mode, ChartCompactMode::Regular);
+
+    let src_target = ChartTarget::SankeyNode {
+        node_id: "src".to_owned(),
+    };
+    let src_a = find_chart_label_texts(&comp_sk_ds, 0, "sk_ds", &src_target);
+    let src_b = find_chart_label_texts(&comp_sk_ds, 1, "sk_ds", &src_target);
+    assert_eq!(src_a.len(), 2);
+    assert_eq!(src_b.len(), 2);
+    assert_eq!(src_a[0].0, "Revenue");
+    assert_eq!(src_b[0].0, "Revenue");
+    assert!((src_a[0].3 - 8.0).abs() < 1e-3 && (src_b[0].3 - 7.0).abs() < 1e-3);
+    assert_eq!(src_a[1].0, "100");
+    assert_eq!(src_b[1].0, "200");
+    assert!((src_a[1].3 - 8.0).abs() < 1e-3 && (src_b[1].3 - 7.0).abs() < 1e-3);
+
+    let mut sess_sk_ds = comp_sk_ds.raster_session(&opts_2x).unwrap();
+    let _ = sess_sk_ds
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.25))
+        .unwrap();
+    let (sk_init, sk_entries_first) = sess_sk_ds.tick_cache_stats();
+    assert!(
+        sk_init && sk_entries_first >= 2,
+        "regular-to-compact sankey must shape metric under both 8pt and 7pt styles on first frame, got ({sk_init}, {sk_entries_first})"
+    );
+    let inst_sk_first = sess_sk_ds.cache_stats().0;
+    let mut sk_mid_frame = None;
+    for &p in &[0.35_f32, 0.45, 0.5, 0.65, 0.75] {
+        let frame = sess_sk_ds
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        assert_all_opaque(&frame);
+        assert_eq!(
+            sess_sk_ds.cache_stats().0,
+            inst_sk_first,
+            "regular-to-compact sankey StaticDualStyle + DualStyleLive must keep GlyphOutlineCache instance_count constant at p={p}"
+        );
+        if (p - 0.5).abs() < 1e-6 {
+            sk_mid_frame = Some(frame);
+        }
+    }
+    let sk_ds_mid = sk_mid_frame.expect("captured p=0.5 sankey dual-style frame");
+    let mut sess_sk_xfade = comp_sk_xfade.raster_session(&opts_2x).unwrap();
+    let sk_xfade_mid = sess_sk_xfade
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_sk_xfade.tick_cache_stats(), (false, 0));
+
+    // Stage 0 `"src"` is End-anchored on white background to the left of the node bar.
+    let name_x = 0.5 * (src_a[0].1 + src_b[0].1);
+    let name_y = 0.5 * (src_a[0].2 + src_b[0].2);
+    let name_x0 = ((name_x - 42.0).max(0.0) * 2.0).floor() as u32;
+    let name_y0 = ((name_y - 8.0).max(0.0) * 2.0).floor() as u32;
+    let name_x1 = ((name_x + 2.0) * 2.0).ceil() as u32;
+    let name_y1 = ((name_y + 8.0) * 2.0).ceil() as u32;
+    let name_crisp_px =
+        count_pixels_in_rect(&sk_ds_mid, name_x0, name_y0, name_x1, name_y1, |px| {
+            px[0] < 50 && px[1] < 50 && px[2] < 50
+        });
+    assert!(
+        name_crisp_px >= 30,
+        "StaticDualStyle 'Revenue' leaf must render crisp dark ink, got {name_crisp_px} px"
+    );
+    let name_span = horizontal_ink_span(&sk_ds_mid, name_x0, name_y0, name_x1, name_y1, |px| {
+        px[0] < 140 && px[1] < 140 && px[2] < 140
+    })
+    .expect("expected dark ink span for StaticDualStyle 'Revenue'");
+    assert!(
+        (f32::from(name_span.1 as u16) - name_x * 2.0).abs() <= 4.0,
+        "End-anchored StaticDualStyle 'Revenue' right edge ({}) must track anchor_x_p ({:.1})",
+        name_span.1,
+        name_x * 2.0
+    );
+
+    let met_x = 0.5 * (src_a[1].1 + src_b[1].1);
+    let met_y = 0.5 * (src_a[1].2 + src_b[1].2);
+    let met_x0 = ((met_x - 24.0).max(0.0) * 2.0).floor() as u32;
+    let met_y0 = ((met_y - 6.0).max(0.0) * 2.0).floor() as u32;
+    let met_x1 = ((met_x + 2.0) * 2.0).ceil() as u32;
+    let met_y1 = ((met_y + 6.0) * 2.0).ceil() as u32;
+    // Full-opacity `#6b7280` (`rgb(107,114,128)`) cannot be matched by 50% white cross-fade (`>= 181`).
+    let met_crisp_px = count_pixels_in_rect(&sk_ds_mid, met_x0, met_y0, met_x1, met_y1, |px| {
+        px[0] < 130 && px[1] < 130 && px[2] < 145
+    });
+    assert!(
+        met_crisp_px >= 20,
+        "DualStyleLive '150' metric leaf must render crisp full-opacity ink (not 50% cross-fade), got {met_crisp_px} px"
+    );
+    let met_span = horizontal_ink_span(&sk_ds_mid, met_x0, met_y0, met_x1, met_y1, |px| {
+        px[0] < 160 && px[1] < 160 && px[2] < 170
+    })
+    .expect("expected live ink span for DualStyleLive '150'");
+    assert!(
+        (f32::from(met_span.1 as u16) - met_x * 2.0).abs() <= 4.0,
+        "End-anchored DualStyleLive '150' right edge ({}) must track anchor_x_p ({:.1})",
+        met_span.1,
+        met_x * 2.0
+    );
+    let (sk_max_d_xfade, _, _, _, _) =
+        max_channel_diff_in_rect(&sk_ds_mid, &sk_xfade_mid, met_x0, met_y0, met_x1, met_y1);
+    assert!(
+        sk_max_d_xfade >= 80,
+        "regular-to-compact sankey DualStyleLive '150' must differ sharply from '100'/'200' cross-fade (max_d={sk_max_d_xfade})"
+    );
+}
+
+#[test]
+fn spec7_scenario8_anchor_preservation_and_backdrop_horizontal_expansion() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+
+    // (a) `horizontalBars` `Start` (positive bar) and `End` (negative bar) growing `"98" -> "1,240"`:
+    //     bar-facing anchor edge stays glued while digit width expands away from the bar!
+    let hb_page_ov = |v_pos: f64, v_neg: f64, overrides: Option<[&str; 2]>| {
+        let mut spec = json!({
+            "type": "horizontalBars",
+            "categories": ["Pos", "Neg"],
+            "values": [v_pos, v_neg],
+            "valueFmt": "{:,.0f}",
+            "xLim": [-1600.0, 1600.0],
+            "showValues": true,
+            "gridlines": "hidden",
+            "legendLoc": "none"
+        });
+        if let Some(ovs) = overrides {
+            spec.as_object_mut()
+                .unwrap()
+                .insert("valueLabels".to_owned(), json!(ovs));
+        }
+        json!({
+            "type": "box",
+            "width": 440.0,
+            "height": 180.0,
+            "child": {
+                "type": "chart",
+                "id": "hb",
+                "spec": spec
+            }
+        })
+    };
+    let hb_page = |v_pos: f64, v_neg: f64| hb_page_ov(v_pos, v_neg, None);
+    let comp_hb = compile(
+        &two_page_doc(440.0, 180.0, hb_page(98.0, -98.0), hb_page(1240.0, -1240.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let pos_a = find_chart_label_texts(&comp_hb, 0, "hb", &ChartTarget::Bar { category_index: 0 });
+    let pos_b = find_chart_label_texts(&comp_hb, 1, "hb", &ChartTarget::Bar { category_index: 0 });
+    let neg_a = find_chart_label_texts(&comp_hb, 0, "hb", &ChartTarget::Bar { category_index: 1 });
+    let neg_b = find_chart_label_texts(&comp_hb, 1, "hb", &ChartTarget::Bar { category_index: 1 });
+    assert_eq!(pos_a[0].4, crate::charts::ChartTextAnchor::Start);
+    assert_eq!(pos_b[0].4, crate::charts::ChartTextAnchor::Start);
+    assert_eq!(neg_a[0].4, crate::charts::ChartTextAnchor::End);
+    assert_eq!(neg_b[0].4, crate::charts::ChartTextAnchor::End);
+
+    let mut sess_hb = comp_hb.raster_session(&opts).unwrap();
+    let hb_080 = sess_hb
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.8))
+        .unwrap();
+    let pos_anchor_x = pos_a[0].1 + (pos_b[0].1 - pos_a[0].1) * 0.8;
+    let pos_span = horizontal_ink_span(
+        &hb_080,
+        (pos_anchor_x - 8.0) as u32,
+        (pos_a[0].2 - 10.0) as u32,
+        (pos_anchor_x + 40.0) as u32,
+        (pos_a[0].2 + 10.0) as u32,
+        |px| px[0] < 150 && px[1] < 150 && px[2] < 150,
+    )
+    .expect("expected dark ink for Start-anchored '1,012'");
+    assert!(
+        (f32::from(pos_span.0 as u16) - pos_anchor_x).abs() <= 2.5,
+        "Start-anchored '1,012' left edge ({}) must stay glued to anchor_x_p ({pos_anchor_x})",
+        pos_span.0
+    );
+
+    let neg_anchor_x = neg_a[0].1 + (neg_b[0].1 - neg_a[0].1) * 0.8;
+    let neg_span = horizontal_ink_span(
+        &hb_080,
+        (neg_anchor_x - 42.0) as u32,
+        (neg_a[0].2 - 10.0) as u32,
+        (neg_anchor_x + 8.0) as u32,
+        (neg_a[0].2 + 10.0) as u32,
+        |px| px[0] < 150 && px[1] < 150 && px[2] < 150,
+    )
+    .expect("expected dark ink for End-anchored '-1,012'");
+    assert!(
+        (f32::from(neg_span.1 as u16) - neg_anchor_x).abs() <= 2.5,
+        "End-anchored '-1,012' right edge ({}) must stay glued to anchor_x_p ({neg_anchor_x})",
+        neg_span.1
+    );
+
+    // (b) Anchor flip (`End -> Start`): negative bar flipping to positive glides cleanly via visual center.
+    let comp_flip = compile(
+        &two_page_doc(440.0, 180.0, hb_page(-98.0, -98.0), hb_page(1240.0, -98.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let comp_flip_xfade = compile(
+        &two_page_doc(
+            440.0,
+            180.0,
+            hb_page_ov(-98.0, -98.0, Some(["-98", "-98"])),
+            hb_page_ov(1240.0, -98.0, Some(["1,240", "-98"])),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let fl_a = find_chart_label_texts(&comp_flip, 0, "hb", &ChartTarget::Bar { category_index: 0 });
+    let fl_b = find_chart_label_texts(&comp_flip, 1, "hb", &ChartTarget::Bar { category_index: 0 });
+    assert_eq!(fl_a[0].0, "-98");
+    assert_eq!(fl_b[0].0, "1,240");
+    assert_eq!(fl_a[0].4, crate::charts::ChartTextAnchor::End);
+    assert_eq!(fl_b[0].4, crate::charts::ChartTextAnchor::Start);
+    let mut sess_flip = comp_flip.raster_session(&opts).unwrap();
+    let fl_rest_a = sess_flip.render_frame(&page_id("p1"), None).unwrap();
+    let fl_rest_b = sess_flip.render_frame(&page_id("p2"), None).unwrap();
+    let fl_mid = sess_flip
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_all_opaque(&fl_mid);
+    assert_eq!(sess_flip.tick_cache_stats(), (true, 1));
+
+    let mut sess_flip_xfade = comp_flip_xfade.raster_session(&opts).unwrap();
+    let fl_xfade = sess_flip_xfade
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(sess_flip_xfade.tick_cache_stats(), (false, 0));
+
+    let is_dark_hb = |px: [u8; 4]| px[0] < 120 && px[1] < 120 && px[2] < 120;
+    let fl_y0 = (fl_a[0].2 - 10.0).max(0.0) as u32;
+    let fl_y1 = (fl_a[0].2 + 10.0) as u32;
+    let fl_span_a = horizontal_ink_span(
+        &fl_rest_a,
+        (fl_a[0].1 - 30.0).max(0.0) as u32,
+        fl_y0,
+        (fl_a[0].1 + 2.0) as u32,
+        fl_y1,
+        is_dark_hb,
+    )
+    .expect("expected dark ink for End-anchored '-98' on page A");
+    let fl_span_b = horizontal_ink_span(
+        &fl_rest_b,
+        (fl_b[0].1 - 2.0).max(0.0) as u32,
+        fl_y0,
+        (fl_b[0].1 + 36.0) as u32,
+        fl_y1,
+        is_dark_hb,
+    )
+    .expect("expected dark ink for Start-anchored '1,240' on page B");
+    let cx_a = 0.5 * (f32::from(fl_span_a.0 as u16) + f32::from(fl_span_a.1 as u16));
+    let cx_b = 0.5 * (f32::from(fl_span_b.0 as u16) + f32::from(fl_span_b.1 as u16));
+    let expected_cx_mid = 0.5 * (cx_a + cx_b);
+    let fl_mid_x0 = (expected_cx_mid - 26.0).max(0.0) as u32;
+    let fl_mid_x1 = (expected_cx_mid + 26.0) as u32;
+    let fl_span_mid = horizontal_ink_span(&fl_mid, fl_mid_x0, fl_y0, fl_mid_x1, fl_y1, is_dark_hb)
+        .expect("expected dark ink for flipped-anchor midpoint '571'");
+    let actual_cx_mid = 0.5 * (f32::from(fl_span_mid.0 as u16) + f32::from(fl_span_mid.1 as u16));
+    assert!(
+        (actual_cx_mid - expected_cx_mid).abs() <= 2.5,
+        "flipped-anchor midpoint '571' visual center ({actual_cx_mid:.2}) must match lerp(cx_a, cx_b, 0.5) ({expected_cx_mid:.2}, span={fl_span_mid:?})"
+    );
+    let (fl_max_d_xfade, _, _, _, _) =
+        max_channel_diff_in_rect(&fl_mid, &fl_xfade, fl_mid_x0, fl_y0, fl_mid_x1, fl_y1);
+    assert!(
+        fl_max_d_xfade >= 80,
+        "flipped-anchor midpoint '571' must differ sharply from authored '-98'/'1,240' cross-fade (max_d={fl_max_d_xfade})"
+    );
+
+    // (c1) 1:1 `lineOverlay`-backed bar label growing `"98" -> "1,240"` at p = 0.8 (`"1,012"`):
+    //      unclamped 1:1 pill must expand horizontally beyond linear rect lerp so `"1,012"` is enclosed!
+    let mut bd_themes = chart_themes();
+    bd_themes["light"]["chart"]["calloutFill"] = json!("#fde047"); // vivid yellow bar/mark backdrop pill
+    bd_themes["light"]["chart"]["markerHaloColor"] = json!("#fde047"); // vivid yellow sankey backdrop pill
+    let is_yellow = |px: [u8; 4]| px[0] > 180 && px[1] > 185 && px[2] < 130;
+    let is_dark = |px: [u8; 4]| px[0] < 120 && px[1] < 120 && px[2] < 120;
+
+    let make_bd_doc = |w: f32, h: f32, ra: Value, rb: Value| {
+        json!({
+            "defaultPageSize": { "width": w, "height": h },
+            "themes": bd_themes,
+            "defaultTheme": "light",
+            "pages": [
+                { "type": "page", "id": "p1", "fill": { "type": "solid", "color": "#ffffff" }, "root": ra },
+                { "type": "page", "id": "p2", "fill": { "type": "solid", "color": "#ffffff" }, "root": rb }
+            ]
+        })
+    };
+
+    let backed_bar = |w: f64, val: f64, y_max: f64, line_y: f64, n_cats: usize| {
+        let cats: Vec<String> = (0..n_cats).map(|i| format!("C{i}")).collect();
+        let vals = vec![val; n_cats];
+        let lvals = vec![line_y; n_cats];
+        json!({
+            "type": "box",
+            "width": w,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "bd",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": cats,
+                    "values": vals,
+                    "valueFmt": "{:,.0f}",
+                    "yLim": [0.0, y_max],
+                    "valueLabelPlacement": "insideCenter",
+                    "actualColor": "#2563eb",
+                    "showValues": true,
+                    "gridlines": "hidden",
+                    "legendLoc": "none",
+                    "marks": [{
+                        "type": "lineOverlay",
+                        "values": lvals,
+                        "axis": { "type": "primary" },
+                        "marker": "none",
+                        "color": "#dc2626"
+                    }]
+                }
+            }
+        })
+    };
+
+    // Keep bars at ~80% of plot height on both pages with 3 categories so the interior bar (index 1)
+    // is cleanly crossed by the marker-free `lineOverlay` right through its `insideCenter` label!
+    let comp_bd = compile(
+        &make_bd_doc(
+            360.0,
+            220.0,
+            backed_bar(360.0, 98.0, 120.0, 49.0, 3),
+            backed_bar(360.0, 1240.0, 1500.0, 620.0, 3),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let bd_a = find_chart_part_rects(
+        &comp_bd,
+        0,
+        "bd",
+        &ChartTarget::Bar { category_index: 1 },
+        ChartPart::Backdrop,
+    );
+    let bd_b = find_chart_part_rects(
+        &comp_bd,
+        1,
+        "bd",
+        &ChartTarget::Bar { category_index: 1 },
+        ChartPart::Backdrop,
+    );
+    assert_eq!(bd_a.len(), 1, "page A must emit 1:1 bar backdrop pill");
+    assert_eq!(bd_b.len(), 1, "page B must emit 1:1 bar backdrop pill");
+
+    let mut sess_bd = comp_bd.raster_session(&opts).unwrap();
+    let f_bd_080 = sess_bd
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.8))
+        .unwrap();
+    let base_l = bd_a[0][0] + (bd_b[0][0] - bd_a[0][0]) * 0.8;
+    let base_r = bd_a[0][2] + (bd_b[0][2] - bd_a[0][2]) * 0.8;
+    let y_mid_top = (bd_a[0][1] + (bd_b[0][1] - bd_a[0][1]) * 0.8).floor() as u32;
+    let y_mid_bot = (bd_a[0][3] + (bd_b[0][3] - bd_a[0][3]) * 0.8).ceil() as u32;
+
+    let ink_span = horizontal_ink_span(
+        &f_bd_080,
+        (base_l - 25.0).max(0.0) as u32,
+        y_mid_top,
+        (base_r + 25.0) as u32,
+        y_mid_bot,
+        is_dark,
+    )
+    .expect("expected dark ink for '1,012' inside bar backdrop");
+    let pill_span = horizontal_ink_span(
+        &f_bd_080,
+        (base_l - 25.0).max(0.0) as u32,
+        y_mid_top,
+        (base_r + 25.0) as u32,
+        y_mid_bot,
+        is_yellow,
+    )
+    .expect("expected yellow pill pixels around '1,012'");
+    assert!(
+        pill_span.0 < ink_span.0 && pill_span.1 > ink_span.1,
+        "1:1 bar backdrop pill {pill_span:?} must completely enclose live '1,012' ink {ink_span:?}"
+    );
+    let actual_pill_w = f32::from((pill_span.1 - pill_span.0 + 1) as u16);
+    let linear_pill_w = base_r - base_l;
+    assert!(
+        actual_pill_w > linear_pill_w + 1.0,
+        "unclamped 1:1 pill width ({actual_pill_w}px) must expand strictly wider than linear lerp ({linear_pill_w:.2}px)"
+    );
+
+    // (c2) Interior `sankey` node growing `"9" -> "1,240,000"` at p = 0.2 (`"248,007"`):
+    //      pill encloses live `"248,007"` AND expands strictly wider than linear rect interpolation!
+    let sk_bd_page = |val: f64| {
+        json!({
+            "type": "box",
+            "width": 380.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "skbd",
+                "spec": {
+                    "type": "sankey",
+                    "valueFmt": "{:,.0f}",
+                    "nodeLabels": "nameAndValue",
+                    "stages": [
+                        { "nodes": [{ "id": "src", "label": "In", "color": "#2563eb" }] },
+                        { "nodes": [{ "id": "mid", "label": "M", "color": "#16a34a" }] },
+                        { "nodes": [{ "id": "dst", "label": "Out", "color": "#f59e0b" }] }
+                    ],
+                    "links": [
+                        { "source": "src", "target": "mid", "value": val },
+                        { "source": "mid", "target": "dst", "value": val }
+                    ]
+                }
+            }
+        })
+    };
+    let comp_skbd = compile(
+        &make_bd_doc(380.0, 200.0, sk_bd_page(9.0), sk_bd_page(1_240_000.0)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let sk_target = ChartTarget::SankeyNode {
+        node_id: "mid".to_owned(),
+    };
+    let sk_bd_a = find_chart_part_rects(&comp_skbd, 0, "skbd", &sk_target, ChartPart::Backdrop);
+    let sk_bd_b = find_chart_part_rects(&comp_skbd, 1, "skbd", &sk_target, ChartPart::Backdrop);
+    assert_eq!(sk_bd_a.len(), 1);
+    assert_eq!(sk_bd_b.len(), 1);
+    let mut sess_skbd = comp_skbd.raster_session(&opts).unwrap();
+    let f_sk_020 = sess_skbd
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.2))
+        .unwrap();
+    let sk_l = sk_bd_a[0][0] + (sk_bd_b[0][0] - sk_bd_a[0][0]) * 0.2;
+    let sk_r = sk_bd_a[0][2] + (sk_bd_b[0][2] - sk_bd_a[0][2]) * 0.2;
+    let sk_t = (sk_bd_a[0][1] + (sk_bd_b[0][1] - sk_bd_a[0][1]) * 0.2).floor() as u32;
+    let sk_b = (sk_bd_a[0][3] + (sk_bd_b[0][3] - sk_bd_a[0][3]) * 0.2).ceil() as u32;
+    let sk_ink = horizontal_ink_span(
+        &f_sk_020,
+        (sk_l - 30.0).max(0.0) as u32,
+        sk_t,
+        (sk_r + 30.0) as u32,
+        sk_b,
+        is_dark,
+    )
+    .expect("expected dark ink for interior sankey node '248,007'");
+    let sk_pill = horizontal_ink_span(
+        &f_sk_020,
+        (sk_l - 30.0).max(0.0) as u32,
+        sk_t,
+        (sk_r + 30.0) as u32,
+        sk_b,
+        is_yellow,
+    )
+    .expect("expected yellow pill for interior sankey node '248,007'");
+    assert!(
+        sk_pill.0 < sk_ink.0 && sk_pill.1 > sk_ink.1,
+        "interior sankey backdrop pill {sk_pill:?} must completely enclose live '248,007' ink {sk_ink:?}"
+    );
+    let sk_actual_w = f32::from((sk_pill.1 - sk_pill.0 + 1) as u16);
+    let sk_linear_w = sk_r - sk_l;
+    assert!(
+        sk_actual_w > sk_linear_w + 1.0,
+        "interior sankey backdrop pill width ({sk_actual_w}px) must expand strictly wider than linear lerp ({sk_linear_w:.2}px)"
+    );
+
+    // (d) Clamped narrow-bar backdrop (7 bars on 300pt width so bar width is ~23pt: wide enough
+    //     for `"1,240"` (~19.5pt) inside the bar, yet narrower than `19.5 + 2*2.5 = 24.5pt` so
+    //     page B's backdrop pill is horizontally clamped to the bar rect):
+    //     must keep standard `lerp(rect_a, rect_b, p)` without expanding past the narrow bar!
+    let comp_clamped = compile(
+        &make_bd_doc(
+            300.0,
+            220.0,
+            backed_bar(300.0, 98.0, 120.0, 49.0, 7),
+            backed_bar(300.0, 1240.0, 1500.0, 620.0, 7),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let cl_bd_a = find_chart_part_rects(
+        &comp_clamped,
+        0,
+        "bd",
+        &ChartTarget::Bar { category_index: 3 },
+        ChartPart::Backdrop,
+    );
+    let cl_bd_b = find_chart_part_rects(
+        &comp_clamped,
+        1,
+        "bd",
+        &ChartTarget::Bar { category_index: 3 },
+        ChartPart::Backdrop,
+    );
+    let cl_bar_b = find_chart_part_rects(
+        &comp_clamped,
+        1,
+        "bd",
+        &ChartTarget::Bar { category_index: 3 },
+        ChartPart::Shape,
+    );
+    assert_eq!(cl_bd_a.len(), 1);
+    assert_eq!(cl_bd_b.len(), 1);
+    assert!(
+        ((cl_bd_b[0][2] - cl_bd_b[0][0]) - (cl_bar_b[0][2] - cl_bar_b[0][0])).abs() <= 0.1,
+        "page B backdrop must actually be clamped to narrow bar width (pill={:?}, bar={:?})",
+        cl_bd_b[0],
+        cl_bar_b[0]
+    );
+    let mut sess_cl = comp_clamped.raster_session(&opts).unwrap();
+    let f_cl_080 = sess_cl
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.8))
+        .unwrap();
+    let cl_base_l = cl_bd_a[0][0] + (cl_bd_b[0][0] - cl_bd_a[0][0]) * 0.8;
+    let cl_base_r = cl_bd_a[0][2] + (cl_bd_b[0][2] - cl_bd_a[0][2]) * 0.8;
+    let cl_t = (cl_bd_a[0][1] + (cl_bd_b[0][1] - cl_bd_a[0][1]) * 0.8).floor() as u32;
+    let cl_b = (cl_bd_a[0][3] + (cl_bd_b[0][3] - cl_bd_a[0][3]) * 0.8).ceil() as u32;
+    let cl_pill = horizontal_ink_span(
+        &f_cl_080,
+        (cl_base_l - 12.0).max(0.0) as u32,
+        cl_t,
+        (cl_base_r + 12.0) as u32,
+        cl_b,
+        is_yellow,
+    )
+    .expect("expected clamped yellow backdrop pixels");
+    let cl_actual_w = f32::from((cl_pill.1 - cl_pill.0 + 1) as u16);
+    let cl_linear_w = cl_base_r - cl_base_l;
+    assert!(
+        (cl_actual_w - cl_linear_w).abs() <= 1.5,
+        "clamped narrow-bar backdrop must keep standard linear lerp ({cl_actual_w}px vs linear {cl_linear_w:.2}px)"
+    );
+
+    // (e) M-to-N `lineOverlay` with multiple `showValues` labels keeps standard `lerp(rect_a, rect_b, p)`.
+    let multi_lo_page = |v0: f64, v1: f64, v2: f64| {
+        json!({
+            "type": "box",
+            "width": 360.0,
+            "height": 220.0,
+            "child": {
+                "type": "chart",
+                "id": "mlo",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["A", "B", "C"],
+                    "values": [1400.0, 1400.0, 1400.0],
+                    "yLim": [0.0, 1500.0],
+                    "showValues": false,
+                    "gridlines": "hidden",
+                    "legendLoc": "none",
+                    "marks": [{
+                        "type": "lineOverlay",
+                        "values": [v0, v1, v2],
+                        "axis": { "type": "primary" },
+                        "showValues": true
+                    }]
+                }
+            }
+        })
+    };
+    let comp_mlo = compile(
+        &make_bd_doc(
+            360.0,
+            220.0,
+            multi_lo_page(98.0, 98.0, 98.0),
+            multi_lo_page(1240.0, 1240.0, 1240.0),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mlo_bd_a = find_chart_part_rects(
+        &comp_mlo,
+        0,
+        "mlo",
+        &ChartTarget::Mark { mark_index: 0 },
+        ChartPart::Backdrop,
+    );
+    let mlo_bd_b = find_chart_part_rects(
+        &comp_mlo,
+        1,
+        "mlo",
+        &ChartTarget::Mark { mark_index: 0 },
+        ChartPart::Backdrop,
+    );
+    assert!(
+        mlo_bd_a.len() >= 2 && mlo_bd_b.len() >= 2,
+        "expected M-to-N lineOverlay backdrops, got {} / {}",
+        mlo_bd_a.len(),
+        mlo_bd_b.len()
+    );
+    let mut sess_mlo = comp_mlo.raster_session(&opts).unwrap();
+    let f_mlo = sess_mlo
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.8))
+        .unwrap();
+    assert_all_opaque(&f_mlo);
+    let mb_l = mlo_bd_a[0][0] + (mlo_bd_b[0][0] - mlo_bd_a[0][0]) * 0.8;
+    let mb_r = mlo_bd_a[0][2] + (mlo_bd_b[0][2] - mlo_bd_a[0][2]) * 0.8;
+    let mb_t = (mlo_bd_a[0][1] + (mlo_bd_b[0][1] - mlo_bd_a[0][1]) * 0.8).floor() as u32;
+    let mb_b = (mlo_bd_a[0][3] + (mlo_bd_b[0][3] - mlo_bd_a[0][3]) * 0.8).ceil() as u32;
+    let mb_pill = horizontal_ink_span(
+        &f_mlo,
+        (mb_l - 12.0).max(0.0) as u32,
+        mb_t,
+        (mb_r + 12.0) as u32,
+        mb_b,
+        is_yellow,
+    )
+    .expect("expected yellow pill on M-to-N lineOverlay label 0");
+    let mb_actual_w = f32::from((mb_pill.1 - mb_pill.0 + 1) as u16);
+    let mb_linear_w = mb_r - mb_l;
+    assert!(
+        (mb_actual_w - mb_linear_w).abs() <= 1.5,
+        "M-to-N lineOverlay backdrop must keep standard linear lerp ({mb_actual_w}px vs linear {mb_linear_w:.2}px)"
     );
 }

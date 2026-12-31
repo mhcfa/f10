@@ -1005,6 +1005,7 @@ fn paint_chart_scene_zero_area_clip_rect_keeps_text_cursor_aligned() {
             italic: false,
             tnum: false,
             color,
+            numeric: None,
         })
     };
 

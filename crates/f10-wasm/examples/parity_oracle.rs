@@ -116,6 +116,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     write_morph_contour_diagram_fixture(&fixtures_dir.join("morph_contour_diagram"), &fonts)?;
     #[cfg(feature = "raster")]
     write_morph_pair_overrides_fixture(&fixtures_dir.join("morph_pair_overrides"), &fonts)?;
+    #[cfg(feature = "raster")]
+    write_morph_chart_ticking_fixture(&fixtures_dir.join("morph_chart_ticking"), &fonts)?;
     write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
     write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
 
@@ -2772,6 +2774,289 @@ fn write_morph_pair_overrides_fixture(dir: &Path, fonts: &FontSet) -> Result<(),
         same_frame.pixels(),
     )?;
     fs::write(dir.join("morph_same_page_asymmetric.png"), &same_png)?;
+
+    Ok(())
+}
+
+#[cfg(feature = "raster")]
+fn write_morph_chart_ticking_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let mut themes = standard_themes();
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#16a34a", "#f59e0b", "#dc2626"],
+        "actualColor": "#2563eb",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#16a34a",
+        "negativeColor": "#dc2626",
+        "mutedBarColor": "#94a3b8",
+        "axisColor": "#111827",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#111827",
+        "mutedLabelColor": "#64748b",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#dc2626",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 155.0 },
+        "minPlotSize": { "width": 50.0, "height": 30.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    if let Some(light) = themes.get_mut("light").and_then(Value::as_object_mut) {
+        light.insert("chart".to_owned(), chart_theme);
+    }
+
+    let tick_a = json!({
+        "type": "page",
+        "id": "tick-a",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tick-bars",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["A", "B", "C"],
+                                "values": [10.0, 100.0, 120.0],
+                                "actualColor": "#2563eb",
+                                "highlights": [{ "indices": [0], "color": "#dc2626" }],
+                                "yLim": [0.0, 240.0],
+                                "showValues": true,
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tick-bridge",
+                            "spec": {
+                                "type": "varianceBridge",
+                                "valueFmt": "${:,.0f}M",
+                                "steps": [
+                                    { "label": "Start", "kind": "total", "value": 100.0 },
+                                    { "label": "Swing", "kind": "delta", "value": -40.0 },
+                                    { "label": "End", "kind": "total", "value": 60.0 }
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tick-treemap",
+                            "spec": {
+                                "type": "treemap",
+                                "valueFmt": "${:,.0f}M",
+                                "tileLabels": "nameValueAndPercent",
+                                "items": [
+                                    { "label": "Alpha", "value": 100.0, "color": "#2563eb" },
+                                    { "label": "Beta", "value": 300.0, "color": "#16a34a" }
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tick-sankey",
+                            "spec": {
+                                "type": "sankey",
+                                "valueFmt": "{:,.0f}",
+                                "nodeLabels": "nameAndValue",
+                                "stages": [
+                                    { "nodes": [{ "id": "src", "label": "In", "color": "#2563eb" }] },
+                                    { "nodes": [{ "id": "mid", "label": "Core", "color": "#16a34a" }] },
+                                    { "nodes": [{ "id": "dst", "label": "Out", "color": "#f59e0b" }] }
+                                ],
+                                "links": [
+                                    { "source": "src", "target": "mid", "value": 98.0 },
+                                    { "source": "mid", "target": "dst", "value": 98.0 }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let tick_b = json!({
+        "type": "page",
+        "id": "tick-b",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tick-bars",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["A", "B", "C"],
+                                "values": [25.0, 200.0, 120.0],
+                                "actualColor": "#2563eb",
+                                "highlights": [{ "indices": [1], "color": "#dc2626" }],
+                                "yLim": [0.0, 240.0],
+                                "showValues": true,
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 353.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 250.0,
+                        "height": 145.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tick-bridge",
+                            "spec": {
+                                "type": "varianceBridge",
+                                "valueFmt": "${:,.0f}M",
+                                "steps": [
+                                    { "label": "Start", "kind": "total", "value": 120.0 },
+                                    { "label": "Swing", "kind": "delta", "value": 60.0 },
+                                    { "label": "End", "kind": "total", "value": 180.0 }
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tick-treemap",
+                            "spec": {
+                                "type": "treemap",
+                                "valueFmt": "${:,.0f}M",
+                                "tileLabels": "nameValueAndPercent",
+                                "items": [
+                                    { "label": "Alpha", "value": 200.0, "color": "#2563eb" },
+                                    { "label": "Beta", "value": 200.0, "color": "#16a34a" }
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tick-sankey",
+                            "spec": {
+                                "type": "sankey",
+                                "valueFmt": "{:,.0f}",
+                                "nodeLabels": "nameAndValue",
+                                "stages": [
+                                    { "nodes": [{ "id": "src", "label": "In", "color": "#2563eb" }] },
+                                    { "nodes": [{ "id": "mid", "label": "Core", "color": "#16a34a" }] },
+                                    { "nodes": [{ "id": "dst", "label": "Out", "color": "#f59e0b" }] }
+                                ],
+                                "links": [
+                                    { "source": "src", "target": "mid", "value": 1240.0 },
+                                    { "source": "mid", "target": "dst", "value": 1240.0 }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [tick_a, tick_b]
+    });
+    let spec_json = serde_json::to_string(&spec)?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+    if compiled.has_errors() {
+        return Err(format!(
+            "morph_chart_ticking fixture produced hard diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+    fs::write(dir.join("spec.json"), &spec_json)?;
+
+    let mut session = compiled.raster_session(&RasterOptions {
+        size: RasterSize::Canvas {
+            width: 640,
+            height: 360,
+        },
+    })?;
+    let pa = PageSelector::Id("tick-a".to_owned());
+    let pb = PageSelector::Id("tick-b".to_owned());
+
+    for (name, progress) in [("morph_tick_mid", 0.4_f32), ("morph_tick_wide", 0.8_f32)] {
+        let trans_spec = TransitionSpec {
+            kind: TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: Vec::new(),
+            },
+            progress,
+            from_state: None,
+            to_state: None,
+        };
+        let trans_json = serde_json::to_string(&trans_spec)?;
+        let frame = session.render_transition(&pa, &pb, &trans_spec)?;
+        let png = session.render_transition_png(&pa, &pb, &trans_spec)?;
+        fs::write(dir.join(format!("{name}.json")), &trans_json)?;
+        fs::write(dir.join(format!("{name}.rgba")), frame.pixels())?;
+        fs::write(dir.join(format!("{name}.png")), &png)?;
+    }
 
     Ok(())
 }

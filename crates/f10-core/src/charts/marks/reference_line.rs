@@ -286,6 +286,8 @@ pub(super) fn render_resolved_reference_lines(
                 InlineLabelRequest {
                     mark_index: rl.mark_index,
                     text: label_text,
+                    #[cfg(any(feature = "raster", test))]
+                    numeric: None,
                     color: InlineLabelColor::Fixed(rl.color),
                     weight: MARK_LABEL_WEIGHT,
                     tnum: false,

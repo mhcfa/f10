@@ -151,6 +151,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                         anchor: ChartTextAnchor::Start,
                         baseline: ChartTextBaseline::Alphabetic,
                         tnum: true,
+                        numeric: None,
                     }),
                 ],
             },
@@ -164,6 +165,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: false,
+                numeric: None,
             }),
             ChartPrimitive::Text(ChartText {
                 content: "MidCap 123".to_owned(),
@@ -175,6 +177,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::Middle,
                 baseline: ChartTextBaseline::CapCenter,
                 tnum: true,
+                numeric: None,
             }),
             ChartPrimitive::Text(ChartText {
                 content: "EndHang".to_owned(),
@@ -186,6 +189,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::End,
                 baseline: ChartTextBaseline::Hanging,
                 tnum: false,
+                numeric: None,
             }),
             // Transparent text renders cleanly (parity with Node::Text transparent color).
             ChartPrimitive::Text(ChartText {
@@ -203,6 +207,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: false,
+                numeric: None,
             }),
         ],
     };
@@ -570,6 +575,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::End,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: true,
+                numeric: None,
             }),
             ChartPrimitive::Text(ChartText {
                 content: "888".to_owned(),
@@ -581,6 +587,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::End,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: true,
+                numeric: None,
             }),
             // [2, 3]: tnum: false ("111" vs "888", End-anchored at x=200) -> unequal `tm_x` ("111" narrower).
             ChartPrimitive::Text(ChartText {
@@ -593,6 +600,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::End,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: false,
+                numeric: None,
             }),
             ChartPrimitive::Text(ChartText {
                 content: "888".to_owned(),
@@ -604,6 +612,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::End,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: false,
+                numeric: None,
             }),
             // [4, 5, 6]: Start / Middle / End at identical (150.0, 95.0), Alphabetic.
             ChartPrimitive::Text(ChartText {
@@ -616,6 +625,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: false,
+                numeric: None,
             }),
             ChartPrimitive::Text(ChartText {
                 content: "Hg123".to_owned(),
@@ -627,6 +637,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::Middle,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: false,
+                numeric: None,
             }),
             ChartPrimitive::Text(ChartText {
                 content: "Hg123".to_owned(),
@@ -638,6 +649,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::End,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: false,
+                numeric: None,
             }),
             // [7, 8, 9]: Alphabetic / CapCenter / Hanging at identical (40.0, 140.0), Start.
             ChartPrimitive::Text(ChartText {
@@ -650,6 +662,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::Alphabetic,
                 tnum: false,
+                numeric: None,
             }),
             ChartPrimitive::Text(ChartText {
                 content: "Hg123".to_owned(),
@@ -661,6 +674,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::CapCenter,
                 tnum: false,
+                numeric: None,
             }),
             ChartPrimitive::Text(ChartText {
                 content: "Hg123".to_owned(),
@@ -672,6 +686,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
                 anchor: ChartTextAnchor::Start,
                 baseline: ChartTextBaseline::Hanging,
                 tnum: false,
+                numeric: None,
             }),
         ],
     };
@@ -796,6 +811,7 @@ fn s20_scenario_6_all_seven_chart_primitives_and_pdf_emit_failed_guards() {
             anchor: ChartTextAnchor::Start,
             baseline: ChartTextBaseline::Alphabetic,
             tnum: false,
+            numeric: None,
         }),
     ];
     for (idx, prim) in overflow_cases.into_iter().enumerate() {

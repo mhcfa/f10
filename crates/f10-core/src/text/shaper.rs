@@ -57,6 +57,61 @@ struct ParleyState {
     layout: Layout<RunBrush>,
 }
 
+impl ParleyState {
+    fn new(fonts: &FontSet) -> Self {
+        Self {
+            font_cx: fonts.to_parley_font_context(),
+            layout_cx: LayoutContext::new(),
+            layout: Layout::new(),
+        }
+    }
+
+    fn shape_paragraph(
+        &mut self,
+        fonts: &FontSet,
+        spec: &ParagraphSpec<'_>,
+        width: TextWidthConstraint,
+    ) -> ShapedParagraph {
+        let (text, run_spans) = concat_runs(spec.runs);
+        if text.is_empty() {
+            return ShapedParagraph::empty();
+        }
+
+        build_parley_layout(self, spec, &text, &run_spans);
+        let (paragraph, _) =
+            extract_shaped_paragraph(fonts, &mut self.layout, spec, text, &run_spans, width);
+        paragraph
+    }
+}
+
+/// Owned `'static + Send + Sync` hermetic paragraph shaper sharing `ParleyState` with `TextShaper`
+/// without locks (lazily allocated by `RasterSession` for live chart numeric label ticking).
+#[cfg(any(feature = "raster", test))]
+pub(crate) struct OwnedTextShaper(ParleyState);
+
+#[cfg(any(feature = "raster", test))]
+impl fmt::Debug for OwnedTextShaper {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnedTextShaper").finish_non_exhaustive()
+    }
+}
+
+#[cfg(any(feature = "raster", test))]
+impl OwnedTextShaper {
+    pub(crate) fn new(fonts: &FontSet) -> Self {
+        Self(ParleyState::new(fonts))
+    }
+
+    pub(crate) fn shape_paragraph(
+        &mut self,
+        fonts: &FontSet,
+        spec: &ParagraphSpec<'_>,
+        width: TextWidthConstraint,
+    ) -> ShapedParagraph {
+        self.0.shape_paragraph(fonts, spec, width)
+    }
+}
+
 /// Reusable hermetic text shaper over a `FontSet` (exposes zero `parley` types).
 pub struct TextShaper<'a> {
     fonts: &'a FontSet,
@@ -76,11 +131,7 @@ impl<'a> TextShaper<'a> {
     pub fn new(fonts: &'a FontSet) -> Self {
         Self {
             fonts,
-            state: RefCell::new(ParleyState {
-                font_cx: fonts.to_parley_font_context(),
-                layout_cx: LayoutContext::new(),
-                layout: Layout::new(),
-            }),
+            state: RefCell::new(ParleyState::new(fonts)),
         }
     }
 
@@ -106,16 +157,9 @@ impl<'a> TextShaper<'a> {
         spec: &ParagraphSpec<'_>,
         width: TextWidthConstraint,
     ) -> ShapedParagraph {
-        let (text, run_spans) = concat_runs(spec.runs);
-        if text.is_empty() {
-            return ShapedParagraph::empty();
-        }
-
-        let mut state = self.state.borrow_mut();
-        build_parley_layout(&mut state, spec, &text, &run_spans);
-        let (paragraph, _) =
-            extract_shaped_paragraph(self.fonts, &mut state.layout, spec, text, &run_spans, width);
-        paragraph
+        self.state
+            .borrow_mut()
+            .shape_paragraph(self.fonts, spec, width)
     }
 
     /// Measures and shapes a single-style string in one pass, returning both `MeasuredText` metrics

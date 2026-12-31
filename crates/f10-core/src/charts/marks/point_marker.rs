@@ -212,6 +212,8 @@ pub(super) fn render_resolved_point_markers(
             InlineLabelRequest {
                 mark_index: pending.mark_index,
                 text: pending.text,
+                #[cfg(any(feature = "raster", test))]
+                numeric: None,
                 color: InlineLabelColor::Fixed(pending.color),
                 weight: MARK_LABEL_WEIGHT,
                 tnum: false,

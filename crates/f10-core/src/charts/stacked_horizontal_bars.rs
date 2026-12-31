@@ -8,8 +8,8 @@ use crate::charts::bars::{
     PremeasureHorizontalLabelEntry, PremeasuredSegmentLabels, STACKED_SEPARATOR_WIDTH_PT,
     StackSign, TOTAL_LABEL_WEIGHT, VALUE_LABEL_WEIGHT, ValueLabelHeadroom, accumulate_stacked_bars,
     box_legend_entries, compute_bar_label_headroom, emit_horizontal_bar_label,
-    premeasure_horizontal_bar_labels, premeasure_segment_labels, prepare_bar_series,
-    resolve_bar_label, resolve_override_or_format, stacked_collision_prefix,
+    format_bare_numeric_label, premeasure_horizontal_bar_labels, premeasure_segment_labels,
+    prepare_bar_series, resolve_bar_label, resolve_override_or_format, stacked_collision_prefix,
     try_emit_inside_segment_label, validate_optional_label_overrides,
 };
 use crate::charts::cartesian::{
@@ -30,7 +30,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt};
 use crate::spec::{Rgba, SegmentLabelMode, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
@@ -160,8 +160,12 @@ pub fn render_stacked_horizontal_bars(
                             HorizontalLabelPlacement::Right => pos_sum,
                         };
                         Ok(PremeasureHorizontalLabelEntry {
-                            text: resolve_override_or_format(total_overrides, c_idx, || {
-                                Ok(format_number(net_total, value_fmt)?)
+                            label: resolve_override_or_format(total_overrides, c_idx, || {
+                                format_bare_numeric_label(
+                                    net_total,
+                                    value_fmt,
+                                    NumericSignMode::Standard,
+                                )
                             })?,
                             anchor_val,
                             placement,
@@ -385,7 +389,13 @@ pub fn render_stacked_horizontal_bars(
                                     resolve_override_or_format(
                                         s.value_labels.as_deref(),
                                         c_idx,
-                                        || Ok(format_number(val, spec.value_fmt.as_ref())?),
+                                        || {
+                                            format_bare_numeric_label(
+                                                val,
+                                                spec.value_fmt.as_ref(),
+                                                NumericSignMode::Standard,
+                                            )
+                                        },
                                     )
                                 },
                                 ctx,
@@ -478,7 +488,11 @@ pub fn render_stacked_horizontal_bars(
                         premeasured_labels.get(c_idx),
                         || {
                             resolve_override_or_format(spec.total_labels.as_deref(), c_idx, || {
-                                Ok(format_number(net_total, spec.value_fmt.as_ref())?)
+                                format_bare_numeric_label(
+                                    net_total,
+                                    spec.value_fmt.as_ref(),
+                                    NumericSignMode::Standard,
+                                )
                             })
                         },
                         ctx,

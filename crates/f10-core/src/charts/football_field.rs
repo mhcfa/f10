@@ -7,8 +7,8 @@ use crate::charts::bars::{
     DOT_MAX_BAND_RATIO, DOT_STROKE_WIDTH_PT, HorizontalBarAnchor, HorizontalBarRect,
     HorizontalLabelPads, HorizontalLabelPlacement, HorizontalPlotBounds,
     PremeasureHorizontalLabelEntry, PremeasuredLabel, STEM_WIDTH_REGULAR, VALUE_LABEL_WEIGHT,
-    bar_label_gap_pt, premeasure_horizontal_bar_labels, resolve_bar_label, resolve_stem_dot_radius,
-    stem_width_pt,
+    bar_label_gap_pt, format_bare_numeric_label, premeasure_horizontal_bar_labels,
+    resolve_bar_label, resolve_stem_dot_radius, stem_width_pt,
 };
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, CartesianPlotContext, ChartLegendLoc, ChartOrientation,
@@ -29,12 +29,13 @@ use crate::charts::scales::{
 };
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
-    ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics, chart_text_aabb,
-    marker_optical_half_extent, marker_primitive, pt_from_f64, pt_non_neg_from_f64,
+    ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, MeasuredMultilineText,
+    TextBoxMetrics, chart_text_aabb, marker_optical_half_extent, marker_primitive, pt_from_f64,
+    pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{FootballFieldStyle, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
@@ -480,12 +481,20 @@ fn is_inside_label_feasible(
 
 fn push_endpoint_text(
     ctx: &mut CartesianPlotContext<'_>,
-    content: String,
+    measured: MeasuredMultilineText,
     cand: LabelCandidate,
     target: ChartTarget,
     label_boxes: &mut Vec<PrimaryLabelEntry>,
     hard_obstacles: &mut Vec<Aabb>,
 ) {
+    #[cfg(any(feature = "raster", test))]
+    let numeric = measured
+        .lines
+        .into_iter()
+        .next()
+        .and_then(|line| line.numeric)
+        .map(Box::new);
+    let content = measured.text;
     hard_obstacles.push(cand.aabb);
     let text_prim_idx = ctx.unclipped_primitives.len();
     label_boxes.push(PrimaryLabelEntry::new(
@@ -506,6 +515,8 @@ fn push_endpoint_text(
             italic: false,
             tnum: true,
             color: cand.color,
+            #[cfg(any(feature = "raster", test))]
+            numeric,
         }),
     ));
 }
@@ -1499,20 +1510,30 @@ fn emit_endpoint_labels(
             RowLabelSlot::Range { low_idx, high_idx } => {
                 let low_measured = resolve_bar_label(
                     premeasured_labels.get(low_idx),
-                    || Ok(format_number(range.low, spec.value_fmt.as_ref())?),
+                    || {
+                        format_bare_numeric_label(
+                            range.low,
+                            spec.value_fmt.as_ref(),
+                            NumericSignMode::Standard,
+                        )
+                    },
                     ctx,
                     &value_label_style,
                 )?;
                 let high_measured = resolve_bar_label(
                     premeasured_labels.get(high_idx),
-                    || Ok(format_number(range.high, spec.value_fmt.as_ref())?),
+                    || {
+                        format_bare_numeric_label(
+                            range.high,
+                            spec.value_fmt.as_ref(),
+                            NumericSignMode::Standard,
+                        )
+                    },
                     ctx,
                     &value_label_style,
                 )?;
-                let low_text = low_measured.text;
                 let low_block = low_measured.block;
                 let low_metrics = low_block.single_line_box();
-                let high_text = high_measured.text;
                 let high_block = high_measured.block;
                 let high_metrics = high_block.single_line_box();
 
@@ -1633,7 +1654,7 @@ fn emit_endpoint_labels(
                 };
                 push_endpoint_text(
                     ctx,
-                    low_text,
+                    low_measured,
                     chosen.low,
                     ChartTarget::Range { range_index },
                     &mut label_boxes,
@@ -1642,7 +1663,7 @@ fn emit_endpoint_labels(
                 label_hosts.push(low_host);
                 push_endpoint_text(
                     ctx,
-                    high_text,
+                    high_measured,
                     chosen.high,
                     ChartTarget::Range { range_index },
                     &mut label_boxes,
@@ -1653,11 +1674,16 @@ fn emit_endpoint_labels(
             RowLabelSlot::Point { low_idx } => {
                 let measured = resolve_bar_label(
                     premeasured_labels.get(low_idx),
-                    || Ok(format_number(range.low, spec.value_fmt.as_ref())?),
+                    || {
+                        format_bare_numeric_label(
+                            range.low,
+                            spec.value_fmt.as_ref(),
+                            NumericSignMode::Standard,
+                        )
+                    },
                     ctx,
                     &value_label_style,
                 )?;
-                let text = measured.text;
                 let block = measured.block;
                 let metrics = block.single_line_box();
                 let right_cand = make_label_candidate(
@@ -1678,7 +1704,7 @@ fn emit_endpoint_labels(
                     choose_point_label(right_cand, left_cand, &scoring, &hard_obstacles);
                 push_endpoint_text(
                     ctx,
-                    text,
+                    measured,
                     chosen,
                     ChartTarget::Range { range_index },
                     &mut label_boxes,
@@ -1785,31 +1811,36 @@ pub fn render_football_field(
                 let value_fmt = spec.value_fmt.as_ref();
                 let ranges_ref = prepared_ranges.as_slice();
                 ranges_ref.iter().flat_map(move |range| {
-                    let first = format_number(range.low, value_fmt)
-                        .map_err(ChartError::from)
-                        .map(|text| {
-                            let placement = if range.low < range.high {
-                                HorizontalLabelPlacement::Left
-                            } else {
-                                HorizontalLabelPlacement::Right
-                            };
-                            PremeasureHorizontalLabelEntry {
-                                text,
-                                anchor_val: range.low,
-                                placement,
-                                weight: VALUE_LABEL_WEIGHT,
-                            }
-                        });
+                    let first =
+                        format_bare_numeric_label(range.low, value_fmt, NumericSignMode::Standard)
+                            .map(|label| {
+                                let placement = if range.low < range.high {
+                                    HorizontalLabelPlacement::Left
+                                } else {
+                                    HorizontalLabelPlacement::Right
+                                };
+                                PremeasureHorizontalLabelEntry {
+                                    label,
+                                    anchor_val: range.low,
+                                    placement,
+                                    weight: VALUE_LABEL_WEIGHT,
+                                }
+                            });
                     let second = if range.low < range.high {
                         Some(
-                            format_number(range.high, value_fmt)
-                                .map_err(ChartError::from)
-                                .map(|text| PremeasureHorizontalLabelEntry {
-                                    text,
+                            format_bare_numeric_label(
+                                range.high,
+                                value_fmt,
+                                NumericSignMode::Standard,
+                            )
+                            .map(|label| {
+                                PremeasureHorizontalLabelEntry {
+                                    label,
                                     anchor_val: range.high,
                                     placement: HorizontalLabelPlacement::Right,
                                     weight: VALUE_LABEL_WEIGHT,
-                                }),
+                                }
+                            }),
                         )
                     } else {
                         None

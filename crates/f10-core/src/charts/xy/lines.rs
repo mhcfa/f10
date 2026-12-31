@@ -28,12 +28,13 @@ use crate::charts::multi_scenario_lines::{
 };
 use crate::charts::scales::{normalize_f64_zero, transform_axis_value, validate_series_name};
 use crate::charts::scene::{
-    ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartViewport,
-    LabeledRect, TextBoxMetrics, marker_primitive, pt_non_neg_from_f64,
+    ChartError, ChartMarkerShape, ChartNumericText, ChartOutput, ChartPrimitive, ChartStroke,
+    ChartViewport, LabeledRect, ResolvedChartLabelText, TextBoxMetrics, marker_primitive,
+    pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt};
 use crate::spec::{
     ChartVisibility, EndLabelMode, LineInterpolation, MarkerPlacement, NumericScaleKind, Rgba,
@@ -89,7 +90,7 @@ pub struct XyLinesInput {
 }
 
 struct PreparedEndLabel {
-    text: String,
+    label: ResolvedChartLabelText,
     metrics: TextBoxMetrics,
     top_offset: f64,
     bottom_offset: f64,
@@ -316,12 +317,17 @@ pub fn render_xy_lines(
             if s.last_x < pre_x_min || s.last_x > pre_x_max {
                 continue;
             }
-            let text = match spec.end_labels {
+            let label = match spec.end_labels {
                 EndLabelMode::None => continue,
-                EndLabelMode::Name => s.name.clone(),
+                EndLabelMode::Name => ResolvedChartLabelText::plain(s.name.clone()),
                 EndLabelMode::NameAndValue => {
-                    let formatted = format_number(s.last_y, spec.y_value_fmt.as_ref())?;
-                    format!("{} {formatted}", s.name)
+                    ResolvedChartLabelText::from_numeric(ChartNumericText::single(
+                        format!("{} ", s.name),
+                        s.last_y,
+                        spec.y_value_fmt.clone(),
+                        NumericSignMode::Standard,
+                        String::new(),
+                    )?)?
                 }
             };
             let end_label_style = TextMeasureStyle {
@@ -332,7 +338,7 @@ pub fn render_xy_lines(
                 letter_spacing: Pt::ZERO,
                 tnum: end_label_tnum,
             };
-            let measured = fonts.measure_text(&text, &end_label_style);
+            let measured = fonts.measure_text(&label.text, &end_label_style);
             premeasured_missing_glyphs.extend(measured.missing_glyphs.iter().copied());
             let metrics = TextBoxMetrics::from_measured(&measured);
             let (top_offset, bottom_offset) = cap_center_offsets(metrics);
@@ -343,7 +349,7 @@ pub fn render_xy_lines(
                 max_right_bot_offset = max_right_bot_offset.max(bottom_offset);
             }
             s.end_label = Some(PreparedEndLabel {
-                text,
+                label,
                 metrics,
                 top_offset,
                 bottom_offset,
@@ -477,7 +483,9 @@ pub fn render_xy_lines(
                             series_index: s.series_idx,
                         },
                         tie_key: s.series_idx as isize,
-                        text: &label.text,
+                        text: &label.label.text,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: label.label.numeric.as_ref(),
                         color: s.color,
                         emphasis: s.emphasis,
                         metrics: label.metrics,
@@ -491,7 +499,9 @@ pub fn render_xy_lines(
                         s.last_x,
                         EarlyEndLabelItem {
                             series_idx: s.series_idx,
-                            text: &label.text,
+                            text: &label.label.text,
+                            #[cfg(any(feature = "raster", test))]
+                            numeric: label.label.numeric.as_ref(),
                             color: s.color,
                             emphasis: s.emphasis,
                             metrics: label.metrics,

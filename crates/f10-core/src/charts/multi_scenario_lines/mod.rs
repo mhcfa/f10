@@ -20,10 +20,11 @@ use crate::charts::marks::{
 };
 use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
 use crate::charts::scene::{
-    ChartError, ChartMarkerShape, ChartOutput, ChartViewport, TextBoxMetrics, pt_non_neg_from_f64,
+    ChartError, ChartMarkerShape, ChartNumericText, ChartOutput, ChartViewport,
+    ResolvedChartLabelText, TextBoxMetrics, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::Pt;
 use crate::spec::{
     EndLabelMode, LineGapMode, LineInterpolation, MarkerPlacement, Rgba, SeriesEmphasis,
@@ -114,7 +115,7 @@ pub(super) struct PreparedSeries {
 }
 
 pub(super) struct PreparedEndLabel {
-    pub(super) text: String,
+    pub(super) label: ResolvedChartLabelText,
     pub(super) metrics: TextBoxMetrics,
     pub(super) top_offset: f64,
     pub(super) bottom_offset: f64,
@@ -399,13 +400,18 @@ fn prepare_line_series(
         let marker = s.marker.resolve(s_idx);
         let marker_placement = s.marker_placement.unwrap_or(MarkerPlacement::All);
 
-        let end_label_text = match spec.end_labels {
+        let end_label_resolved = match spec.end_labels {
             EndLabelMode::None => None,
-            EndLabelMode::Name => Some(s.name.clone()),
-            EndLabelMode::NameAndValue => {
-                let formatted = format_number(last_val, spec.value_fmt.as_ref())?;
-                Some(format!("{} {formatted}", s.name))
-            }
+            EndLabelMode::Name => Some(ResolvedChartLabelText::plain(s.name.clone())),
+            EndLabelMode::NameAndValue => Some(ResolvedChartLabelText::from_numeric(
+                ChartNumericText::single(
+                    format!("{} ", s.name),
+                    last_val,
+                    spec.value_fmt.clone(),
+                    NumericSignMode::Standard,
+                    String::new(),
+                )?,
+            )?),
         };
         let end_label_style = TextMeasureStyle {
             families: &family_refs,
@@ -415,8 +421,8 @@ fn prepare_line_series(
             letter_spacing: Pt::ZERO,
             tnum: end_label_tnum,
         };
-        let end_label = end_label_text.map(|text| {
-            let measured = fonts.measure_text(&text, &end_label_style);
+        let end_label = end_label_resolved.map(|label| {
+            let measured = fonts.measure_text(&label.text, &end_label_style);
             premeasured_missing_glyphs.extend(measured.missing_glyphs.iter().copied());
             let metrics = TextBoxMetrics::from_measured(&measured);
             let (top_offset, bottom_offset) = cap_center_offsets(metrics);
@@ -427,7 +433,7 @@ fn prepare_line_series(
                 max_right_bot_offset = max_right_bot_offset.max(bottom_offset);
             }
             PreparedEndLabel {
-                text,
+                label,
                 metrics,
                 top_offset,
                 bottom_offset,

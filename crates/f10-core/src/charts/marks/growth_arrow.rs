@@ -2787,6 +2787,8 @@ fn emit_growth_arrow(
             italic: false,
             tnum: true,
             color: text_color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: None,
         }),
     ));
 

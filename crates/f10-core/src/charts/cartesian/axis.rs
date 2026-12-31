@@ -403,6 +403,8 @@ fn push_frame_multiline_text(
             italic: style.italic,
             tnum: style.tnum,
             color: style.color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: None,
         }));
         Ok(None)
     }
@@ -470,6 +472,8 @@ pub(super) fn emit_axis_labels_and_ticks(
                                 italic: false,
                                 tnum: true,
                                 color: env.theme.muted_label_color,
+                                #[cfg(any(feature = "raster", test))]
+                                numeric: None,
                             },
                             env.metrics.value_tick_metrics.get(idx).copied(),
                         )?;
@@ -559,6 +563,8 @@ pub(super) fn emit_axis_labels_and_ticks(
                         italic: false,
                         tnum: false,
                         color: env.theme.muted_label_color,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: None,
                     },
                     env.metrics.axis_label_metric,
                 )?;
@@ -596,6 +602,8 @@ pub(super) fn emit_axis_labels_and_ticks(
                             italic: false,
                             tnum: true,
                             color: sec_color,
+                            #[cfg(any(feature = "raster", test))]
+                            numeric: None,
                         },
                         env.metrics.secondary_value_tick_metrics.get(idx).copied(),
                     )?;
@@ -623,6 +631,8 @@ pub(super) fn emit_axis_labels_and_ticks(
                             italic: false,
                             tnum: false,
                             color: sec_color,
+                            #[cfg(any(feature = "raster", test))]
+                            numeric: None,
                         },
                         env.metrics.secondary_axis_label_metric,
                     )?;
@@ -691,6 +701,8 @@ pub(super) fn emit_axis_labels_and_ticks(
                                 italic: false,
                                 tnum: true,
                                 color: env.theme.muted_label_color,
+                                #[cfg(any(feature = "raster", test))]
+                                numeric: None,
                             },
                             env.metrics.value_tick_metrics.get(idx).copied(),
                         )?;
@@ -765,6 +777,8 @@ pub(super) fn emit_axis_labels_and_ticks(
                         italic: false,
                         tnum: false,
                         color: env.theme.muted_label_color,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: None,
                     },
                     env.metrics.axis_label_metric,
                 )?;

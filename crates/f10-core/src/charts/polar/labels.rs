@@ -7,16 +7,16 @@ use crate::charts::legend::{ExternalLegendBox, ViewportDensity};
 use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
 use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
 use crate::charts::scene::{
-    ChartDiagnostic, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
-    ChartTextBaseline, ChartTextRenderStyle, ChartViewport, CollisionDetailList,
-    MeasuredMultilineText, PathCommand, TextBlockMetrics, TextBoxMetrics, chart_text_aabb,
-    chart_text_block_aabb, layout_multiline_text, measure_multiline_text, point_from_f64,
-    pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
+    ChartDiagnostic, ChartError, ChartNumericText, ChartPrimitive, ChartStroke, ChartText,
+    ChartTextAnchor, ChartTextBaseline, ChartTextRenderStyle, ChartViewport, CollisionDetailList,
+    MeasuredMultilineText, PathCommand, ResolvedChartLabelText, TextBlockMetrics, TextBoxMetrics,
+    chart_text_aabb, chart_text_block_aabb, layout_multiline_text, measure_multiline_text,
+    measure_resolved_label, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::diagnostic::{DiagnosticCode, Severity};
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, SliceLabelMode, SliceLabelPlacement, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
@@ -180,34 +180,69 @@ pub(super) fn format_and_measure_slice_labels(
 
     let mut out = Vec::with_capacity(common.slices.len());
     for (slice, &share) in common.slices.iter().zip(shares) {
-        let text = match mode {
-            SliceLabelMode::Percent => match effective_pct_fmt {
-                Some(fmt) => fmt.format(share)?,
-                None => format_number(share, None)?,
-            },
-            SliceLabelMode::Value => format_number(slice.value, common.value_fmt)?,
+        let measured = match mode {
+            SliceLabelMode::Percent => {
+                let resolved = ResolvedChartLabelText::from_numeric(ChartNumericText::bare(
+                    share,
+                    effective_pct_fmt.cloned(),
+                    NumericSignMode::Standard,
+                )?)?;
+                measure_resolved_label(resolved, label_style, fonts, missing_glyphs)?
+            }
+            SliceLabelMode::Value => {
+                let resolved = ResolvedChartLabelText::from_numeric(ChartNumericText::bare(
+                    slice.value,
+                    common.value_fmt.cloned(),
+                    NumericSignMode::Standard,
+                )?)?;
+                measure_resolved_label(resolved, label_style, fonts, missing_glyphs)?
+            }
             SliceLabelMode::NameAndPercent => {
-                let pct = match effective_pct_fmt {
-                    Some(fmt) => fmt.format(share)?,
-                    None => format_number(share, None)?,
-                };
                 if slice.label.contains('\n') {
-                    format!("{}\n{pct}", slice.label)
+                    let metric = ResolvedChartLabelText::from_numeric(ChartNumericText::bare(
+                        share,
+                        effective_pct_fmt.cloned(),
+                        NumericSignMode::Standard,
+                    )?)?;
+                    let full = format!("{}\n{}", slice.label, metric.text);
+                    let mut m = measure_multiline_text(&full, label_style, fonts, missing_glyphs)?;
+                    m.set_last_line_numeric_from(metric);
+                    m
                 } else {
-                    format!("{} {pct}", slice.label)
+                    let resolved = ResolvedChartLabelText::from_numeric(ChartNumericText::single(
+                        format!("{} ", slice.label),
+                        share,
+                        effective_pct_fmt.cloned(),
+                        NumericSignMode::Standard,
+                        String::new(),
+                    )?)?;
+                    measure_resolved_label(resolved, label_style, fonts, missing_glyphs)?
                 }
             }
             SliceLabelMode::NameAndValue => {
-                let val = format_number(slice.value, common.value_fmt)?;
                 if slice.label.contains('\n') {
-                    format!("{}\n{val}", slice.label)
+                    let metric = ResolvedChartLabelText::from_numeric(ChartNumericText::bare(
+                        slice.value,
+                        common.value_fmt.cloned(),
+                        NumericSignMode::Standard,
+                    )?)?;
+                    let full = format!("{}\n{}", slice.label, metric.text);
+                    let mut m = measure_multiline_text(&full, label_style, fonts, missing_glyphs)?;
+                    m.set_last_line_numeric_from(metric);
+                    m
                 } else {
-                    format!("{} {val}", slice.label)
+                    let resolved = ResolvedChartLabelText::from_numeric(ChartNumericText::single(
+                        format!("{} ", slice.label),
+                        slice.value,
+                        common.value_fmt.cloned(),
+                        NumericSignMode::Standard,
+                        String::new(),
+                    )?)?;
+                    measure_resolved_label(resolved, label_style, fonts, missing_glyphs)?
                 }
             }
             SliceLabelMode::None => continue,
         };
-        let measured = measure_multiline_text(&text, label_style, fonts, missing_glyphs)?;
         let (top_offset, bottom_offset) = block_cap_center_offsets(measured.block);
         out.push(Some(PreparedSliceLabel {
             measured,
@@ -1128,6 +1163,8 @@ fn emit_donut_center_readout(
                 italic: false,
                 tnum: true,
                 color: theme.label_color,
+                #[cfg(any(feature = "raster", test))]
+                numeric: None,
             }),
         ));
         Ok(())

@@ -1649,6 +1649,8 @@ fn emit_inline_bubble_size_legend_at(
                         italic: false,
                         tnum: false,
                         color: env.theme.muted_label_color,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: None,
                     }));
                     cursor_x += *width + env.spacing.legend_col_gap;
                 }
@@ -1703,6 +1705,8 @@ fn emit_inline_bubble_size_legend_at(
                         italic: false,
                         tnum: true,
                         color: env.theme.muted_label_color,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: None,
                     }));
                     cursor_x += *width + env.spacing.legend_col_gap;
                 }
@@ -1753,6 +1757,8 @@ fn emit_nested_bubble_size_legend_at(
             italic: false,
             tnum: false,
             color: env.theme.muted_label_color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: None,
         }));
         graphic_origin_y += title.height + env.spacing.legend_row_gap;
     }
@@ -1844,6 +1850,8 @@ fn emit_nested_bubble_size_legend_at(
             italic: false,
             tnum: true,
             color: env.theme.muted_label_color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: None,
         }));
     }
 
@@ -1970,6 +1978,8 @@ fn emit_xy_axis_labels_and_ticks(
                         italic: false,
                         tnum: true,
                         color: env.theme.muted_label_color,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: None,
                     },
                     env.metrics.y_tick_metrics.get(idx).copied(),
                 )?;
@@ -2059,6 +2069,8 @@ fn emit_xy_axis_labels_and_ticks(
                         italic: false,
                         tnum: true,
                         color: env.theme.muted_label_color,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: None,
                     },
                     env.metrics.x_tick_metrics.get(idx).copied(),
                 )?;
@@ -2103,6 +2115,8 @@ fn emit_xy_axis_labels_and_ticks(
                 italic: false,
                 tnum: false,
                 color: env.theme.muted_label_color,
+                #[cfg(any(feature = "raster", test))]
+                numeric: None,
             },
             env.metrics.y_axis_label_metric,
         )?;
@@ -2142,6 +2156,8 @@ fn emit_xy_axis_labels_and_ticks(
                 italic: false,
                 tnum: false,
                 color: env.theme.muted_label_color,
+                #[cfg(any(feature = "raster", test))]
+                numeric: None,
             },
             env.metrics.x_axis_label_metric,
         )?;

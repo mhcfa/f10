@@ -11,6 +11,7 @@ mod grouped_horizontal_bars;
 mod horizontal_bars;
 mod marks;
 mod multi_scenario_lines;
+mod numeric_provenance;
 mod polar;
 mod sankey;
 mod stacked_area;

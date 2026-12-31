@@ -11,6 +11,8 @@ use crate::charts::marks::{
     expand_label_backdrop, score_label_slot,
 };
 use crate::charts::scales::normalize_f64_zero;
+#[cfg(any(feature = "raster", test))]
+use crate::charts::scene::ChartNumericText;
 use crate::charts::scene::{
     ChartEndLabelStats, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
     ChartTextBaseline, TextBoxMetrics, chart_text_aabb, pt_from_f64, pt_non_neg_from_f64,
@@ -56,6 +58,8 @@ pub(crate) struct RightEdgeEndLabelItem<'a> {
     pub(crate) target: ChartTarget,
     pub(crate) tie_key: isize,
     pub(crate) text: &'a str,
+    #[cfg(any(feature = "raster", test))]
+    pub(crate) numeric: Option<&'a ChartNumericText>,
     pub(crate) color: Rgba,
     pub(crate) emphasis: SeriesEmphasis,
     pub(crate) metrics: TextBoxMetrics,
@@ -70,6 +74,8 @@ pub(crate) struct RightEdgeEndLabelItem<'a> {
 pub(crate) struct EarlyEndLabelItem<'a> {
     pub(crate) series_idx: usize,
     pub(crate) text: &'a str,
+    #[cfg(any(feature = "raster", test))]
+    pub(crate) numeric: Option<&'a ChartNumericText>,
     pub(crate) color: Rgba,
     pub(crate) emphasis: SeriesEmphasis,
     pub(crate) metrics: TextBoxMetrics,
@@ -153,7 +159,9 @@ pub(super) fn partition_end_labels<'a>(
                     series_index: s.series_idx,
                 },
                 tie_key: s.series_idx as isize,
-                text: &label.text,
+                text: &label.label.text,
+                #[cfg(any(feature = "raster", test))]
+                numeric: label.label.numeric.as_ref(),
                 color: s.color,
                 emphasis: s.emphasis,
                 metrics: label.metrics,
@@ -168,7 +176,9 @@ pub(super) fn partition_end_labels<'a>(
                 .or_default()
                 .push(EarlyEndLabelItem {
                     series_idx: s.series_idx,
-                    text: &label.text,
+                    text: &label.label.text,
+                    #[cfg(any(feature = "raster", test))]
+                    numeric: label.label.numeric.as_ref(),
                     color: s.color,
                     emphasis: s.emphasis,
                     metrics: label.metrics,
@@ -363,6 +373,8 @@ pub(crate) fn emit_right_edge_end_labels(
                 italic: false,
                 tnum: params.end_label_tnum,
                 color: label_color,
+                #[cfg(any(feature = "raster", test))]
+                numeric: item.numeric.cloned().map(Box::new),
             }),
         ));
         primary_labels.push(PrimaryLabelEntry::new(
@@ -486,6 +498,8 @@ fn emit_early_label_with_backdrop(
             italic: false,
             tnum: emit.end_label_tnum,
             color: label_color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: emit.item.numeric.cloned().map(Box::new),
         }),
     ));
     primary_labels.push(PrimaryLabelEntry::with_backdrop(

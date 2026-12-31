@@ -612,6 +612,8 @@ pub(crate) fn emit_legend_grid_at(
             italic: false,
             tnum: false,
             color: env.theme.label_color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: None,
         }));
     }
 

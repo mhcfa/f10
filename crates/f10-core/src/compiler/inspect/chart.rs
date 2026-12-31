@@ -685,6 +685,7 @@ mod tests {
             },
             anchor,
             baseline: ChartTextBaseline::Alphabetic,
+            numeric: None,
         }
     }
 
