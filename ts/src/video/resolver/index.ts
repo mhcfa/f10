@@ -874,31 +874,113 @@ export function resolveNormalizedStoryboard(
         assertExhaustive(outgoingTransition, "SceneTransitionSpec");
     }
 
-    // Intersect matched NodeSpec.ids in deterministic `to_page` AST pre-order.
-    const matchedNodes: NodeTargetInfo[] = [];
-    for (const toNode of toPlan.pageTargets.nodes) {
-      if (fromPlan.nodeById.has(toNode.id)) {
-        matchedNodes.push(toNode);
+    const fromRefs = referencedNodesByPage.get(fromPlan.scene.pageId);
+    const toRefs = referencedNodesByPage.get(toPlan.scene.pageId);
+
+    // 1. Validate `exclude` IDs (must exist on `from_page` OR `to_page`) and record references.
+    const excludedIds = new Set<string>();
+    for (const excludedId of outgoingTransition.exclude ?? []) {
+      const inFrom = fromPlan.nodeById.has(excludedId);
+      const inTo = toPlan.nodeById.has(excludedId);
+      if (!inFrom && !inTo) {
+        diagnostics.push({
+          code: "UNKNOWN_TARGET",
+          severity: "error",
+          sceneIndex: s,
+          pageId: fromPlan.scene.pageId,
+          target: excludedId,
+          message: `morph transition exclude target ${JSON.stringify(excludedId)} does not exist on page "${fromPlan.scene.pageId}" or page "${toPlan.scene.pageId}"`,
+        });
+        continue;
+      }
+      excludedIds.add(excludedId);
+      if (inFrom) {
+        fromRefs?.add(excludedId);
+      }
+      if (inTo) {
+        toRefs?.add(excludedId);
       }
     }
 
-    if (matchedNodes.length === 0) {
-      diagnostics.push({
-        code: "MORPH_NO_MATCHED_TARGETS",
-        severity: "warning",
-        sceneIndex: s,
-        pageId: fromPlan.scene.pageId,
-        message: `morph transition from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") has no matching NodeSpec.id targets and will fall back to fade`,
-      });
-      continue;
+    // 2. Validate `pairs` endpoints independently (`from` on `from_page`, `to` on `to_page`),
+    // claiming valid halves so half-invalid pairs never falsely auto-match a shared ID.
+    let hasInvalidPair = false;
+    const claimedFromIds = new Set<string>();
+    const claimedToIds = new Set<string>();
+    const explicitFromByToId = new Map<string, NodeTargetInfo>();
+
+    for (const pair of outgoingTransition.pairs ?? []) {
+      const fromNode = fromPlan.nodeById.get(pair.from);
+      const toNode = toPlan.nodeById.get(pair.to);
+      if (fromNode !== undefined) {
+        fromRefs?.add(fromNode.id);
+        claimedFromIds.add(fromNode.id);
+      } else {
+        hasInvalidPair = true;
+        diagnostics.push({
+          code: "UNKNOWN_TARGET",
+          severity: "error",
+          sceneIndex: s,
+          pageId: fromPlan.scene.pageId,
+          target: pair.from,
+          message: `morph transition pair "from" target ${JSON.stringify(pair.from)} does not exist on outgoing page "${fromPlan.scene.pageId}"`,
+        });
+      }
+      if (toNode !== undefined) {
+        toRefs?.add(toNode.id);
+        claimedToIds.add(toNode.id);
+      } else {
+        hasInvalidPair = true;
+        diagnostics.push({
+          code: "UNKNOWN_TARGET",
+          severity: "error",
+          sceneIndex: s,
+          pageId: fromPlan.scene.pageId,
+          target: pair.to,
+          message: `morph transition pair "to" target ${JSON.stringify(pair.to)} does not exist on incoming page "${toPlan.scene.pageId}"`,
+        });
+      }
+      if (fromNode !== undefined && toNode !== undefined) {
+        explicitFromByToId.set(toNode.id, fromNode);
+      }
     }
 
-    // Mark morph-matched NodeSpec.ids as referenced on both outgoing and incoming pages.
-    const fromRefs = referencedNodesByPage.get(fromPlan.scene.pageId);
-    const toRefs = referencedNodesByPage.get(toPlan.scene.pageId);
-    for (const matched of matchedNodes) {
-      fromRefs?.add(matched.id);
-      toRefs?.add(matched.id);
+    // 3. Build effective static matched pairs in deterministic `to_page` AST pre-order.
+    const matchedPairs: { readonly fromNode: NodeTargetInfo; readonly toNode: NodeTargetInfo }[] =
+      [];
+    for (const toNode of toPlan.pageTargets.nodes) {
+      const explicitFrom = explicitFromByToId.get(toNode.id);
+      if (explicitFrom !== undefined) {
+        matchedPairs.push({ fromNode: explicitFrom, toNode });
+        continue;
+      }
+      if (
+        excludedIds.has(toNode.id) ||
+        claimedToIds.has(toNode.id) ||
+        claimedFromIds.has(toNode.id)
+      ) {
+        continue;
+      }
+      const autoFrom = fromPlan.nodeById.get(toNode.id);
+      if (autoFrom !== undefined) {
+        matchedPairs.push({ fromNode: autoFrom, toNode });
+        fromRefs?.add(autoFrom.id);
+        toRefs?.add(toNode.id);
+      }
+    }
+
+    // 4. Warn when zero matches exist unless explicit `pairs` already failed UNKNOWN_TARGET.
+    if (matchedPairs.length === 0) {
+      if (!hasInvalidPair) {
+        diagnostics.push({
+          code: "MORPH_NO_MATCHED_TARGETS",
+          severity: "warning",
+          sceneIndex: s,
+          pageId: fromPlan.scene.pageId,
+          message: `morph transition from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") has no matching NodeSpec.id targets and will fall back to fade`,
+        });
+      }
+      continue;
     }
 
     // Collect destination-scene entrance ownership in ascending (beatIndex, actionIndex) order.
@@ -1056,8 +1138,10 @@ export function resolveNormalizedStoryboard(
       }
     }
 
-    for (const matched of matchedNodes) {
-      const directCause = wholeNodeEntranceById.get(matched.id);
+    for (const { fromNode, toNode } of matchedPairs) {
+      const pairLabel =
+        fromNode.id === toNode.id ? `"${toNode.id}"` : `"${fromNode.id}" -> "${toNode.id}"`;
+      const directCause = wholeNodeEntranceById.get(toNode.id);
       if (directCause !== undefined) {
         diagnostics.push({
           code: "MORPH_TARGET_HIDDEN_ON_ENTRY",
@@ -1065,14 +1149,14 @@ export function resolveNormalizedStoryboard(
           sceneIndex: s + 1,
           beatIndex: directCause.beatIndex,
           pageId: toPlan.scene.pageId,
-          target: matched.id,
-          message: `morph target "${matched.id}" from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") is hidden on entry by direct ${directCause.label} in beat ${directCause.beatIndex}`,
+          target: toNode.id,
+          message: `morph target ${pairLabel} from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") is hidden on entry by direct ${directCause.label} in beat ${directCause.beatIndex}`,
         });
         continue;
       }
 
       const ancestorCause = ancestorCauses.find(
-        (c) => c.exactNodeId === matched.id || matched.astPath.startsWith(c.astPathPrefix),
+        (c) => c.exactNodeId === toNode.id || toNode.astPath.startsWith(c.astPathPrefix),
       );
       if (ancestorCause !== undefined) {
         diagnostics.push({
@@ -1081,13 +1165,13 @@ export function resolveNormalizedStoryboard(
           sceneIndex: s + 1,
           beatIndex: ancestorCause.beatIndex,
           pageId: toPlan.scene.pageId,
-          target: matched.id,
-          message: `morph target "${matched.id}" from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") is hidden on entry by ${ancestorCause.label} in beat ${ancestorCause.beatIndex}`,
+          target: toNode.id,
+          message: `morph target ${pairLabel} from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") is hidden on entry by ${ancestorCause.label} in beat ${ancestorCause.beatIndex}`,
         });
         continue;
       }
 
-      const compositeCause = compositeSubTargetEntranceByNodeId.get(matched.id);
+      const compositeCause = compositeSubTargetEntranceByNodeId.get(toNode.id);
       if (compositeCause !== undefined) {
         diagnostics.push({
           code: "MORPH_TARGET_HIDDEN_ON_ENTRY",
@@ -1095,8 +1179,8 @@ export function resolveNormalizedStoryboard(
           sceneIndex: s + 1,
           beatIndex: compositeCause.beatIndex,
           pageId: toPlan.scene.pageId,
-          target: matched.id,
-          message: `morph target "${matched.id}" from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") has composite sub-targets hidden on entry by ${compositeCause.label} in beat ${compositeCause.beatIndex}`,
+          target: toNode.id,
+          message: `morph target ${pairLabel} from scene ${s} (pageId "${fromPlan.scene.pageId}") to scene ${s + 1} (pageId "${toPlan.scene.pageId}") has composite sub-targets hidden on entry by ${compositeCause.label} in beat ${compositeCause.beatIndex}`,
         });
       }
     }

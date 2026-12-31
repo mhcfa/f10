@@ -2266,6 +2266,120 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       "morph contour + diagram PNG parity",
     );
 
+    // 6c. Morph pair overrides (`exclude` + `pairs`) native-vs-WASM SIMD128 parity & error contracts (Scenario 11).
+    const morphPoSpec = readOracleUtf8(
+      "fixtures",
+      "morph_pair_overrides",
+      "spec.json",
+    );
+    const crossOvJson = readOracleUtf8(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_cross_overrides.json",
+    );
+    const expectedCrossOvRgba = readOracleBytes(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_cross_overrides.rgba",
+    );
+    const expectedCrossOvPng = readOracleBytes(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_cross_overrides.png",
+    );
+    const sameAsymJson = readOracleUtf8(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_same_page_asymmetric.json",
+    );
+    const expectedSameAsymRgba = readOracleBytes(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_same_page_asymmetric.rgba",
+    );
+    const expectedSameAsymPng = readOracleBytes(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_same_page_asymmetric.png",
+    );
+    using poDoc = defaultMod.compile(morphPoSpec, fonts, images);
+    using poSess = poDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const actualCrossOvRgba = poSess.renderTransition(
+      '"po-a"',
+      '"po-b"',
+      crossOvJson,
+    );
+    assert.strictEqual(poSess.lastFrameWidth(), 640);
+    assert.strictEqual(poSess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualCrossOvRgba,
+      expectedCrossOvRgba,
+      "morph cross-page exclude+pairs RGBA8 parity",
+    );
+    assertBytesEqual(
+      poSess.renderTransitionPng('"po-a"', '"po-b"', crossOvJson),
+      expectedCrossOvPng,
+      "morph cross-page exclude+pairs PNG parity",
+    );
+    const actualSameAsymRgba = poSess.renderTransition(
+      '"po-same"',
+      '"po-same"',
+      sameAsymJson,
+    );
+    assertBytesEqual(
+      actualSameAsymRgba,
+      expectedSameAsymRgba,
+      "morph same-page asymmetric pairs RGBA8 parity",
+    );
+    assertBytesEqual(
+      poSess.renderTransitionPng('"po-same"', '"po-same"', sameAsymJson),
+      expectedSameAsymPng,
+      "morph same-page asymmetric pairs PNG parity",
+    );
+
+    // Reject unknown keys on MorphPair with INVALID_JSON.
+    assertF10Error(
+      () =>
+        poSess.renderTransition(
+          '"po-a"',
+          '"po-b"',
+          '{"kind":{"type":"morph","pairs":[{"from":"hero-card","to":"topology-bar","extra":1}]},"progress":0.5}',
+        ),
+      "INVALID_JSON",
+    );
+    assertF10Error(
+      () =>
+        poSess.renderTransitionPng(
+          '"po-a"',
+          '"po-b"',
+          '{"kind":{"type":"morph","pairs":[{"from":"hero-card","to":"topology-bar","extra":1}]},"progress":0.5}',
+        ),
+      "INVALID_JSON",
+    );
+
+    // Reject invalid exclude/pairs with INVALID_FRAME_STATE at progress = 0.0 and 0.5.
+    for (const progress of [0.0, 0.5]) {
+      for (const badKind of [
+        '{"type":"morph","exclude":["missing-id"]}',
+        '{"type":"morph","pairs":[{"from":"missing-from","to":"topology-bar"}]}',
+        '{"type":"morph","pairs":[{"from":"hero-card","to":"missing-to"}]}',
+        '{"type":"morph","exclude":["hero-card"],"pairs":[{"from":"hero-card","to":"topology-bar"}]}',
+        '{"type":"morph","exclude":["hdr","hdr"]}',
+      ]) {
+        const specPayload = `{"kind":${badKind},"progress":${progress}}`;
+        assertF10Error(
+          () => poSess.renderTransition('"po-a"', '"po-b"', specPayload),
+          "INVALID_FRAME_STATE",
+        );
+        assertF10Error(
+          () => poSess.renderTransitionPng('"po-a"', '"po-b"', specPayload),
+          "INVALID_FRAME_STATE",
+        );
+      }
+    }
+
     // 7. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
     assert.strictEqual(minimalMod.hasRasterSupport(), false);
     using minFonts = new minimalMod.FontSet();

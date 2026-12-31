@@ -145,7 +145,12 @@ export type SceneTransitionSpec =
   | { readonly type: "cut" }
   | { readonly type: "fade"; readonly durationSec?: number }
   | { readonly type: "slide"; readonly direction: SlideDirection; readonly durationSec?: number }
-  | { readonly type: "morph"; readonly durationSec?: number };
+  | {
+      readonly type: "morph";
+      readonly durationSec?: number;
+      readonly exclude?: readonly string[];
+      readonly pairs?: readonly { readonly from: string; readonly to: string }[];
+    };
 
 export interface VideoConfig {
   readonly widthPx: number;

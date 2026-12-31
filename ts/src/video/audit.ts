@@ -292,8 +292,19 @@ function formatTransitionLabel(tr: VideoAuditSceneEntry["transition"]): string {
       return tr.durationSec !== undefined
         ? `slide(${tr.direction}, ${tr.durationSec}s)`
         : `slide(${tr.direction})`;
-    case "morph":
-      return tr.durationSec !== undefined ? `morph(${tr.durationSec}s)` : "morph";
+    case "morph": {
+      const parts: string[] = [];
+      if (tr.durationSec !== undefined) {
+        parts.push(`${tr.durationSec}s`);
+      }
+      if (tr.pairs !== undefined && tr.pairs.length > 0) {
+        parts.push(`${tr.pairs.length} ${tr.pairs.length === 1 ? "pair" : "pairs"}`);
+      }
+      if (tr.exclude !== undefined && tr.exclude.length > 0) {
+        parts.push(`${tr.exclude.length} exclude`);
+      }
+      return parts.length > 0 ? `morph(${parts.join(", ")})` : "morph";
+    }
     default:
       return assertExhaustive(tr, "SceneTransitionSpec");
   }

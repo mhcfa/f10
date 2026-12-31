@@ -1655,4 +1655,102 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
       expect(trErrs[0]?.message).toContain("morph");
     }
   });
+
+  it("forwards non-empty morph exclude/pairs onto TransitionSpec.kind and omits empty arrays (Scenario 10)", () => {
+    const overrideTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "hdr",
+              kind: "box",
+              astPath: "pages[0].root.children[0].node",
+              rect: { x: 0, y: 0, width: 100, height: 20 },
+            },
+            {
+              id: "a",
+              kind: "box",
+              astPath: "pages[0].root.children[1].node",
+              rect: { x: 0, y: 30, width: 100, height: 20 },
+            },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "hdr",
+              kind: "box",
+              astPath: "pages[1].root.children[0].node",
+              rect: { x: 0, y: 0, width: 100, height: 20 },
+            },
+            {
+              id: "b",
+              kind: "box",
+              astPath: "pages[1].root.children[1].node",
+              rect: { x: 100, y: 30, width: 100, height: 20 },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+    const video = { widthPx: 640, heightPx: 360, fps: 10 };
+
+    const tlOverrides = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              durationSec: 0.6,
+              exclude: ["hdr"],
+              pairs: [{ from: "a", to: "b" }],
+            },
+            beats: [{ durationSec: 0.4, pauseAfter: 0.6 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 0.4 }] }),
+        ],
+      }),
+      targets: overrideTargets,
+      video,
+    });
+    const ovRun = tlOverrides.renderPlan.find((r) => r.unit.type === "transition");
+    expect(ovRun?.unit.type).toBe("transition");
+    if (ovRun?.unit.type === "transition") {
+      expect(ovRun.unit.transition.kind).toEqual({
+        type: "morph",
+        exclude: ["hdr"],
+        pairs: [{ from: "a", to: "b" }],
+      });
+    }
+
+    const tlPlain = solveVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: [], pairs: [] },
+            beats: [{ durationSec: 0.4, pauseAfter: 0.6 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 0.4 }] }),
+        ],
+      }),
+      targets: overrideTargets,
+      video,
+    });
+    const plainRun = tlPlain.renderPlan.find((r) => r.unit.type === "transition");
+    expect(plainRun?.unit.type).toBe("transition");
+    if (plainRun?.unit.type === "transition") {
+      expect(plainRun.unit.transition.kind).toEqual({ type: "morph" });
+      expect(JSON.stringify(plainRun.unit.transition.kind)).toBe('{"type":"morph"}');
+    }
+  });
 });

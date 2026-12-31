@@ -572,6 +572,24 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
           },
         ],
       },
+      {
+        scenes: [
+          {
+            pageId: "slide1",
+            transition: { type: "morph", exclude: ["hero"], pairs: [{ from: "hero", to: "hero" }] },
+            beats: [{ id: "b0", durationSec: 1.0 }],
+          },
+        ],
+      },
+      {
+        scenes: [
+          {
+            pageId: "slide1",
+            transition: { type: "morph", pairs: [{ from: "hero", to: "hero", extra: 1 }] },
+            beats: [{ id: "b0", durationSec: 1.0 }],
+          },
+        ],
+      },
     ]) {
       await expect(async () => {
         await Reflect.apply(checkVideo, undefined, [doc, badRawSb]);

@@ -188,7 +188,11 @@ export type SlideDirection = "left" | "right" | "up" | "down";
 export type TransitionKind =
   | { readonly type: "fade" }
   | { readonly type: "slide"; readonly direction: SlideDirection }
-  | { readonly type: "morph" };
+  | {
+      readonly type: "morph";
+      readonly exclude?: readonly string[];
+      readonly pairs?: readonly { readonly from: string; readonly to: string }[];
+    };
 
 export interface TransitionSpec {
   readonly kind: TransitionKind;

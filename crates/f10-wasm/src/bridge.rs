@@ -119,8 +119,8 @@ mod tests {
     use std::num::NonZeroU32;
 
     use f10_core::raster::{
-        EmphasisFillBlend, EmphasisStyle, FrameState, FrameTarget, RasterOptions, RasterSize,
-        SlideDirection, TableSection, TransitionKind,
+        EmphasisFillBlend, EmphasisStyle, FrameState, FrameTarget, MorphPair, RasterOptions,
+        RasterSize, SlideDirection, TableSection, TransitionKind,
     };
     use f10_core::{
         DebugPdfOptions, ErrorCode, MarkdownOptions, MarkdownView, PageSelector, PptxOptions,
@@ -639,8 +639,30 @@ mod tests {
         else {
             panic!("valid morph transition spec JSON should parse");
         };
-        assert_eq!(parsed_morph.kind, TransitionKind::Morph {});
+        assert_eq!(
+            parsed_morph.kind,
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: Vec::new(),
+            }
+        );
         assert_eq!(parsed_morph.progress, 0.5);
+
+        let Ok(parsed_morph_overrides) = parse_transition_spec(
+            r#"{"kind":{"type":"morph","exclude":["hdr"],"pairs":[{"from":"a","to":"b"}]},"progress":0.5}"#,
+        ) else {
+            panic!("valid morph transition spec with exclude/pairs should parse");
+        };
+        assert_eq!(
+            parsed_morph_overrides.kind,
+            TransitionKind::Morph {
+                exclude: vec!["hdr".to_owned()],
+                pairs: vec![MorphPair {
+                    from: "a".to_owned(),
+                    to: "b".to_owned(),
+                }],
+            }
+        );
 
         for bad in [
             "",
@@ -648,7 +670,11 @@ mod tests {
             "null",
             "{}",
             r#"{"kind":{"type":"fade","extra":1},"progress":0.5}"#,
+            r#"{"kind":{"type":"fade","exclude":["a"]},"progress":0.5}"#,
+            r#"{"kind":{"type":"slide","direction":"left","pairs":[]},"progress":0.5}"#,
             r#"{"kind":{"type":"morph","extra":1},"progress":0.5}"#,
+            r#"{"kind":{"type":"morph","pairs":[{"from":"a","to":"b","extra":1}]},"progress":0.5}"#,
+            r#"{"kind":{"type":"morph","pairs":[{"from":"a"}]},"progress":0.5}"#,
             r#"{"kind":{"type":"wipe"},"progress":0.5}"#,
         ] {
             let Err(err) = parse_transition_spec(bad) else {

@@ -1717,4 +1717,233 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       );
     }
   });
+
+  it("validates, canonicalizes, and deep-freezes morph exclude/pairs overrides strictly (Scenario 8)", () => {
+    // 1. Empty exclude/pairs arrays canonicalize out to `{ type: "morph" }`
+    const emptyBuilt = scene({
+      pageId: "p1",
+      transition: { type: "morph", exclude: [], pairs: [] },
+      beats: [{ durationSec: 1.0 }],
+    });
+    expect(emptyBuilt.transition).toEqual({ type: "morph" });
+    expect(Object.hasOwn(emptyBuilt.transition ?? {}, "exclude")).toBe(false);
+    expect(Object.hasOwn(emptyBuilt.transition ?? {}, "pairs")).toBe(false);
+
+    const emptyRaw = builders.normalizeStoryboardSpec({
+      scenes: [
+        {
+          pageId: "p1",
+          transition: { type: "morph", durationSec: 0.8, exclude: [], pairs: [] },
+          beats: [{ durationSec: 1.0 }],
+        },
+      ],
+    });
+    expect(emptyRaw.scenes[0]?.transition).toEqual({ type: "morph", durationSec: 0.8 });
+    expect(Object.hasOwn(emptyRaw.scenes[0]?.transition ?? {}, "exclude")).toBe(false);
+    expect(Object.hasOwn(emptyRaw.scenes[0]?.transition ?? {}, "pairs")).toBe(false);
+
+    // 2. Non-empty exclude/pairs deep-freeze intact, including self-pairs, swaps, chains, and prototype-key IDs
+    const validSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: {
+            type: "morph",
+            durationSec: 0.8,
+            exclude: ["__proto__", "constructor", "toString"],
+            pairs: [
+              { from: "a", to: "b" },
+              { from: "b", to: "a" },
+              { from: "c", to: "c" },
+              { from: "valueOf", to: "hasOwnProperty" },
+            ],
+          },
+          beats: [{ durationSec: 1.0 }],
+        }),
+      ],
+    });
+    const tr = validSb.scenes[0]?.transition;
+    expect(tr).toEqual({
+      type: "morph",
+      durationSec: 0.8,
+      exclude: ["__proto__", "constructor", "toString"],
+      pairs: [
+        { from: "a", to: "b" },
+        { from: "b", to: "a" },
+        { from: "c", to: "c" },
+        { from: "valueOf", to: "hasOwnProperty" },
+      ],
+    });
+    expect(Object.isFrozen(tr)).toBe(true);
+    if (tr?.type === "morph") {
+      expect(Object.isFrozen(tr.exclude)).toBe(true);
+      expect(Object.isFrozen(tr.pairs)).toBe(true);
+      expect(Object.isFrozen(tr.pairs?.[0])).toBe(true);
+    }
+
+    // 3. Duplicate prototype-key IDs in exclude/pairs are rejected cleanly by Set without prototype pollution
+    const protoDupEx = expectInvalidValue(() =>
+      scene({
+        pageId: "p1",
+        transition: { type: "morph", exclude: ["__proto__", "__proto__"] },
+        beats: [{ durationSec: 1.0 }],
+      }),
+    );
+    expect(protoDupEx.astPath).toBe("scene.transition.exclude[1]");
+
+    const protoConflict = expectInvalidValue(() =>
+      scene({
+        pageId: "p1",
+        transition: {
+          type: "morph",
+          exclude: ["constructor"],
+          pairs: [{ from: "constructor", to: "toString" }],
+        },
+        beats: [{ durationSec: 1.0 }],
+      }),
+    );
+    expect(protoConflict.astPath).toBe("scene.transition.pairs[0].from");
+
+    // 4. Reject exclude/pairs on cut/fade/slide and unknown keys on morph or MorphPair
+    const sparseExclude: string[] = [];
+    sparseExclude[0] = "a";
+    sparseExclude[2] = "b";
+    const sparsePairs: { readonly from: string; readonly to: string }[] = [];
+    sparsePairs[0] = { from: "a", to: "b" };
+    sparsePairs.length = 2;
+
+    for (const [label, badTr, expectedPath] of [
+      ["exclude on cut", { type: "cut", exclude: ["a"] }, "scenes[0].transition.exclude"],
+      ["pairs on fade", { type: "fade", pairs: [] }, "scenes[0].transition.pairs"],
+      [
+        "exclude on slide",
+        { type: "slide", direction: "left", exclude: ["a"] },
+        "scenes[0].transition.exclude",
+      ],
+      [
+        "unknown key on MorphPair",
+        { type: "morph", pairs: [{ from: "a", to: "b", extra: 1 }] },
+        "scenes[0].transition.pairs[0].extra",
+      ],
+      [
+        "non-plain prototype-inherited MorphPair",
+        { type: "morph", pairs: [Object.create({ from: "a", to: "b" })] },
+        "scenes[0].transition.pairs[0]",
+      ],
+      ["non-array exclude", { type: "morph", exclude: "a" }, "scenes[0].transition.exclude"],
+      [
+        "non-array pairs",
+        { type: "morph", pairs: { from: "a", to: "b" } },
+        "scenes[0].transition.pairs",
+      ],
+      [
+        "sparse exclude",
+        { type: "morph", exclude: sparseExclude },
+        "scenes[0].transition.exclude[1]",
+      ],
+      ["sparse pairs", { type: "morph", pairs: sparsePairs }, "scenes[0].transition.pairs[1]"],
+      ["non-string exclude", { type: "morph", exclude: [42] }, "scenes[0].transition.exclude[0]"],
+      ["empty exclude", { type: "morph", exclude: [""] }, "scenes[0].transition.exclude[0]"],
+      [
+        "whitespace exclude",
+        { type: "morph", exclude: ["   "] },
+        "scenes[0].transition.exclude[0]",
+      ],
+      [
+        "control char exclude",
+        { type: "morph", exclude: ["a\nb"] },
+        "scenes[0].transition.exclude[0]",
+      ],
+      [
+        "duplicate exclude",
+        { type: "morph", exclude: ["a", "a"] },
+        "scenes[0].transition.exclude[1]",
+      ],
+      [
+        "empty pair.from",
+        { type: "morph", pairs: [{ from: "", to: "b" }] },
+        "scenes[0].transition.pairs[0].from",
+      ],
+      [
+        "whitespace pair.to",
+        { type: "morph", pairs: [{ from: "a", to: "\t " }] },
+        "scenes[0].transition.pairs[0].to",
+      ],
+      [
+        "control char pair.to",
+        { type: "morph", pairs: [{ from: "a", to: "b\u0085" }] },
+        "scenes[0].transition.pairs[0].to",
+      ],
+      [
+        "missing pair.to",
+        { type: "morph", pairs: [{ from: "a" }] },
+        "scenes[0].transition.pairs[0].to",
+      ],
+      [
+        "duplicate pair.from",
+        {
+          type: "morph",
+          pairs: [
+            { from: "a", to: "b" },
+            { from: "a", to: "c" },
+          ],
+        },
+        "scenes[0].transition.pairs[1].from",
+      ],
+      [
+        "duplicate pair.to",
+        {
+          type: "morph",
+          pairs: [
+            { from: "a", to: "b" },
+            { from: "c", to: "b" },
+          ],
+        },
+        "scenes[0].transition.pairs[1].to",
+      ],
+      [
+        "exclude intersects pair.from",
+        { type: "morph", exclude: ["a"], pairs: [{ from: "a", to: "b" }] },
+        "scenes[0].transition.pairs[0].from",
+      ],
+      [
+        "exclude intersects pair.to",
+        { type: "morph", exclude: ["b"], pairs: [{ from: "a", to: "b" }] },
+        "scenes[0].transition.pairs[0].to",
+      ],
+    ] as const) {
+      // Validated even on final scene (single-scene storyboard) in both storyboard() and raw normalizeStoryboardSpec()
+      const sbErr = expectInvalidValue(() =>
+        Reflect.apply(storyboard, undefined, [
+          {
+            scenes: [{ pageId: "p1", transition: badTr, beats: [{ durationSec: 1.0 }] }],
+          },
+        ]),
+      );
+      expect(sbErr.astPath, `storyboard ${label}`).toBe(expectedPath);
+
+      const rawErr = expectInvalidValue(() =>
+        builders.normalizeStoryboardSpec({
+          scenes: [{ pageId: "p1", transition: badTr, beats: [{ durationSec: 1.0 }] }],
+        }),
+      );
+      expect(rawErr.astPath, `raw ${label}`).toBe(expectedPath);
+    }
+
+    // 5. Cyclic pair structure rejected
+    const cyclicPair: Record<string, unknown> = { from: "a" };
+    cyclicPair.to = cyclicPair;
+    const cyclicErr = expectInvalidValue(() =>
+      builders.normalizeStoryboardSpec({
+        scenes: [
+          {
+            pageId: "p1",
+            transition: { type: "morph", pairs: [cyclicPair] },
+            beats: [{ durationSec: 1.0 }],
+          },
+        ],
+      }),
+    );
+    expect(cyclicErr.astPath).toBe("scenes[0].transition.pairs[0].to");
+  });
 });

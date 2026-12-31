@@ -28,8 +28,8 @@ use crate::compiler::bind::{
     BoundBoxStroke, BoundFill, BoundGradientStop, BoundRunStyle, BoundStrokeSide, FontStackId,
 };
 use crate::compiler::emit::frame::{
-    EmphasisFillBlend, Transform2D, TransformAnchor, ValidatedTableOverrides,
-    ValidatedTargetOverride,
+    EmphasisFillBlend, MorphPair, Transform2D, TransformAnchor, ValidatedMorphOverrides,
+    ValidatedTableOverrides, ValidatedTargetOverride, validate_morph_overrides,
 };
 use crate::compiler::emit::{RasterOptions, RasterSize, StrokeReveal};
 use crate::compiler::ingest::ValidatedGradientPoint;
@@ -1990,7 +1990,7 @@ fn morph_topology_pairing_order_bijection_and_session_cache() {
         })
         .unwrap();
     let doc = &session.inner.doc;
-    let topo = MorphTopology::build(doc, 0, 1);
+    let topo = MorphTopology::build(doc, 0, 1, &ValidatedMorphOverrides::default());
 
     assert_eq!(topo.pairs.len(), 2);
     assert_eq!(topo.from_matched.len(), 2);
@@ -2017,7 +2017,10 @@ fn morph_topology_pairing_order_bijection_and_session_cache() {
     let p3 = PageSelector::Id("p3".to_owned());
     let p4 = PageSelector::Id("p4".to_owned());
     let morph50 = TransitionSpec {
-        kind: TransitionKind::Morph {},
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
         progress: 0.5,
         from_state: None,
         to_state: None,
@@ -2239,7 +2242,7 @@ fn morph_elided_wrapper_classification_recursion_and_non_promotion() {
         !ew_states_a[&ew_from_id].hidden_by_geometry && !ew_states_b[&ew_to_id].hidden_by_geometry,
         "positive-size empty-wrapper must reach ElidedWrapper instead of exiting via hidden_by_geometry"
     );
-    let ew_topo = MorphTopology::build(ew_doc, 0, 1);
+    let ew_topo = MorphTopology::build(ew_doc, 0, 1, &ValidatedMorphOverrides::default());
     assert_eq!(ew_topo.pairs.len(), 1);
     assert!(
         resolve_morph_frame_for_test(ew_doc, ew_layout, &ew_topo, 0, 1, None, None).is_none(),
@@ -2379,7 +2382,7 @@ fn morph_elided_wrapper_classification_recursion_and_non_promotion() {
         ..Default::default()
     };
     let validated_from = validate_frame_state(doc, 0, (240.0, 140.0), &from_state).unwrap();
-    let topo = MorphTopology::build(doc, 0, 1);
+    let topo = MorphTopology::build(doc, 0, 1, &ValidatedMorphOverrides::default());
     let resolved =
         resolve_morph_frame_for_test(doc, layout, &topo, 0, 1, Some(&validated_from), None)
             .expect("card actor must produce a ResolvedMorphFrame");
@@ -2441,7 +2444,10 @@ fn morph_elided_wrapper_classification_recursion_and_non_promotion() {
             &pa,
             &pb,
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(from_state.clone()),
                 to_state: None,
@@ -2467,7 +2473,10 @@ fn morph_elided_wrapper_classification_recursion_and_non_promotion() {
             &pa,
             &pb,
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.8,
                 from_state: Some(from_state.clone()),
                 to_state: None,
@@ -2487,7 +2496,10 @@ fn morph_elided_wrapper_classification_recursion_and_non_promotion() {
             &pa,
             &pb,
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.2,
                 from_state: Some(from_state),
                 to_state: None,
@@ -2652,7 +2664,7 @@ fn morph_diagram_foreground_classification_and_matched_label_rules() {
 
     // Case 1: Unmatched Diagram (`diag-fg`) with matched child `hero` and ONLY unmatched labels
     // promotes both connectors and all Edge/Bus unmatched labels into Foreground.
-    let topo_fg = MorphTopology::build(doc, 0, 2);
+    let topo_fg = MorphTopology::build(doc, 0, 2, &ValidatedMorphOverrides::default());
     let res_fg = resolve_morph_frame_for_test(doc, layout, &topo_fg, 0, 2, None, None).unwrap();
     let diag_fg_id = *doc.pages[0].node_by_element_id.get("diag-fg").unwrap();
     let edge_lbl_id = *doc.pages[0].node_by_element_id.get("edge-lbl").unwrap();
@@ -2679,7 +2691,7 @@ fn morph_diagram_foreground_classification_and_matched_label_rules() {
     // Case 2: Unmatched Diagram (`diag-behind`) with matched child `hero` AND matched connector
     // label `matched-pill` keeps connectors in Behind (`any_label_matched`), excludes `matched-pill`,
     // and still promotes sibling unmatched label `other-lbl` to Foreground.
-    let topo_behind = MorphTopology::build(doc, 1, 2);
+    let topo_behind = MorphTopology::build(doc, 1, 2, &ValidatedMorphOverrides::default());
     let res_behind =
         resolve_morph_frame_for_test(doc, layout, &topo_behind, 1, 2, None, None).unwrap();
     let diag_behind_id = *doc.pages[1].node_by_element_id.get("diag-behind").unwrap();
@@ -3261,7 +3273,7 @@ fn morph_vector_actor_mode_classification_and_strict_page_pt_gate() {
         }
     }
 
-    let topo_same = MorphTopology::build(&doc_with_ul, 0, 1);
+    let topo_same = MorphTopology::build(&doc_with_ul, 0, 1, &ValidatedMorphOverrides::default());
     let resolved =
         resolve_morph_frame_for_test(&doc_with_ul, &layout_with_ul, &topo_same, 0, 1, None, None)
             .unwrap();
@@ -3342,7 +3354,7 @@ fn morph_vector_actor_mode_classification_and_strict_page_pt_gate() {
     );
 
     // Differing-size pages gate ALL vector modes to ViewTransition.
-    let topo_diff = MorphTopology::build(doc, 0, 2);
+    let topo_diff = MorphTopology::build(doc, 0, 2, &ValidatedMorphOverrides::default());
     let res_diff = resolve_morph_frame_for_test(doc, layout, &topo_diff, 0, 2, None, None).unwrap();
     for id in ["vbox", "img-ok", "txt-direct", "vrule"] {
         assert_eq!(
@@ -3638,7 +3650,7 @@ fn morph_vector_clip_resolution_matched_contained_and_one_sided_unit() {
     assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
     let doc = compiled.doc();
     let layout = compiled.layout();
-    let topo = MorphTopology::build(doc, 0, 1);
+    let topo = MorphTopology::build(doc, 0, 1, &ValidatedMorphOverrides::default());
     let resolved = resolve_morph_frame_for_test(doc, layout, &topo, 0, 1, None, None).unwrap();
 
     let to_id = |name: &str| *doc.pages[1].node_by_element_id.get(name).unwrap();
@@ -3713,4 +3725,1405 @@ fn morph_vector_clip_resolution_matched_contained_and_one_sided_unit() {
             12.0
         )]))
     );
+}
+
+#[test]
+fn morph_pair_overrides_scenario_2_upfront_validation_all_progress() {
+    use crate::compiler::emit::frame::{TransitionKind, TransitionSpec};
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let spec = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": { "type": "box", "id": "a", "width": 40.0, "height": 40.0, "fill": { "type": "solid", "color": "#dc2626" } }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 70.0 },
+                            "node": { "type": "box", "id": "only-from", "width": 40.0, "height": 40.0, "fill": { "type": "solid", "color": "#2563eb" } }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "size": { "width": 240.0, "height": 120.0 },
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": { "type": "box", "id": "a", "width": 40.0, "height": 40.0, "fill": { "type": "solid", "color": "#dc2626" } }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 70.0 },
+                            "node": { "type": "box", "id": "only-to", "width": 40.0, "height": 40.0, "fill": { "type": "solid", "color": "#16a34a" } }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 240,
+                height: 120,
+            },
+        })
+        .unwrap();
+    let p1 = PageSelector::Id("p1".to_owned());
+    let p2 = PageSelector::Id("p2".to_owned());
+
+    let bad_kinds: Vec<(&str, TransitionKind)> = vec![
+        (
+            "empty exclude",
+            TransitionKind::Morph {
+                exclude: vec![String::new()],
+                pairs: Vec::new(),
+            },
+        ),
+        (
+            "whitespace exclude",
+            TransitionKind::Morph {
+                exclude: vec!["   ".to_owned()],
+                pairs: Vec::new(),
+            },
+        ),
+        (
+            "control char exclude",
+            TransitionKind::Morph {
+                exclude: vec!["a\t".to_owned()],
+                pairs: Vec::new(),
+            },
+        ),
+        (
+            "duplicate exclude",
+            TransitionKind::Morph {
+                exclude: vec!["a".to_owned(), "a".to_owned()],
+                pairs: Vec::new(),
+            },
+        ),
+        (
+            "empty pair.from",
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: vec![MorphPair {
+                    from: String::new(),
+                    to: "a".to_owned(),
+                }],
+            },
+        ),
+        (
+            "whitespace pair.to",
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: vec![MorphPair {
+                    from: "a".to_owned(),
+                    to: " \n ".to_owned(),
+                }],
+            },
+        ),
+        (
+            "control char pair.to",
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: vec![MorphPair {
+                    from: "a".to_owned(),
+                    to: "only-to\x07".to_owned(),
+                }],
+            },
+        ),
+        (
+            "duplicate pair.from",
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: vec![
+                    MorphPair {
+                        from: "a".to_owned(),
+                        to: "a".to_owned(),
+                    },
+                    MorphPair {
+                        from: "a".to_owned(),
+                        to: "only-to".to_owned(),
+                    },
+                ],
+            },
+        ),
+        (
+            "duplicate pair.to",
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: vec![
+                    MorphPair {
+                        from: "a".to_owned(),
+                        to: "only-to".to_owned(),
+                    },
+                    MorphPair {
+                        from: "only-from".to_owned(),
+                        to: "only-to".to_owned(),
+                    },
+                ],
+            },
+        ),
+        (
+            "exclude intersects pair.from",
+            TransitionKind::Morph {
+                exclude: vec!["a".to_owned()],
+                pairs: vec![MorphPair {
+                    from: "a".to_owned(),
+                    to: "only-to".to_owned(),
+                }],
+            },
+        ),
+        (
+            "exclude intersects pair.to",
+            TransitionKind::Morph {
+                exclude: vec!["only-to".to_owned()],
+                pairs: vec![MorphPair {
+                    from: "a".to_owned(),
+                    to: "only-to".to_owned(),
+                }],
+            },
+        ),
+        (
+            "pair.from missing on from_page",
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: vec![MorphPair {
+                    from: "only-to".to_owned(),
+                    to: "a".to_owned(),
+                }],
+            },
+        ),
+        (
+            "pair.to missing on to_page",
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: vec![MorphPair {
+                    from: "a".to_owned(),
+                    to: "only-from".to_owned(),
+                }],
+            },
+        ),
+        (
+            "exclude missing on both pages",
+            TransitionKind::Morph {
+                exclude: vec!["does-not-exist".to_owned()],
+                pairs: Vec::new(),
+            },
+        ),
+    ];
+
+    for (label, kind) in &bad_kinds {
+        for progress in [0.0_f32, 0.5_f32, 1.0_f32] {
+            let tr = TransitionSpec {
+                kind: kind.clone(),
+                progress,
+                from_state: None,
+                to_state: None,
+            };
+            let err_frame = sess.render_transition(&p1, &p2, &tr).expect_err(&format!(
+                "{label} at p={progress} render_transition must fail"
+            ));
+            assert_eq!(
+                err_frame.code(),
+                ErrorCode::InvalidFrameState,
+                "{label} at p={progress}: {err_frame}"
+            );
+            let err_png = sess
+                .render_transition_png(&p1, &p2, &tr)
+                .expect_err(&format!(
+                    "{label} at p={progress} render_transition_png must fail"
+                ));
+            assert_eq!(
+                err_png.code(),
+                ErrorCode::InvalidFrameState,
+                "{label} at p={progress}: {err_png}"
+            );
+        }
+    }
+    assert_eq!(
+        sess.morph_topology_cache_len(),
+        0,
+        "failed validations must never populate morph_topologies cache"
+    );
+
+    // Upfront override validation also runs BEFORE mismatched-size Scale RASTER_EMIT_FAILED.
+    let mut scale_sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let err_before_size = scale_sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: vec!["missing".to_owned()],
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err_before_size.code(), ErrorCode::InvalidFrameState);
+}
+
+#[test]
+fn morph_pair_overrides_scenario_3_precedence_preemption_swaps_self_pairs_and_fade_fallback() {
+    use super::morph::{
+        MorphActorMode, MorphPairOrigin, MorphTopology, resolve_morph_frame_for_test,
+    };
+    use crate::compiler::emit::frame::{TransitionKind, TransitionSpec};
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let box_at = |id: &str, left: f64, top: f64, color: &str| {
+        json!({
+            "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+            "node": {
+                "type": "box",
+                "id": id,
+                "width": 40.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": color }
+            }
+        })
+    };
+    let spec = json!({
+        "defaultPageSize": { "width": 240.0, "height": 120.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        box_at("a", 10.0, 10.0, "#dc2626"),
+                        box_at("b", 180.0, 10.0, "#2563eb"),
+                        box_at("c", 10.0, 70.0, "#16a34a")
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        box_at("a", 10.0, 10.0, "#dc2626"),
+                        box_at("b", 180.0, 10.0, "#2563eb"),
+                        box_at("c", 180.0, 70.0, "#16a34a")
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p3",
+                "size": { "width": 300.0, "height": 120.0 },
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        box_at("wide-target", 220.0, 10.0, "#2563eb")
+                    ]
+                }
+            }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+    let from_id = |name: &str| doc.pages[0].node_by_element_id[name];
+    let to_id = |name: &str| doc.pages[1].node_by_element_id[name];
+
+    // 1. Preemption: pairs: [{ from: "a", to: "b" }] without exclude yields strictly (a->b ExplicitPair) + (c->c ExplicitId).
+    let ov_preempt = validate_morph_overrides(
+        doc,
+        0,
+        1,
+        &[],
+        &[MorphPair {
+            from: "a".to_owned(),
+            to: "b".to_owned(),
+        }],
+    )
+    .unwrap();
+    let topo_preempt = MorphTopology::build(doc, 0, 1, &ov_preempt);
+    assert_eq!(topo_preempt.pairs.len(), 2);
+    assert!(
+        topo_preempt
+            .pairs
+            .iter()
+            .any(|p| p.from_node == from_id("a")
+                && p.to_node == to_id("b")
+                && p.origin == MorphPairOrigin::ExplicitPair)
+    );
+    assert!(
+        topo_preempt
+            .pairs
+            .iter()
+            .any(|p| p.from_node == from_id("c")
+                && p.to_node == to_id("c")
+                && p.origin == MorphPairOrigin::ExplicitId)
+    );
+    assert!(!topo_preempt.from_matched.contains(&from_id("b")));
+    assert!(!topo_preempt.to_matched.contains(&to_id("a")));
+    let resolved_preempt =
+        resolve_morph_frame_for_test(doc, layout, &topo_preempt, 0, 1, None, None).unwrap();
+    assert_eq!(
+        resolved_preempt.actors_by_to_node[&to_id("b")].mode,
+        MorphActorMode::VectorBox
+    );
+
+    // 1b. Differing-size Canvas pages pair via ExplicitPair using ViewTransition fallback cleanly.
+    let ov_diff = validate_morph_overrides(
+        doc,
+        0,
+        2,
+        &[],
+        &[MorphPair {
+            from: "a".to_owned(),
+            to: "wide-target".to_owned(),
+        }],
+    )
+    .unwrap();
+    let topo_diff = MorphTopology::build(doc, 0, 2, &ov_diff);
+    assert_eq!(topo_diff.pairs.len(), 1);
+    assert_eq!(topo_diff.pairs[0].origin, MorphPairOrigin::ExplicitPair);
+    let resolved_diff =
+        resolve_morph_frame_for_test(doc, layout, &topo_diff, 0, 2, None, None).unwrap();
+    let wide_target_id = doc.pages[2].node_by_element_id["wide-target"];
+    assert_eq!(
+        resolved_diff.actors_by_to_node[&wide_target_id].mode,
+        MorphActorMode::ViewTransition
+    );
+    let mut canvas_sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 300,
+                height: 120,
+            },
+        })
+        .unwrap();
+    let diff_mid = canvas_sess
+        .render_transition(
+            &PageSelector::Id("p1".to_owned()),
+            &PageSelector::Id("p3".to_owned()),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: vec![MorphPair {
+                        from: "a".to_owned(),
+                        to: "wide-target".to_owned(),
+                    }],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let diff_fade = canvas_sess
+        .render_transition(
+            &PageSelector::Id("p1".to_owned()),
+            &PageSelector::Id("p3".to_owned()),
+            &TransitionSpec {
+                kind: TransitionKind::Fade {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_ne!(
+        diff_mid.pixels(),
+        diff_fade.pixels(),
+        "differing-size explicit pair should morph via ViewTransition rather than plain Fade"
+    );
+
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let p1 = PageSelector::Id("p1".to_owned());
+    let p2 = PageSelector::Id("p2".to_owned());
+
+    // At p=0.5, `a` (x=10) -> `b` (x=180) lands midway at x=95..135 with blended purple color!
+    let preempt_mid = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: vec![MorphPair {
+                        from: "a".to_owned(),
+                        to: "b".to_owned(),
+                    }],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let mid_px = {
+        let idx = (30 * preempt_mid.width() + 115) as usize * 4;
+        [
+            preempt_mid.pixels()[idx],
+            preempt_mid.pixels()[idx + 1],
+            preempt_mid.pixels()[idx + 2],
+            preempt_mid.pixels()[idx + 3],
+        ]
+    };
+    assert!(
+        mid_px[0] > 100 && mid_px[2] > 100 && mid_px[1] < 100,
+        "a->b midpoint at (115,30) should blend red+blue to purple, got {mid_px:?}"
+    );
+
+    // 2. Symmetric swap pairs both boxes cleanly.
+    let ov_swap = validate_morph_overrides(
+        doc,
+        0,
+        1,
+        &["c".to_owned()],
+        &[
+            MorphPair {
+                from: "a".to_owned(),
+                to: "b".to_owned(),
+            },
+            MorphPair {
+                from: "b".to_owned(),
+                to: "a".to_owned(),
+            },
+        ],
+    )
+    .unwrap();
+    let topo_swap = MorphTopology::build(doc, 0, 1, &ov_swap);
+    assert_eq!(topo_swap.pairs.len(), 2);
+    assert!(
+        topo_swap
+            .pairs
+            .iter()
+            .all(|p| p.origin == MorphPairOrigin::ExplicitPair)
+    );
+
+    // 3. Idempotent self-pair renders byte-identically to plain morph.
+    let ov_self = validate_morph_overrides(
+        doc,
+        0,
+        1,
+        &[],
+        &[MorphPair {
+            from: "a".to_owned(),
+            to: "a".to_owned(),
+        }],
+    )
+    .unwrap();
+    let topo_self = MorphTopology::build(doc, 0, 1, &ov_self);
+    assert!(topo_self.pairs.iter().any(|p| p.from_node == from_id("a")
+        && p.to_node == to_id("a")
+        && p.origin == MorphPairOrigin::ExplicitPair));
+    let plain_mid = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let self_mid = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: vec![MorphPair {
+                        from: "a".to_owned(),
+                        to: "a".to_owned(),
+                    }],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        self_mid.pixels(),
+        plain_mid.pixels(),
+        "idempotent self-pair must render byte-identically to plain morph"
+    );
+
+    // 4. Excluding all shared IDs delegates unconditionally to Fade (byte-identical at p=0.5).
+    let fade_mid = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Fade {},
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let all_excluded_mid = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        all_excluded_mid.pixels(),
+        fade_mid.pixels(),
+        "excluding all shared IDs must delegate byte-identically to Fade"
+    );
+}
+
+#[test]
+fn morph_pair_overrides_scenario_5_node_only_container_exclusion() {
+    use super::morph::{
+        ActorClipResolution, MorphActorMode, MorphPairOrigin, MorphTopology,
+        resolve_actor_clips_for_test, resolve_morph_frame_for_test,
+    };
+    use crate::compiler::emit::frame::{TransitionKind, TransitionSpec};
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let make_page = |page_id: &str, card_left: f64, badge_left: f64, card_color: &str| {
+        json!({
+            "type": "page",
+            "id": page_id,
+            "fill": { "type": "solid", "color": "#ffffff" },
+            "root": {
+                "type": "layer",
+                "children": [
+                    {
+                        "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": card_left },
+                        "node": {
+                            "type": "box",
+                            "id": "card",
+                            "width": 60.0,
+                            "height": 40.0,
+                            "radius": 12.0,
+                            "clip": true,
+                            "fill": { "type": "solid", "color": card_color },
+                            "child": {
+                                "type": "text",
+                                "id": "title",
+                                "textStyle": "body",
+                                "runs": [{ "type": "text", "text": "Hello World Long Title" }]
+                            }
+                        }
+                    },
+                    {
+                        "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                        "node": {
+                            "type": "box",
+                            "width": 220.0,
+                            "height": 60.0,
+                            "child": {
+                                "type": "diagram",
+                                "id": "diag",
+                                "child": {
+                                    "type": "layer",
+                                    "children": [
+                                        {
+                                            "inset": { "top": 5.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                                            "node": {
+                                                "type": "box",
+                                                "anchor": "inner-a",
+                                                "width": 40.0,
+                                                "height": 20.0,
+                                                "fill": { "type": "solid", "color": "#2563eb" }
+                                            }
+                                        },
+                                        {
+                                            "inset": { "top": 5.0, "right": 0.0, "bottom": 0.0, "left": badge_left },
+                                            "node": {
+                                                "type": "box",
+                                                "id": "badge",
+                                                "width": 30.0,
+                                                "height": 20.0,
+                                                "fill": { "type": "solid", "color": "#16a34a" }
+                                            }
+                                        }
+                                    ]
+                                },
+                                "connectors": []
+                            }
+                        }
+                    }
+                ]
+            }
+        })
+    };
+
+    let spec = json!({
+        "defaultPageSize": { "width": 240.0, "height": 150.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            make_page("p1", 10.0, 70.0, "#fee2e2"),
+            make_page("p2", 120.0, 170.0, "#dbeafe")
+        ]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+    let to_id = |name: &str| doc.pages[1].node_by_element_id[name];
+
+    let ov =
+        validate_morph_overrides(doc, 0, 1, &["card".to_owned(), "diag".to_owned()], &[]).unwrap();
+    let topo = MorphTopology::build(doc, 0, 1, &ov);
+
+    // Excluding `card` and `diag` keeps `title` and `badge` matched while dropping `card`, `diag`,
+    // and `diag`'s Phase 2 unnamed anchor `inner-a`.
+    assert_eq!(topo.pairs.len(), 2);
+    assert!(
+        topo.pairs
+            .iter()
+            .all(|p| p.origin == MorphPairOrigin::ExplicitId)
+    );
+    assert!(topo.to_matched.contains(&to_id("title")));
+    assert!(topo.to_matched.contains(&to_id("badge")));
+    assert!(!topo.to_matched.contains(&to_id("card")));
+    assert!(!topo.to_matched.contains(&to_id("diag")));
+
+    let resolved = resolve_morph_frame_for_test(doc, layout, &topo, 0, 1, None, None).unwrap();
+    assert_eq!(
+        resolved.actors_by_to_node[&to_id("badge")].mode,
+        MorphActorMode::VectorBox
+    );
+    assert!(matches!(
+        resolved.actors_by_to_node[&to_id("title")].mode,
+        MorphActorMode::VectorTextDirect | MorphActorMode::VectorTextCrossFade
+    ));
+
+    // `title` still receives unpaired opposing clip continuity from excluded `card(clip: true)`.
+    let clips =
+        resolve_actor_clips_for_test(doc, layout, &resolved, to_id("title"), None, None, 0.5);
+    assert!(
+        matches!(clips, Some(ActorClipResolution::Clips(ref v)) if v.len() == 1),
+        "title must inherit unpaired clip continuity from excluded card, got {clips:?}"
+    );
+
+    // Verify rendered midpoint moves `badge` cleanly midway between x=70+10=80 and x=170+10=180 => x=130..160.
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid = sess
+        .render_transition(
+            &PageSelector::Id("p1".to_owned()),
+            &PageSelector::Id("p2".to_owned()),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: vec!["card".to_owned(), "diag".to_owned()],
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let idx = (85 * mid.width() + 145) as usize * 4;
+    let badge_px = [
+        mid.pixels()[idx],
+        mid.pixels()[idx + 1],
+        mid.pixels()[idx + 2],
+        mid.pixels()[idx + 3],
+    ];
+    assert!(
+        badge_px[1] > 140 && badge_px[0] < 40,
+        "badge should morph cleanly at midpoint x=145, y=85 despite excluded diag, got {badge_px:?}"
+    );
+}
+
+#[test]
+fn morph_pair_overrides_scenario_6_same_page_asymmetric_ancestor_descendant_and_cross_boundary() {
+    use crate::compiler::emit::frame::{TransitionKind, TransitionSpec};
+    use crate::compiler::layout::{LaidOutConnector, LaidOutNodeKind};
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let diagram_layer = json!({
+        "inset": { "top": 95.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+        "node": {
+            "type": "box",
+            "width": 300.0,
+            "height": 115.0,
+            "child": {
+                "type": "diagram",
+                "id": "d",
+                "child": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 8.0, "right": 0.0, "bottom": 0.0, "left": 8.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "da",
+                                "anchor": "da",
+                                "width": 40.0,
+                                "height": 24.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 8.0, "right": 0.0, "bottom": 0.0, "left": 240.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "db",
+                                "anchor": "db",
+                                "width": 40.0,
+                                "height": 24.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 8.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 40.0,
+                                "height": 24.0,
+                                "fill": { "type": "solid", "color": "#16a34a" }
+                            }
+                        }
+                    ]
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "da", "side": "right" },
+                    "to": { "anchor": "db", "side": "left" },
+                    "route": { "type": "straight" },
+                    "stroke": { "weight": 2.0, "color": "#111827" },
+                    "labels": [
+                        {
+                            "at": 0.2,
+                            "offset": { "x": 0.0, "y": 16.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "la",
+                                "width": 24.0,
+                                "height": 14.0,
+                                "fill": { "type": "solid", "color": "#f97316" }
+                            }
+                        },
+                        {
+                            "at": 0.5,
+                            "offset": { "x": 0.0, "y": 16.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "lb",
+                                "width": 24.0,
+                                "height": 14.0,
+                                "fill": { "type": "solid", "color": "#06b6d4" }
+                            }
+                        },
+                        {
+                            "at": 0.8,
+                            "offset": { "x": 0.0, "y": 16.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 24.0,
+                                "height": 14.0,
+                                "fill": { "type": "solid", "color": "#10b981" }
+                            }
+                        }
+                    ]
+                }]
+            }
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 9.0, "weight": 400, "leading": 12.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "fill": { "type": "solid", "color": "#ffffff" },
+            "root": {
+                "type": "layer",
+                "children": [
+                    // Static chrome unnamed green bar at top (y=6..20, x=10..310).
+                    {
+                        "inset": { "top": 6.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                        "node": {
+                            "type": "box",
+                            "width": 300.0,
+                            "height": 14.0,
+                            "fill": { "type": "solid", "color": "#16a34a" }
+                        }
+                    },
+                    // Top-level boxes `a` (red, x=10..50, y=30..60) and `b` (blue, x=120..160, y=30..60).
+                    {
+                        "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "a",
+                            "width": 40.0,
+                            "height": 30.0,
+                            "fill": { "type": "solid", "color": "#dc2626" }
+                        }
+                    },
+                    {
+                        "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "b",
+                            "width": 40.0,
+                            "height": 30.0,
+                            "fill": { "type": "solid", "color": "#2563eb" }
+                        }
+                    },
+                    // Nested outer(clip:true) (yellow, x=200..300, y=30..80) wrapping inner (purple, x=220..260, y=45..65).
+                    {
+                        "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "outer",
+                            "width": 100.0,
+                            "height": 50.0,
+                            "clip": true,
+                            "padding": { "top": 15.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "fill": { "type": "solid", "color": "#eab308" },
+                            "child": {
+                                "type": "box",
+                                "id": "inner",
+                                "width": 40.0,
+                                "height": 20.0,
+                                "fill": { "type": "solid", "color": "#9333ea" }
+                            }
+                        }
+                    },
+                    diagram_layer
+                ]
+            }
+        }]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let p1 = PageSelector::Id("p1".to_owned());
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+    let pixel = |frame: &crate::compiler::emit::RasterFrame, x: u32, y: u32| -> [u8; 4] {
+        let idx = (y * frame.width() + x) as usize * 4;
+        [
+            frame.pixels()[idx],
+            frame.pixels()[idx + 1],
+            frame.pixels()[idx + 2],
+            frame.pixels()[idx + 3],
+        ]
+    };
+
+    let mut base_sess = compiled.raster_session(&opts).unwrap();
+    let resting = base_sess.render_frame(&p1, None).unwrap();
+    let hdr_rest = pixel(&resting, 150, 12);
+    let ds_rest = pixel(&resting, 30, 187);
+    let a_rest = pixel(&resting, 30, 45);
+    let b_rest = pixel(&resting, 140, 45);
+    let outer_edge_rest = pixel(&resting, 205, 35);
+    let da_rest = pixel(&resting, 35, 115);
+    let db_rest = pixel(&resting, 270, 115);
+
+    // Find exact pixel center of unnamed static label `lc` from diagram layout.
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+    let d_id = doc.pages[0].node_by_element_id["d"];
+    let LaidOutNodeKind::Diagram(ld) = &layout.node(d_id).unwrap().kind else {
+        panic!("expected laid out diagram");
+    };
+    let LaidOutConnector::Edge { label_nodes, .. } = &ld.connectors[0] else {
+        panic!("expected edge connector");
+    };
+    let la_rect = layout.node(label_nodes[0]).unwrap().rect;
+    let lb_rect = layout.node(label_nodes[1]).unwrap().rect;
+    let lc_rect = layout.node(label_nodes[2]).unwrap().rect;
+    let center_of = |r: Rect| -> (u32, u32) {
+        (
+            (r.x().get() + r.width().get() * 0.5).round() as u32,
+            (r.y().get() + r.height().get() * 0.5).round() as u32,
+        )
+    };
+    let (la_cx, la_cy) = center_of(la_rect);
+    let (lb_cx, lb_cy) = center_of(lb_rect);
+    let (lc_cx, lc_cy) = center_of(lc_rect);
+    let lc_rest = pixel(&resting, lc_cx, lc_cy);
+    let la_rest = pixel(&resting, la_cx, la_cy);
+    let lb_rest = pixel(&resting, lb_cx, lb_cy);
+
+    let run_case = |pairs: Vec<MorphPair>, expect_zero_full_scratch: bool| {
+        let mut sess = compiled.raster_session(&opts).unwrap();
+        let make_tr = |progress: f32| TransitionSpec {
+            kind: TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: pairs.clone(),
+            },
+            progress,
+            from_state: None,
+            to_state: None,
+        };
+        let f0 = sess.render_transition(&p1, &p1, &make_tr(0.0)).unwrap();
+        let f1 = sess.render_transition(&p1, &p1, &make_tr(1.0)).unwrap();
+        assert_eq!(f0.pixels(), resting.pixels(), "p=0.0 must be byte-exact");
+        assert_eq!(f1.pixels(), resting.pixels(), "p=1.0 must be byte-exact");
+
+        let mid = sess.render_transition(&p1, &p1, &make_tr(0.5)).unwrap();
+        if expect_zero_full_scratch {
+            assert_eq!(
+                sess.transition_scratch_allocated(),
+                (false, false),
+                "expected zero full-canvas transition scratch allocation for pairs={pairs:?}"
+            );
+        }
+        assert_eq!(
+            pixel(&mid, 150, 12),
+            hdr_rest,
+            "static chrome hdr must stay blink-free for pairs={pairs:?}"
+        );
+        assert_eq!(
+            pixel(&mid, 30, 187),
+            ds_rest,
+            "static diagram sibling ds must stay blink-free for pairs={pairs:?}"
+        );
+        assert_eq!(
+            pixel(&mid, lc_cx, lc_cy),
+            lc_rest,
+            "static diagram label lc must stay blink-free for pairs={pairs:?}"
+        );
+        mid
+    };
+
+    // 1. Top-level asymmetric `a -> b`: unmatched `a` fades 0->1 (blended with white, != full red),
+    //    unmatched `b` fades 1->0 (blended with white, != full blue).
+    let mid_ab = run_case(
+        vec![MorphPair {
+            from: "a".to_owned(),
+            to: "b".to_owned(),
+        }],
+        false,
+    );
+    let a_at_mid = pixel(&mid_ab, 30, 45);
+    let b_at_mid = pixel(&mid_ab, 140, 45);
+    assert_ne!(
+        a_at_mid, a_rest,
+        "unmatched entering a must fade (~50%), not paint opaque 1.0"
+    );
+    assert!(
+        a_at_mid[0] > 200 && a_at_mid[1] > 100,
+        "entering a should be ~50% red over white, got {a_at_mid:?}"
+    );
+    assert_ne!(
+        b_at_mid, b_rest,
+        "unmatched exiting b must fade (~50%), not paint opaque 1.0"
+    );
+    assert!(
+        b_at_mid[2] > 200 && b_at_mid[0] > 100,
+        "exiting b should be ~50% blue over white, got {b_at_mid:?}"
+    );
+
+    // 2. Top-level symmetric swap `a <-> b`: zero full-canvas transition scratch allocation!
+    let _mid_swap = run_case(
+        vec![
+            MorphPair {
+                from: "a".to_owned(),
+                to: "b".to_owned(),
+            },
+            MorphPair {
+                from: "b".to_owned(),
+                to: "a".to_owned(),
+            },
+        ],
+        true,
+    );
+
+    // 3. Ancestor-descendant `outer -> inner` and reverse `inner -> outer`.
+    let mid_oi = run_case(
+        vec![MorphPair {
+            from: "outer".to_owned(),
+            to: "inner".to_owned(),
+        }],
+        false,
+    );
+    assert_ne!(
+        pixel(&mid_oi, 205, 35),
+        outer_edge_rest,
+        "outer->inner unmatched outer corner must fade, not double-paint opaque 1.0"
+    );
+    let mid_io = run_case(
+        vec![MorphPair {
+            from: "inner".to_owned(),
+            to: "outer".to_owned(),
+        }],
+        false,
+    );
+    assert_ne!(
+        pixel(&mid_io, 205, 35),
+        outer_edge_rest,
+        "inner->outer unmatched outer corner must fade, not double-paint opaque 1.0"
+    );
+
+    // 4. Inside diagram `d`: asymmetric `da -> db` and `la -> lb` stay zero full-canvas scratch!
+    let mid_dadb = run_case(
+        vec![MorphPair {
+            from: "da".to_owned(),
+            to: "db".to_owned(),
+        }],
+        true,
+    );
+    assert_ne!(
+        pixel(&mid_dadb, 35, 115),
+        da_rest,
+        "unmatched entering da inside d must fade (~50%), not paint opaque 1.0"
+    );
+    assert_ne!(
+        pixel(&mid_dadb, 270, 115),
+        db_rest,
+        "unmatched exiting db inside d must fade (~50%), not paint opaque 1.0"
+    );
+
+    let mid_lalb = run_case(
+        vec![MorphPair {
+            from: "la".to_owned(),
+            to: "lb".to_owned(),
+        }],
+        true,
+    );
+    assert_ne!(
+        pixel(&mid_lalb, la_cx, la_cy),
+        la_rest,
+        "unmatched entering la inside d must fade (~50%), not paint opaque 1.0"
+    );
+    assert_ne!(
+        pixel(&mid_lalb, lb_cx, lb_cy),
+        lb_rest,
+        "unmatched exiting lb inside d must fade (~50%), not paint opaque 1.0"
+    );
+
+    // 5. Cross-boundary `da -> a` and `a -> la`.
+    let mid_da_a = run_case(
+        vec![MorphPair {
+            from: "da".to_owned(),
+            to: "a".to_owned(),
+        }],
+        false,
+    );
+    assert_ne!(
+        pixel(&mid_da_a, 35, 115),
+        da_rest,
+        "cross-boundary da->a entering da must fade cleanly"
+    );
+    assert_ne!(
+        pixel(&mid_da_a, 30, 45),
+        a_rest,
+        "cross-boundary da->a exiting a must fade cleanly"
+    );
+
+    let mid_a_la = run_case(
+        vec![MorphPair {
+            from: "a".to_owned(),
+            to: "la".to_owned(),
+        }],
+        false,
+    );
+    assert_ne!(
+        pixel(&mid_a_la, 30, 45),
+        a_rest,
+        "cross-boundary a->la entering a must fade cleanly"
+    );
+    assert_ne!(
+        pixel(&mid_a_la, la_cx, la_cy),
+        la_rest,
+        "cross-boundary a->la exiting la must fade cleanly"
+    );
+}
+
+#[test]
+fn morph_pair_overrides_scenario_7_canonical_cache_hit_isolation_boundary_and_fifo_cap() {
+    use crate::compiler::emit::frame::{TransitionKind, TransitionSpec};
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let make_children = |shift: f64| -> Vec<Value> {
+        (0..9)
+            .map(|i| {
+                json!({
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 5.0 + (i as f64) * 20.0 + shift },
+                    "node": {
+                        "type": "box",
+                        "id": format!("n{i}"),
+                        "width": 16.0,
+                        "height": 16.0,
+                        "fill": { "type": "solid", "color": if i % 2 == 0 { "#dc2626" } else { "#2563eb" } }
+                    }
+                })
+            })
+            .collect()
+    };
+    let spec = json!({
+        "defaultPageSize": { "width": 220.0, "height": 60.0 },
+        "themes": {
+            "light": {
+                "colors": { "ink": "#111827" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                },
+                "tableStyles": {}
+            }
+        },
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "p1", "fill": { "type": "solid", "color": "#ffffff" }, "root": { "type": "layer", "children": make_children(0.0) } },
+            { "type": "page", "id": "p2", "fill": { "type": "solid", "color": "#ffffff" }, "root": { "type": "layer", "children": make_children(12.0) } }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let p1 = PageSelector::Id("p1".to_owned());
+    let p2 = PageSelector::Id("p2".to_owned());
+
+    // 1. Boundary progress (0.0 and 1.0) never pollutes morph_topologies cache.
+    for progress in [0.0_f32, 1.0_f32] {
+        let _ = sess
+            .render_transition(
+                &p1,
+                &p2,
+                &TransitionSpec {
+                    kind: TransitionKind::Morph {
+                        exclude: vec!["n0".to_owned()],
+                        pairs: Vec::new(),
+                    },
+                    progress,
+                    from_state: None,
+                    to_state: None,
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(sess.morph_topology_cache_len(), 0);
+
+    // 2. Permuted exclude order hits same canonical cache entry and produces byte-identical frames.
+    let f_ex_1 = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: vec!["n0".to_owned(), "n1".to_owned()],
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sess.morph_topology_cache_len(), 1);
+    let f_ex_2 = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: vec!["n1".to_owned(), "n0".to_owned()],
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sess.morph_topology_cache_len(), 1);
+    assert_eq!(f_ex_1.pixels(), f_ex_2.pixels());
+
+    // 3. Permuted pairs order hits same canonical cache entry and produces byte-identical frames.
+    let f_pr_1 = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: vec![
+                        MorphPair {
+                            from: "n2".to_owned(),
+                            to: "n3".to_owned(),
+                        },
+                        MorphPair {
+                            from: "n4".to_owned(),
+                            to: "n5".to_owned(),
+                        },
+                    ],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sess.morph_topology_cache_len(), 2);
+    let f_pr_2 = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: vec![
+                        MorphPair {
+                            from: "n4".to_owned(),
+                            to: "n5".to_owned(),
+                        },
+                        MorphPair {
+                            from: "n2".to_owned(),
+                            to: "n3".to_owned(),
+                        },
+                    ],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sess.morph_topology_cache_len(), 2);
+    assert_eq!(f_pr_1.pixels(), f_pr_2.pixels());
+
+    // 4. Distinct override set creates distinct cache entry and renders distinct pixels (no stale reuse).
+    let f_distinct = sess
+        .render_transition(
+            &p1,
+            &p2,
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: vec!["n0".to_owned()],
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(sess.morph_topology_cache_len(), 3);
+    assert_ne!(f_distinct.pixels(), f_ex_1.pixels());
+
+    // 5. FIFO cap bounds cache strictly at 256 entries across 265 distinct keys.
+    for mask in 1_u32..=265 {
+        let mut exclude = Vec::new();
+        for bit in 0..9_u32 {
+            if (mask & (1 << bit)) != 0 {
+                exclude.push(format!("n{bit}"));
+            }
+        }
+        let _ = sess
+            .render_transition(
+                &p1,
+                &p2,
+                &TransitionSpec {
+                    kind: TransitionKind::Morph {
+                        exclude,
+                        pairs: Vec::new(),
+                    },
+                    progress: 0.5,
+                    from_state: None,
+                    to_state: None,
+                },
+            )
+            .unwrap();
+        assert!(sess.morph_topology_cache_len() <= 256);
+    }
+    assert_eq!(sess.morph_topology_cache_len(), 256);
 }

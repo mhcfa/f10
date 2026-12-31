@@ -5084,5 +5084,82 @@ describe("xyLines end-to-end compile, PDF/PPTX/PNG emit, and full video choreogr
       expect(Buffer.from(chartMidFrame.data).equals(Buffer.from(chartFromRest.data))).toBe(false);
       expect(Buffer.from(chartMidFrame.data).equals(Buffer.from(chartToRest.data))).toBe(false);
     }
+
+    // 5. End-to-end morph pair overrides (`exclude` + `pairs`) through solveVideoTimeline -> WASM RasterSession (Scenario 10):
+    //    (a) `vec-a` -> `vec-b` excluding `m-card` produces a distinct transition frame from plain morph;
+    //    (b) `vec-a` -> `disjoint` pairing `m-card -> only-disjoint` cleanly resolves with zero warnings and differs from Fade.
+    const ovSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "vec-a",
+          transition: {
+            type: "morph",
+            durationSec: 0.6,
+            exclude: ["m-card"],
+            pairs: [{ from: "m-title", to: "m-title" }],
+          },
+          beats: [{ durationSec: 0.4, pauseAfter: 0.6 }],
+        }),
+        scene({ pageId: "vec-b", beats: [{ durationSec: 0.4 }] }),
+      ],
+    });
+    const ovAudit = auditVideoTimeline({ storyboard: ovSb, targets, video });
+    expect(ovAudit.hasErrors).toBe(false);
+    expect(ovAudit.warningCount).toBe(0);
+    const ovTl = solveVideoTimeline({ storyboard: ovSb, targets, video });
+    const ovMidRun = ovTl.renderPlan.filter((r) => r.unit.type === "transition")[3];
+    expect(ovMidRun?.unit.type).toBe("transition");
+    if (ovMidRun?.unit.type === "transition" && midVecRun?.unit.type === "transition") {
+      expect(ovMidRun.unit.transition.kind).toEqual({
+        type: "morph",
+        exclude: ["m-card"],
+        pairs: [{ from: "m-title", to: "m-title" }],
+      });
+      const ovFrame = session.renderTransition(
+        ovMidRun.unit.fromPage,
+        ovMidRun.unit.toPage,
+        ovMidRun.unit.transition,
+      );
+      const plainFrame = session.renderTransition(
+        midVecRun.unit.fromPage,
+        midVecRun.unit.toPage,
+        midVecRun.unit.transition,
+      );
+      expect(Buffer.from(ovFrame.data).equals(Buffer.from(plainFrame.data))).toBe(false);
+    }
+
+    const crossDisjointSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "vec-a",
+          transition: {
+            type: "morph",
+            durationSec: 0.6,
+            pairs: [{ from: "m-card", to: "only-disjoint" }],
+          },
+          beats: [{ durationSec: 0.4, pauseAfter: 0.6 }],
+        }),
+        scene({ pageId: "disjoint", beats: [{ durationSec: 0.4 }] }),
+      ],
+    });
+    const crossAudit = auditVideoTimeline({ storyboard: crossDisjointSb, targets, video });
+    expect(crossAudit.hasErrors).toBe(false);
+    expect(crossAudit.warningCount).toBe(0);
+    const crossTl = solveVideoTimeline({ storyboard: crossDisjointSb, targets, video });
+    const crossMidRun = crossTl.renderPlan.filter((r) => r.unit.type === "transition")[3];
+    expect(crossMidRun?.unit.type).toBe("transition");
+    if (crossMidRun?.unit.type === "transition") {
+      const crossFrame = session.renderTransition(
+        crossMidRun.unit.fromPage,
+        crossMidRun.unit.toPage,
+        crossMidRun.unit.transition,
+      );
+      const fadeFrame = session.renderTransition(
+        crossMidRun.unit.fromPage,
+        crossMidRun.unit.toPage,
+        { kind: { type: "fade" }, progress: crossMidRun.unit.transition.progress },
+      );
+      expect(Buffer.from(crossFrame.data).equals(Buffer.from(fadeFrame.data))).toBe(false);
+    }
   });
 });

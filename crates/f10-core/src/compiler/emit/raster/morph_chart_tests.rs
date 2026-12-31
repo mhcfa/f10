@@ -16,9 +16,9 @@ use crate::charts::{
 };
 use crate::compile;
 use crate::compiler::emit::frame::{
-    FrameState, FrameTarget, StrokeReveal, TargetOverride, Transform2D, TransitionKind,
-    TransitionSpec, ValidatedChartOverrides, ValidatedTargetOverride, WipeBounds, WipeReveal,
-    validate_frame_state,
+    FrameState, FrameTarget, MorphPair, StrokeReveal, TargetOverride, Transform2D, TransitionKind,
+    TransitionSpec, ValidatedChartOverrides, ValidatedMorphOverrides, ValidatedTargetOverride,
+    WipeBounds, WipeReveal, validate_frame_state,
 };
 use crate::compiler::emit::raster::morph::{
     MorphActorMode, MorphTopology, resolve_morph_frame_for_test,
@@ -231,7 +231,7 @@ fn morph_actor_mode_for(
 ) -> MorphActorMode {
     let doc = compiled.doc();
     let layout = compiled.layout();
-    let topology = MorphTopology::build(doc, from_idx, to_idx);
+    let topology = MorphTopology::build(doc, from_idx, to_idx, &ValidatedMorphOverrides::default());
     let from_sz = doc.pages[from_idx].size;
     let to_sz = doc.pages[to_idx].size;
     let vf = from_state.map(|st| {
@@ -835,7 +835,10 @@ fn scenario1_outer_node_opacity_clip_box_subtarget_translation_and_mask_pool_zer
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.0,
                 from_state: Some(from_state.clone()),
                 to_state: Some(to_state.clone()),
@@ -847,7 +850,10 @@ fn scenario1_outer_node_opacity_clip_box_subtarget_translation_and_mask_pool_zer
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.001,
                 from_state: Some(from_state.clone()),
                 to_state: Some(to_state.clone()),
@@ -859,7 +865,10 @@ fn scenario1_outer_node_opacity_clip_box_subtarget_translation_and_mask_pool_zer
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(from_state.clone()),
                 to_state: Some(to_state.clone()),
@@ -872,7 +881,10 @@ fn scenario1_outer_node_opacity_clip_box_subtarget_translation_and_mask_pool_zer
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.999,
                 from_state: Some(from_state.clone()),
                 to_state: Some(to_state.clone()),
@@ -884,7 +896,10 @@ fn scenario1_outer_node_opacity_clip_box_subtarget_translation_and_mask_pool_zer
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: Some(from_state),
                 to_state: Some(to_state),
@@ -1106,7 +1121,10 @@ fn scenario2_bar_rank_reorder_midpoint_rect_solid_chrome_and_corner_legend_zorde
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(hide_bar_labels),
                 to_state: None,
@@ -1148,7 +1166,10 @@ fn scenario2_bar_rank_reorder_midpoint_rect_solid_chrome_and_corner_legend_zorde
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1304,7 +1325,10 @@ fn scenario2_bar_rank_reorder_midpoint_rect_solid_chrome_and_corner_legend_zorde
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(lg_ov.clone()),
                 to_state: Some(lg_ov),
@@ -1395,7 +1419,10 @@ fn scenario2_bar_rank_reorder_midpoint_rect_solid_chrome_and_corner_legend_zorde
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1502,7 +1529,10 @@ fn scenario3_grouped_to_stacked_bars_vertical_and_horizontal() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1592,7 +1622,10 @@ fn scenario3_grouped_to_stacked_bars_vertical_and_horizontal() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1662,7 +1695,10 @@ fn scenario3_variance_bridge_and_football_field_diverging_and_dumbbell() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1787,7 +1823,10 @@ fn scenario3_variance_bridge_and_football_field_diverging_and_dumbbell() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1910,7 +1949,10 @@ fn scenario3_variance_bridge_and_football_field_diverging_and_dumbbell() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2098,7 +2140,10 @@ fn scenario4_stacked_area_equal_and_differing_categories_plus_beat0_wipe_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2159,7 +2204,10 @@ fn scenario4_stacked_area_equal_and_differing_categories_plus_beat0_wipe_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2224,7 +2272,10 @@ fn scenario4_stacked_area_equal_and_differing_categories_plus_beat0_wipe_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: Some(wipe_zero_to.clone()),
@@ -2236,7 +2287,10 @@ fn scenario4_stacked_area_equal_and_differing_categories_plus_beat0_wipe_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.99,
                 from_state: None,
                 to_state: Some(wipe_zero_to.clone()),
@@ -2248,7 +2302,10 @@ fn scenario4_stacked_area_equal_and_differing_categories_plus_beat0_wipe_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: None,
                 to_state: Some(wipe_zero_to),
@@ -2421,7 +2478,10 @@ fn scenario5_scatter_to_bubble_and_triangle_up_to_down_non_collapse() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2474,7 +2534,10 @@ fn scenario5_scatter_to_bubble_and_triangle_up_to_down_non_collapse() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2533,7 +2596,10 @@ fn scenario5_bar_to_lollipop_and_lollipop_to_lollipop() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2597,7 +2663,10 @@ fn scenario5_bar_to_lollipop_and_lollipop_to_lollipop() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2746,7 +2815,10 @@ fn scenario6_line_series_emphasis_style_breaks_markers_and_stroke_reveal_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2929,7 +3001,10 @@ fn scenario6_line_series_emphasis_style_breaks_markers_and_stroke_reveal_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -3050,7 +3125,10 @@ fn scenario6_line_series_emphasis_style_breaks_markers_and_stroke_reveal_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.99,
                 from_state: None,
                 to_state: Some(sr_zero.clone()),
@@ -3062,7 +3140,10 @@ fn scenario6_line_series_emphasis_style_breaks_markers_and_stroke_reveal_zero() 
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: None,
                 to_state: Some(sr_zero),
@@ -3157,7 +3238,10 @@ fn scenario7_treemap_and_grouped_treemap_squarified_and_columns() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -3230,7 +3314,10 @@ fn scenario7_treemap_and_grouped_treemap_squarified_and_columns() {
                 &page_id("p1"),
                 &page_id("p2"),
                 &TransitionSpec {
-                    kind: TransitionKind::Morph {},
+                    kind: TransitionKind::Morph {
+                        exclude: Vec::new(),
+                        pairs: Vec::new(),
+                    },
                     progress: 0.5,
                     from_state: None,
                     to_state: None,
@@ -3332,7 +3419,10 @@ fn scenario7_sankey_ribbons_and_virtual_sankey_stage_override() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -3344,7 +3434,10 @@ fn scenario7_sankey_ribbons_and_virtual_sankey_stage_override() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: Some(hide_stage1.clone()),
@@ -3356,7 +3449,10 @@ fn scenario7_sankey_ribbons_and_virtual_sankey_stage_override() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.99,
                 from_state: None,
                 to_state: Some(hide_stage1.clone()),
@@ -3368,7 +3464,10 @@ fn scenario7_sankey_ribbons_and_virtual_sankey_stage_override() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: None,
                 to_state: Some(hide_stage1),
@@ -3487,7 +3586,10 @@ fn scenario7_pie_to_donut_wedges_and_single_slice_hollow_donut() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -3541,7 +3643,10 @@ fn scenario7_pie_to_donut_wedges_and_single_slice_hollow_donut() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -3591,7 +3696,10 @@ fn scenario7_pie_to_donut_wedges_and_single_slice_hollow_donut() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -3712,7 +3820,10 @@ fn scenario8_marks_matching_callout_zorder_and_duplicate_unlabeled_marks() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -3910,7 +4021,10 @@ fn scenario8_marks_matching_callout_zorder_and_duplicate_unlabeled_marks() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(shift_for(cb_rect_a, gx_a, gy_a)),
                 to_state: Some(shift_for(cb_rect_b, gx_b, gy_b)),
@@ -3965,7 +4079,10 @@ fn scenario8_marks_matching_callout_zorder_and_duplicate_unlabeled_marks() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -4081,7 +4198,10 @@ fn scenario8_xy_chart_marks_matching_zorder_and_duplicate_unlabeled_fallback() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -4300,7 +4420,10 @@ fn scenario8_xy_chart_marks_matching_zorder_and_duplicate_unlabeled_fallback() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -4397,7 +4520,10 @@ fn scenario8_xy_chart_marks_matching_zorder_and_duplicate_unlabeled_fallback() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -4501,7 +4627,10 @@ fn scenario8_dimmed_highlight_continuity_without_fill_stroke_bleed() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.0,
                 from_state: Some(from_hi.clone()),
                 to_state: None,
@@ -4513,7 +4642,10 @@ fn scenario8_dimmed_highlight_continuity_without_fill_stroke_bleed() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.01,
                 from_state: Some(from_hi.clone()),
                 to_state: None,
@@ -4525,7 +4657,10 @@ fn scenario8_dimmed_highlight_continuity_without_fill_stroke_bleed() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(from_hi.clone()),
                 to_state: None,
@@ -4537,7 +4672,10 @@ fn scenario8_dimmed_highlight_continuity_without_fill_stroke_bleed() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.99,
                 from_state: Some(from_hi.clone()),
                 to_state: None,
@@ -4549,7 +4687,10 @@ fn scenario8_dimmed_highlight_continuity_without_fill_stroke_bleed() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: Some(from_hi),
                 to_state: None,
@@ -4690,7 +4831,10 @@ fn scenario8_clip_rect_disjoint_both_clipped_edge_cropped_and_one_sided() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -4791,7 +4935,10 @@ fn scenario8_clip_rect_disjoint_both_clipped_edge_cropped_and_one_sided() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -4862,7 +5009,10 @@ fn scenario8_clip_rect_disjoint_both_clipped_edge_cropped_and_one_sided() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.01,
                 from_state: None,
                 to_state: None,
@@ -4927,7 +5077,10 @@ fn scenario8_duplicate_labels_unlabeled_xy_vs_same_page_stability() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -4985,7 +5138,10 @@ fn scenario8_duplicate_labels_unlabeled_xy_vs_same_page_stability() {
             &page_id("p1"),
             &page_id("p1"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(hi_anchor),
                 to_state: None,
@@ -5092,7 +5248,10 @@ fn scenario8_duplicate_labels_unlabeled_xy_vs_same_page_stability() {
             &page_id("p1"),
             &page_id("p1"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(zoom_from_state),
                 to_state: Some(zoom_rest_state),
@@ -5148,7 +5307,10 @@ fn scenario8_duplicate_labels_unlabeled_xy_vs_same_page_stability() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -5219,7 +5381,10 @@ fn scenario8_labels_direct_vs_crossfade_and_anchor_enter_exit_with_subtarget_tra
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -5232,7 +5397,10 @@ fn scenario8_labels_direct_vs_crossfade_and_anchor_enter_exit_with_subtarget_tra
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.35,
                 from_state: None,
                 to_state: None,
@@ -5424,7 +5592,10 @@ fn scenario8_labels_direct_vs_crossfade_and_anchor_enter_exit_with_subtarget_tra
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: Some(sub_shift),
@@ -5501,7 +5672,10 @@ fn scenario8_labels_direct_vs_crossfade_and_anchor_enter_exit_with_subtarget_tra
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -5580,7 +5754,10 @@ fn scenario8_labels_direct_vs_crossfade_and_anchor_enter_exit_with_subtarget_tra
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -5658,7 +5835,10 @@ fn scenario8_labels_direct_vs_crossfade_and_anchor_enter_exit_with_subtarget_tra
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -5749,7 +5929,10 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.0,
                 from_state: None,
                 to_state: None,
@@ -5761,7 +5944,10 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: None,
                 to_state: None,
@@ -5776,7 +5962,10 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -5852,7 +6041,10 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -5919,7 +6111,10 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.01,
                 from_state: None,
                 to_state: None,
@@ -6007,7 +6202,10 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -6070,7 +6268,10 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -6112,7 +6313,10 @@ fn inc5_scenario2_cross_family_bar_pie_donut_and_treemap_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -6397,7 +6601,10 @@ fn inc5_scenario3_bar_scatter_bubble_and_bar_lollipop_contour_morphing() {
                 &page_id("p1"),
                 &page_id("p2"),
                 &TransitionSpec {
-                    kind: TransitionKind::Morph {},
+                    kind: TransitionKind::Morph {
+                        exclude: Vec::new(),
+                        pairs: Vec::new(),
+                    },
                     progress: 0.5,
                     from_state: None,
                     to_state: None,
@@ -6472,7 +6679,10 @@ fn inc5_scenario3_bar_scatter_bubble_and_bar_lollipop_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -6539,7 +6749,10 @@ fn inc5_scenario3_bar_scatter_bubble_and_bar_lollipop_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -6621,7 +6834,10 @@ fn inc5_scenario3_bar_scatter_bubble_and_bar_lollipop_contour_morphing() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -6827,7 +7043,10 @@ fn inc5_scenario4_hollow_single_slice_donut_non_collapse_guard() {
                 &page_id("p1"),
                 &page_id("p2"),
                 &TransitionSpec {
-                    kind: TransitionKind::Morph {},
+                    kind: TransitionKind::Morph {
+                        exclude: Vec::new(),
+                        pairs: Vec::new(),
+                    },
                     progress: 0.5,
                     from_state: None,
                     to_state: None,
@@ -7006,7 +7225,10 @@ fn unmatched_stack_category_separators_avoid_baseline_collapse_and_midflight_gho
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.0,
                 from_state: None,
                 to_state: None,
@@ -7018,7 +7240,10 @@ fn unmatched_stack_category_separators_avoid_baseline_collapse_and_midflight_gho
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: None,
                 to_state: None,
@@ -7035,7 +7260,10 @@ fn unmatched_stack_category_separators_avoid_baseline_collapse_and_midflight_gho
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -7061,7 +7289,10 @@ fn unmatched_stack_category_separators_avoid_baseline_collapse_and_midflight_gho
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.10,
                 from_state: None,
                 to_state: None,
@@ -7189,7 +7420,10 @@ fn unmatched_stack_category_separators_avoid_baseline_collapse_and_midflight_gho
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.93,
                 from_state: None,
                 to_state: None,
@@ -7348,7 +7582,10 @@ fn unmatched_donut_leaders_and_callout_arrows_use_early_exit_and_late_enter() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -7374,7 +7611,10 @@ fn unmatched_donut_leaders_and_callout_arrows_use_early_exit_and_late_enter() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.85,
                 from_state: None,
                 to_state: None,
@@ -7401,7 +7641,10 @@ fn unmatched_donut_leaders_and_callout_arrows_use_early_exit_and_late_enter() {
             &page_id("p2"),
             &page_id("p1"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.15,
                 from_state: None,
                 to_state: None,
@@ -7425,7 +7668,10 @@ fn unmatched_donut_leaders_and_callout_arrows_use_early_exit_and_late_enter() {
             &page_id("p2"),
             &page_id("p1"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -7473,5 +7719,127 @@ fn unmatched_donut_leaders_and_callout_arrows_use_early_exit_and_late_enter() {
     assert_eq!(
         mid_callout_green, 0,
         "exiting green callout near ({cx},{cy}) must finish exiting before p=0.5 (got {mid_callout_green} green px)"
+    );
+}
+
+#[test]
+fn morph_pair_overrides_scenario_4_cross_id_chart_morph() {
+    use crate::compiler::emit::frame::validate_morph_overrides;
+    use crate::compiler::emit::raster::morph::MorphPairOrigin;
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let make_chart = |id: &str, v0: f64, v1: f64, color: &str| {
+        json!({
+            "type": "box",
+            "width": 260.0,
+            "height": 180.0,
+            "child": {
+                "type": "chart",
+                "id": id,
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Q1", "Q2"],
+                    "values": [v0, v1],
+                    "actualColor": color,
+                    "yLim": [0.0, 100.0],
+                    "showValues": false
+                }
+            }
+        })
+    };
+
+    // Document A: distinct chart IDs (`rev-2024` -> `rev-2030`) paired explicitly.
+    let spec_cross = json!({
+        "defaultPageSize": { "width": 280.0, "height": 200.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "p1", "fill": { "type": "solid", "color": "#ffffff" }, "root": make_chart("rev-2024", 20.0, 40.0, "#dc2626") },
+            { "type": "page", "id": "p2", "fill": { "type": "solid", "color": "#ffffff" }, "root": make_chart("rev-2030", 80.0, 90.0, "#2563eb") }
+        ]
+    });
+    // Document B: identical chart ID (`rev`) for byte-exact semantic chart morph reference.
+    let spec_same = json!({
+        "defaultPageSize": { "width": 280.0, "height": 200.0 },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "p1", "fill": { "type": "solid", "color": "#ffffff" }, "root": make_chart("rev", 20.0, 40.0, "#dc2626") },
+            { "type": "page", "id": "p2", "fill": { "type": "solid", "color": "#ffffff" }, "root": make_chart("rev", 80.0, 90.0, "#2563eb") }
+        ]
+    });
+
+    let comp_cross = compile(&spec_cross.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_cross.has_errors(), "{:?}", comp_cross.diagnostics());
+    let comp_same = compile(&spec_same.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_same.has_errors(), "{:?}", comp_same.diagnostics());
+
+    let doc = comp_cross.doc();
+    let layout = comp_cross.layout();
+    let ov = validate_morph_overrides(
+        doc,
+        0,
+        1,
+        &[],
+        &[MorphPair {
+            from: "rev-2024".to_owned(),
+            to: "rev-2030".to_owned(),
+        }],
+    )
+    .unwrap();
+    let topo = MorphTopology::build(doc, 0, 1, &ov);
+    assert_eq!(topo.pairs.len(), 1);
+    assert_eq!(topo.pairs[0].origin, MorphPairOrigin::ExplicitPair);
+    let resolved = resolve_morph_frame_for_test(doc, layout, &topo, 0, 1, None, None).unwrap();
+    let to_chart = doc.pages[1].node_by_element_id["rev-2030"];
+    assert_eq!(
+        resolved.actors_by_to_node[&to_chart].mode,
+        MorphActorMode::Chart
+    );
+
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.0 },
+    };
+    let mut sess_cross = comp_cross.raster_session(&opts).unwrap();
+    let mut sess_same = comp_same.raster_session(&opts).unwrap();
+
+    let mid_cross = sess_cross
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: vec![MorphPair {
+                        from: "rev-2024".to_owned(),
+                        to: "rev-2030".to_owned(),
+                    }],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let mid_same = sess_same
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        mid_cross.pixels(),
+        mid_same.pixels(),
+        "cross-ID paired chart morph must render byte-identically to same-ID semantic chart morph"
     );
 }

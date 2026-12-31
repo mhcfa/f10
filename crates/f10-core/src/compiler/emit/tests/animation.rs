@@ -2431,19 +2431,19 @@ fn inc3_scenario_8_cross_page_transitions_full_canvas() {
         },
     ] {
         let t0 = TransitionSpec {
-            kind,
+            kind: kind.clone(),
             progress: 0.0,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
         };
         let t50 = TransitionSpec {
-            kind,
+            kind: kind.clone(),
             progress: 0.5,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
         };
         let t100 = TransitionSpec {
-            kind,
+            kind: kind.clone(),
             progress: 1.0,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
@@ -5505,7 +5505,7 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
                 &p1(),
                 &p2(),
                 &TransitionSpec {
-                    kind,
+                    kind: kind.clone(),
                     progress: 0.0,
                     from_state: Some(from_state.clone()),
                     to_state: None,
@@ -5519,7 +5519,7 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
                 &p1(),
                 &p2(),
                 &TransitionSpec {
-                    kind,
+                    kind: kind.clone(),
                     progress: 0.5,
                     from_state: Some(from_state.clone()),
                     to_state: None,
@@ -10503,7 +10503,10 @@ fn morph_spec(
     to_state: Option<FrameState>,
 ) -> TransitionSpec {
     TransitionSpec {
-        kind: TransitionKind::Morph {},
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
         progress,
         from_state,
         to_state,

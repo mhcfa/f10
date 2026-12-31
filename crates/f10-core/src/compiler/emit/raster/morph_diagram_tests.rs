@@ -10,8 +10,8 @@ use super::{Pt2, align_open_polylines, match_diagram_connectors};
 use crate::compile;
 use crate::compiler::bind::BoundNode;
 use crate::compiler::emit::frame::{
-    FrameState, FrameTarget, StrokeReveal, TargetOverride, Transform2D, TransitionKind,
-    TransitionSpec, validate_frame_state,
+    FrameState, FrameTarget, MorphPair, StrokeReveal, TargetOverride, Transform2D, TransitionKind,
+    TransitionSpec, ValidatedMorphOverrides, validate_frame_state, validate_morph_overrides,
 };
 use crate::compiler::emit::raster::morph::{
     MorphActorMode, MorphPairOrigin, MorphTopology, resolve_morph_frame_for_test,
@@ -402,7 +402,7 @@ fn scenario5_topology_precedence_nested_scope_isolation_and_fallback_gating() {
     let doc = compiled.doc();
     let layout = compiled.layout();
 
-    let topo = MorphTopology::build(doc, 0, 1);
+    let topo = MorphTopology::build(doc, 0, 1, &ValidatedMorphOverrides::default());
 
     // Strict 1:1 bijection: zero duplicate from_node or to_node!
     assert_eq!(topo.pairs.len(), topo.from_matched.len());
@@ -548,7 +548,7 @@ fn scenario5_topology_precedence_nested_scope_isolation_and_fallback_gating() {
     );
 
     // (f) Differing-size pages synthesize ZERO DiagramScoped pairs and classify Diagram as ViewTransition.
-    let topo_diff = MorphTopology::build(doc, 0, 2);
+    let topo_diff = MorphTopology::build(doc, 0, 2, &ValidatedMorphOverrides::default());
     assert!(
         topo_diff
             .pairs
@@ -764,7 +764,10 @@ fn scenario6_three_stage_z_order_opacity_clip_reparent_and_same_page_parity() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(from_state.clone()),
                 to_state: Some(to_state),
@@ -927,7 +930,10 @@ fn scenario6_three_stage_z_order_opacity_clip_reparent_and_same_page_parity() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(from_translated),
                 to_state: None,
@@ -1018,7 +1024,10 @@ fn scenario6_three_stage_z_order_opacity_clip_reparent_and_same_page_parity() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1082,7 +1091,10 @@ fn scenario6_three_stage_z_order_opacity_clip_reparent_and_same_page_parity() {
             &page_id("p1"),
             &page_id("p1"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1139,7 +1151,10 @@ fn scenario6_three_stage_z_order_opacity_clip_reparent_and_same_page_parity() {
             &page_id("p1"),
             &page_id("p1"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(hide_unmatched),
                 to_state: None,
@@ -1218,7 +1233,10 @@ fn scenario6_three_stage_z_order_opacity_clip_reparent_and_same_page_parity() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1483,7 +1501,10 @@ fn scenario7_edge_polyline_alignment_bends_style_crossfade_and_duplicates() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.0,
                 from_state: None,
                 to_state: None,
@@ -1498,7 +1519,10 @@ fn scenario7_edge_polyline_alignment_bends_style_crossfade_and_duplicates() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: None,
                 to_state: None,
@@ -1514,7 +1538,10 @@ fn scenario7_edge_polyline_alignment_bends_style_crossfade_and_duplicates() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1614,7 +1641,10 @@ fn scenario7_edge_polyline_alignment_bends_style_crossfade_and_duplicates() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1766,7 +1796,10 @@ fn scenario8_bus_unit_morphing_attached_drops_opacity_groups_color_and_fallbacks
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(dim_from),
                 to_state: Some(dim_to),
@@ -1874,7 +1907,10 @@ fn scenario8_bus_unit_morphing_attached_drops_opacity_groups_color_and_fallbacks
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -1932,7 +1968,10 @@ fn scenario8_bus_unit_morphing_attached_drops_opacity_groups_color_and_fallbacks
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2030,7 +2069,10 @@ fn scenario8_bus_unit_morphing_attached_drops_opacity_groups_color_and_fallbacks
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2089,7 +2131,10 @@ fn scenario8_bus_unit_morphing_attached_drops_opacity_groups_color_and_fallbacks
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(tr_bus_from),
                 to_state: None,
@@ -2278,7 +2323,10 @@ fn scenario9_diagram_overrides_continuity_and_resting_knockout_exactness() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.0,
                 from_state: Some(hide_from.clone()),
                 to_state: Some(knockout_to.clone()),
@@ -2294,7 +2342,10 @@ fn scenario9_diagram_overrides_continuity_and_resting_knockout_exactness() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 1.0,
                 from_state: Some(hide_from.clone()),
                 to_state: Some(knockout_to.clone()),
@@ -2311,7 +2362,10 @@ fn scenario9_diagram_overrides_continuity_and_resting_knockout_exactness() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(hide_from),
                 to_state: Some(knockout_to),
@@ -2358,7 +2412,10 @@ fn scenario9_diagram_overrides_continuity_and_resting_knockout_exactness() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(partial_sr),
                 to_state: None,
@@ -2417,7 +2474,10 @@ fn scenario9_diagram_overrides_continuity_and_resting_knockout_exactness() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(dim_shift_from),
                 to_state: None,
@@ -2456,7 +2516,10 @@ fn scenario9_diagram_overrides_continuity_and_resting_knockout_exactness() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(scale_edge),
                 to_state: None,
@@ -2550,7 +2613,10 @@ fn bus_one_sided_hidden_zero_matched_branches_monotonic_trunk_opacity() {
                 &page_id("p1"),
                 &page_id("p2"),
                 &TransitionSpec {
-                    kind: TransitionKind::Morph {},
+                    kind: TransitionKind::Morph {
+                        exclude: Vec::new(),
+                        pairs: Vec::new(),
+                    },
                     progress: p,
                     from_state: None,
                     to_state: Some(hide_bus.clone()),
@@ -2585,7 +2651,10 @@ fn bus_one_sided_hidden_zero_matched_branches_monotonic_trunk_opacity() {
                 &page_id("p1"),
                 &page_id("p2"),
                 &TransitionSpec {
-                    kind: TransitionKind::Morph {},
+                    kind: TransitionKind::Morph {
+                        exclude: Vec::new(),
+                        pairs: Vec::new(),
+                    },
                     progress: p,
                     from_state: Some(hide_bus.clone()),
                     to_state: None,
@@ -2692,7 +2761,10 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.01,
                 from_state: None,
                 to_state: None,
@@ -2711,7 +2783,10 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: None,
                 to_state: None,
@@ -2723,7 +2798,10 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.99,
                 from_state: None,
                 to_state: None,
@@ -2748,7 +2826,10 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
             &page_id("p2"),
             &page_id("p1"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.99,
                 from_state: None,
                 to_state: None,
@@ -2869,7 +2950,10 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.01,
                 from_state: Some(shift_label_only),
                 to_state: None,
@@ -2907,7 +2991,10 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.01,
                 from_state: Some(shift_conn.clone()),
                 to_state: Some(shift_conn.clone()),
@@ -2919,7 +3006,10 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.5,
                 from_state: Some(shift_conn.clone()),
                 to_state: Some(shift_conn.clone()),
@@ -2931,7 +3021,10 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
             &page_id("p1"),
             &page_id("p2"),
             &TransitionSpec {
-                kind: TransitionKind::Morph {},
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
                 progress: 0.99,
                 from_state: Some(shift_conn.clone()),
                 to_state: Some(shift_conn),
@@ -2953,4 +3046,418 @@ fn one_sided_clip_box_wrapping_diagram_with_overflowing_connector_and_label() {
         conn_end_px[2] > 240 && conn_end_px[0] < 15 && conn_end_px[1] < 15,
         "translated protruding connector at (120,140) must expand open to blue by p=0.99, got {conn_end_px:?}"
     );
+}
+
+#[test]
+fn morph_pair_overrides_scenario_4_cross_id_diagram_and_one_sided_phase2_exclude() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let box_node = |id: Option<&str>, anchor: &str, left: f64, top: f64, fill: &str| {
+        let mut node = json!({
+            "type": "box",
+            "anchor": anchor,
+            "width": 44.0,
+            "height": 24.0,
+            "fill": { "type": "solid", "color": fill }
+        });
+        if let Some(eid) = id
+            && let Some(obj) = node.as_object_mut()
+        {
+            obj.insert("id".to_owned(), json!(eid));
+        }
+        json!({
+            "inset": { "top": top, "right": 0.0, "bottom": 0.0, "left": left },
+            "node": node
+        })
+    };
+    let lbl_node = |id: Option<&str>, fill: &str| {
+        let mut node = json!({
+            "type": "box",
+            "width": 24.0,
+            "height": 12.0,
+            "fill": { "type": "solid", "color": fill }
+        });
+        if let Some(eid) = id
+            && let Some(obj) = node.as_object_mut()
+        {
+            obj.insert("id".to_owned(), json!(eid));
+        }
+        node
+    };
+
+    let spec = json!({
+        "defaultPageSize": { "width": 280.0, "height": 160.0 },
+        "themes": diagram_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "box",
+                    "width": 280.0,
+                    "height": 160.0,
+                    "child": {
+                        "type": "diagram",
+                        "id": "arch-a",
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                box_node(Some("only-from-anchor"), "src", 16.0, 20.0, "#dc2626"),
+                                box_node(None, "dst", 210.0, 20.0, "#2563eb"),
+                                box_node(None, "mid", 110.0, 110.0, "#16a34a")
+                            ]
+                        },
+                        "connectors": [{
+                            "type": "edge",
+                            "from": { "anchor": "src", "side": "right" },
+                            "to": { "anchor": "dst", "side": "left" },
+                            "route": { "type": "straight" },
+                            "stroke": { "weight": 2.0, "color": "#111827" },
+                            "labels": [
+                                { "at": 0.35, "offset": { "x": 0.0, "y": 12.0 }, "node": lbl_node(Some("only-from-lbl"), "#f97316") },
+                                { "at": 0.65, "offset": { "x": 0.0, "y": 12.0 }, "node": lbl_node(None, "#06b6d4") }
+                            ]
+                        }]
+                    }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "box",
+                    "width": 280.0,
+                    "height": 160.0,
+                    "child": {
+                        "type": "diagram",
+                        "id": "arch-b",
+                        "child": {
+                            "type": "layer",
+                            "children": [
+                                box_node(None, "src", 16.0, 60.0, "#dc2626"),
+                                box_node(Some("only-to-anchor"), "dst", 210.0, 60.0, "#2563eb"),
+                                box_node(None, "mid", 150.0, 110.0, "#16a34a")
+                            ]
+                        },
+                        "connectors": [{
+                            "type": "edge",
+                            "from": { "anchor": "src", "side": "right" },
+                            "to": { "anchor": "dst", "side": "left" },
+                            "route": { "type": "straight" },
+                            "stroke": { "weight": 2.0, "color": "#111827" },
+                            "labels": [
+                                { "at": 0.35, "offset": { "x": 0.0, "y": 12.0 }, "node": lbl_node(None, "#f97316") },
+                                { "at": 0.65, "offset": { "x": 0.0, "y": 12.0 }, "node": lbl_node(None, "#06b6d4") }
+                            ]
+                        }]
+                    }
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let doc = compiled.doc();
+    let layout = compiled.layout();
+
+    let diag_a_id = doc.pages[0].node_by_element_id["arch-a"];
+    let diag_b_id = doc.pages[1].node_by_element_id["arch-b"];
+    let BoundNode::Diagram(diag_a) = &doc.node(diag_a_id).unwrap().kind else {
+        panic!("expected diagram a");
+    };
+    let BoundNode::Diagram(diag_b) = &doc.node(diag_b_id).unwrap().kind else {
+        panic!("expected diagram b");
+    };
+    let LaidOutNodeKind::Diagram(laid_a) = &layout.node(diag_a_id).unwrap().kind else {
+        panic!("expected laid diagram a");
+    };
+    let LaidOutNodeKind::Diagram(laid_b) = &layout.node(diag_b_id).unwrap().kind else {
+        panic!("expected laid diagram b");
+    };
+    let (
+        LaidOutConnector::Edge {
+            label_nodes: lbls_a,
+            ..
+        },
+        LaidOutConnector::Edge {
+            label_nodes: lbls_b,
+            ..
+        },
+    ) = (&laid_a.connectors[0], &laid_b.connectors[0])
+    else {
+        panic!("expected edge connectors");
+    };
+
+    // 1. Pairing `arch-a -> arch-b` activates Phase 2 DiagramScoped pairing for all 3 anchors + 2 labels.
+    let ov_pair_only = validate_morph_overrides(
+        doc,
+        0,
+        1,
+        &[],
+        &[MorphPair {
+            from: "arch-a".to_owned(),
+            to: "arch-b".to_owned(),
+        }],
+    )
+    .unwrap();
+    let topo_full = MorphTopology::build(doc, 0, 1, &ov_pair_only);
+    assert_eq!(
+        topo_full.pairs.len(),
+        6,
+        "1 diagram + 3 anchors + 2 labels should pair"
+    );
+    let expected_scope = MorphPairOrigin::DiagramScoped {
+        from_diagram: diag_a_id,
+        to_diagram: diag_b_id,
+    };
+    assert!(topo_full.pairs.iter().any(|p| p.from_node == diag_a_id
+        && p.to_node == diag_b_id
+        && p.origin == MorphPairOrigin::ExplicitPair));
+    for anchor in ["src", "dst", "mid"] {
+        assert!(
+            topo_full
+                .pairs
+                .iter()
+                .any(|p| p.from_node == diag_a.anchors[anchor]
+                    && p.to_node == diag_b.anchors[anchor]
+                    && p.origin == expected_scope)
+        );
+    }
+    for i in 0..2 {
+        assert!(topo_full.pairs.iter().any(|p| p.from_node == lbls_a[i]
+            && p.to_node == lbls_b[i]
+            && p.origin == expected_scope));
+    }
+    let resolved_full =
+        resolve_morph_frame_for_test(doc, layout, &topo_full, 0, 1, None, None).unwrap();
+    assert_eq!(
+        resolved_full.actors_by_to_node[&diag_b_id].mode,
+        MorphActorMode::Diagram
+    );
+
+    // 2. Excluding one-sided named anchors/labels validates cleanly and blocks ONLY those Phase 2 pairs.
+    let ov_blocked = validate_morph_overrides(
+        doc,
+        0,
+        1,
+        &[
+            "only-from-anchor".to_owned(),
+            "only-to-anchor".to_owned(),
+            "only-from-lbl".to_owned(),
+        ],
+        &[MorphPair {
+            from: "arch-a".to_owned(),
+            to: "arch-b".to_owned(),
+        }],
+    )
+    .unwrap();
+    let topo_blocked = MorphTopology::build(doc, 0, 1, &ov_blocked);
+    assert_eq!(
+        topo_blocked.pairs.len(),
+        3,
+        "only arch-a->arch-b + mid + label 1 should remain paired"
+    );
+    assert!(!topo_blocked.from_matched.contains(&diag_a.anchors["src"]));
+    assert!(!topo_blocked.to_matched.contains(&diag_b.anchors["dst"]));
+    assert!(!topo_blocked.from_matched.contains(&lbls_a[0]));
+    assert!(
+        topo_blocked
+            .pairs
+            .iter()
+            .any(|p| p.from_node == diag_a.anchors["mid"]
+                && p.to_node == diag_b.anchors["mid"]
+                && p.origin == expected_scope)
+    );
+    assert!(
+        topo_blocked.pairs.iter().any(|p| p.from_node == lbls_a[1]
+            && p.to_node == lbls_b[1]
+            && p.origin == expected_scope)
+    );
+
+    // 3. Pixel proof: at p=0.5, when `src` (y=20 -> y=60) is paired, midpoint y=40..64 paints solid red at (30, 52);
+    //    when `only-from-anchor` is excluded, `src` cross-fades in place instead of gliding through y=48..56!
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let mid_paired = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: vec![MorphPair {
+                        from: "arch-a".to_owned(),
+                        to: "arch-b".to_owned(),
+                    }],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let mid_blocked = sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: vec![
+                        "only-from-anchor".to_owned(),
+                        "only-to-anchor".to_owned(),
+                        "only-from-lbl".to_owned(),
+                    ],
+                    pairs: vec![MorphPair {
+                        from: "arch-a".to_owned(),
+                        to: "arch-b".to_owned(),
+                    }],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    let px_paired = pixel_at(&mid_paired, 30, 52);
+    let px_blocked = pixel_at(&mid_blocked, 30, 52);
+    assert!(
+        px_paired[0] > 200 && px_paired[1] < 50 && px_paired[2] < 50,
+        "paired src should glide solidly through y=52, got {px_paired:?}"
+    );
+    assert_eq!(
+        px_blocked,
+        [255, 255, 255, 255],
+        "excluded src must not glide through y=52 (should stay white gap between y=20..44 and y=60..84), got {px_blocked:?}"
+    );
+
+    // 4. Two distinct diagrams on the SAME page paired via `pairs: [{ from: "d1", to: "d2" }]`
+    //    must set `same_diag_node = false` (distinct-diagram unmatched alpha_a/alpha_b + connector matching).
+    let same_page_two_diags = json!({
+        "defaultPageSize": { "width": 280.0, "height": 160.0 },
+        "themes": diagram_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "sp",
+            "fill": { "type": "solid", "color": "#ffffff" },
+            "root": {
+                "type": "layer",
+                "children": [
+                    {
+                        "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                        "node": {
+                            "type": "box",
+                            "width": 120.0,
+                            "height": 140.0,
+                            "child": {
+                                "type": "diagram",
+                                "id": "d1",
+                                "child": {
+                                    "type": "layer",
+                                    "children": [
+                                        box_node(None, "src", 8.0, 10.0, "#dc2626"),
+                                        box_node(None, "dst", 68.0, 10.0, "#2563eb"),
+                                        box_node(None, "only-d1", 8.0, 90.0, "#f59e0b")
+                                    ]
+                                },
+                                "connectors": [{
+                                    "type": "edge",
+                                    "from": { "anchor": "src", "side": "right" },
+                                    "to": { "anchor": "dst", "side": "left" },
+                                    "route": { "type": "straight" },
+                                    "stroke": { "weight": 2.0, "color": "#111827" }
+                                }]
+                            }
+                        }
+                    },
+                    {
+                        "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 150.0 },
+                        "node": {
+                            "type": "box",
+                            "width": 120.0,
+                            "height": 140.0,
+                            "child": {
+                                "type": "diagram",
+                                "id": "d2",
+                                "child": {
+                                    "type": "layer",
+                                    "children": [
+                                        box_node(None, "src", 8.0, 40.0, "#dc2626"),
+                                        box_node(None, "dst", 68.0, 40.0, "#2563eb"),
+                                        box_node(None, "only-d2", 68.0, 90.0, "#16a34a")
+                                    ]
+                                },
+                                "connectors": [{
+                                    "type": "edge",
+                                    "from": { "anchor": "src", "side": "right" },
+                                    "to": { "anchor": "dst", "side": "left" },
+                                    "route": { "type": "straight" },
+                                    "stroke": { "weight": 2.0, "color": "#111827" }
+                                }]
+                            }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let comp_sp = compile(&same_page_two_diags.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_sp.has_errors(), "{:?}", comp_sp.diagnostics());
+    let doc_sp = comp_sp.doc();
+    let layout_sp = comp_sp.layout();
+    let ov_sp = validate_morph_overrides(
+        doc_sp,
+        0,
+        0,
+        &[],
+        &[MorphPair {
+            from: "d1".to_owned(),
+            to: "d2".to_owned(),
+        }],
+    )
+    .unwrap();
+    let topo_sp = MorphTopology::build(doc_sp, 0, 0, &ov_sp);
+    let res_sp =
+        resolve_morph_frame_for_test(doc_sp, layout_sp, &topo_sp, 0, 0, None, None).unwrap();
+    let d2_id = doc_sp.pages[0].node_by_element_id["d2"];
+    assert_eq!(
+        res_sp.actors_by_to_node[&d2_id].mode,
+        MorphActorMode::Diagram
+    );
+    assert!(
+        !res_sp.diagram_plans[&d2_id].child_has_unmatched_ov,
+        "distinct same-page paired diagrams (from_node != to_node) must set same_diag_node=false"
+    );
+    let mut sess_sp = comp_sp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let sp_rest = sess_sp.render_frame(&page_id("sp"), None).unwrap();
+    let sp_mid = sess_sp
+        .render_transition(
+            &page_id("sp"),
+            &page_id("sp"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: vec![MorphPair {
+                        from: "d1".to_owned(),
+                        to: "d2".to_owned(),
+                    }],
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+    assert_ne!(sp_mid.pixels(), sp_rest.pixels());
 }

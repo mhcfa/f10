@@ -21,6 +21,7 @@ use crate::compiler::emit::common::{
 };
 use crate::compiler::emit::frame::{
     CameraViewportMetrics, StrokeReveal, ValidatedCamera, ValidatedFrameState,
+    ValidatedMorphOverrides,
 };
 use crate::compiler::emit::raster::paint::{
     MaskPool, RasterImageDrawRequest, RenderTarget, build_transform_2d, draw_arrowed_segment,
@@ -52,12 +53,21 @@ use crate::text::{
     PhysicalTextAlign, ShapedGlyphRun, ShapedLine, ShapedParagraph, resolve_physical_align,
 };
 
-/// Maximum cached `(from_idx, to_idx)` static topologies retained per `RasterSession`.
+/// Maximum cached `MorphTopologyKey` static topologies retained per `RasterSession`.
 pub(super) const MAX_MORPH_TOPOLOGY_CACHE_ENTRIES: usize = 256;
 
-/// Origin of a 1:1 `MorphPair` recorded in `MorphTopology`.
+/// Canonical cache key isolating per-`(from_idx, to_idx)` morph topologies by sorted overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct MorphTopologyKey {
+    pub from_idx: usize,
+    pub to_idx: usize,
+    pub overrides: ValidatedMorphOverrides,
+}
+
+/// Origin of a 1:1 `TopologyPair` recorded in `MorphTopology`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MorphPairOrigin {
+    ExplicitPair,
     ExplicitId,
     DiagramScoped {
         from_diagram: NodeId,
@@ -67,7 +77,7 @@ pub(super) enum MorphPairOrigin {
 
 /// Single strict 1:1 matched node pair between `from_page` and `to_page`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct MorphPair {
+pub(super) struct TopologyPair {
     pub from_node: NodeId,
     pub to_node: NodeId,
     pub origin: MorphPairOrigin,
@@ -76,18 +86,25 @@ pub(super) struct MorphPair {
 /// Static `(from_idx, to_idx)` node pairing cached once per `RasterSession`.
 #[derive(Debug, Clone)]
 pub(super) struct MorphTopology {
-    pub pairs: Vec<MorphPair>,
+    pub pairs: Vec<TopologyPair>,
     pub from_matched: IndexSet<NodeId>,
     pub to_matched: IndexSet<NodeId>,
 }
 
 impl MorphTopology {
-    /// Builds a strict 1:1 `(NodeId, NodeId)` bijection ordered in `to_page` AST pre-order:
-    /// - Phase 1: page-wide `NodeSpec.id` (`MorphPairOrigin::ExplicitId`).
-    /// - Phase 2 (strictly when `from_page.size == to_page.size`): lexical `box.anchor` and
-    ///   matched connector label roots scoped inside each Phase 1 matched `Diagram` pair
-    ///   (`MorphPairOrigin::DiagramScoped`), strictly respecting `ExplicitId` 1:1 precedence.
-    pub(super) fn build(doc: &BoundDocument, from_idx: usize, to_idx: usize) -> Self {
+    /// Builds a strict 1:1 `(NodeId, NodeId)` bijection ordered in `to_page` AST pre-order under
+    /// 3-step precedence (`ExplicitPair > ExplicitId > DiagramScoped`):
+    /// - Step 1: explicit `pairs` overrides (`MorphPairOrigin::ExplicitPair`), preempting auto-ID.
+    /// - Step 2: page-wide `NodeSpec.id` (`MorphPairOrigin::ExplicitId`), skipping excluded/claimed.
+    /// - Step 3 (strictly when `from_page.size == to_page.size`): lexical `box.anchor` and
+    ///   matched connector label roots scoped inside each Step 1/2 matched `Diagram` pair
+    ///   (`MorphPairOrigin::DiagramScoped`), skipping excluded and already-claimed endpoints.
+    pub(super) fn build(
+        doc: &BoundDocument,
+        from_idx: usize,
+        to_idx: usize,
+        overrides: &ValidatedMorphOverrides,
+    ) -> Self {
         let (Some(from_page), Some(to_page)) = (doc.pages.get(from_idx), doc.pages.get(to_idx))
         else {
             return Self {
@@ -101,17 +118,35 @@ impl MorphTopology {
         let mut from_matched = IndexSet::new();
         let mut to_matched = IndexSet::new();
 
-        // Phase 1: page-wide `NodeSpec.id` matching.
-        for (elem_id, &to_node) in &to_page.node_by_element_id {
-            let Some(&from_node) = from_page.node_by_element_id.get(elem_id) else {
-                continue;
-            };
+        // Step 1: explicit `pairs` overrides preempt automatic same-ID matching on both sides.
+        for &(from_node, to_node) in &overrides.explicit_pairs {
             if from_matched.contains(&from_node) || to_matched.contains(&to_node) {
                 continue;
             }
             from_matched.insert(from_node);
             to_matched.insert(to_node);
-            pairs.push(MorphPair {
+            pairs.push(TopologyPair {
+                from_node,
+                to_node,
+                origin: MorphPairOrigin::ExplicitPair,
+            });
+        }
+
+        // Step 2: page-wide `NodeSpec.id` matching, respecting `exclude` and Step 1 claims.
+        for (elem_id, &to_node) in &to_page.node_by_element_id {
+            let Some(&from_node) = from_page.node_by_element_id.get(elem_id) else {
+                continue;
+            };
+            if overrides.is_excluded_from(from_node)
+                || overrides.is_excluded_to(to_node)
+                || from_matched.contains(&from_node)
+                || to_matched.contains(&to_node)
+            {
+                continue;
+            }
+            from_matched.insert(from_node);
+            to_matched.insert(to_node);
+            pairs.push(TopologyPair {
                 from_node,
                 to_node,
                 origin: MorphPairOrigin::ExplicitId,
@@ -120,10 +155,10 @@ impl MorphTopology {
 
         pairs.sort_by_key(|pair| pair.to_node);
 
-        // Phase 2: diagram-scoped lexical `box.anchor` and connector-label pairing on same-size pages.
+        // Step 3: diagram-scoped lexical `box.anchor` and connector-label pairing on same-size pages.
         if from_page.size == to_page.size {
             let phase1_len = pairs.len();
-            let mut diagram_scoped_pairs: Vec<MorphPair> = Vec::new();
+            let mut diagram_scoped_pairs: Vec<TopologyPair> = Vec::new();
             for idx in 0..phase1_len {
                 let Some(&pair) = pairs.get(idx) else {
                     continue;
@@ -143,10 +178,14 @@ impl MorphTopology {
                 };
 
                 let mut try_insert = |fn_id: NodeId, tn_id: NodeId| {
-                    if !from_matched.contains(&fn_id) && !to_matched.contains(&tn_id) {
+                    if !overrides.is_excluded_from(fn_id)
+                        && !overrides.is_excluded_to(tn_id)
+                        && !from_matched.contains(&fn_id)
+                        && !to_matched.contains(&tn_id)
+                    {
                         from_matched.insert(fn_id);
                         to_matched.insert(tn_id);
-                        diagram_scoped_pairs.push(MorphPair {
+                        diagram_scoped_pairs.push(TopologyPair {
                             from_node: fn_id,
                             to_node: tn_id,
                             origin,
@@ -1530,7 +1569,7 @@ struct ClassifyActorCtx<'a> {
 /// Classifies a non-elided candidate-active matched pair under the strict `page_pt`-only gate.
 fn classify_vector_actor_mode(
     ctx: &ClassifyActorCtx<'_>,
-    pair: MorphPair,
+    pair: TopologyPair,
     from_st: EndpointNodeState,
     to_st: EndpointNodeState,
 ) -> MorphActorMode {
@@ -1847,6 +1886,33 @@ fn subtree_has_unmatched_overrides(
     walk(doc, layout, root_id, fs, active_excluded)
 }
 
+/// Returns `true` when `excluded_from` and `excluded_to` differ on `root_id` or any reachable
+/// unmatched descendant (stopping without descending into mutually excluded actors).
+fn subtree_exclusions_differ(
+    doc: &BoundDocument,
+    layout: &LaidOutDocument,
+    root_id: NodeId,
+    excluded_from: &IndexSet<NodeId>,
+    excluded_to: &IndexSet<NodeId>,
+) -> bool {
+    let in_from = excluded_from.contains(&root_id);
+    let in_to = excluded_to.contains(&root_id);
+    if in_from != in_to {
+        return true;
+    }
+    if in_from {
+        return false;
+    }
+    let mut differs = false;
+    for_each_child_node(doc, layout, root_id, |child_id| {
+        if !differs && subtree_exclusions_differ(doc, layout, child_id, excluded_from, excluded_to)
+        {
+            differs = true;
+        }
+    });
+    differs
+}
+
 fn resolve_morph_frame(
     doc: &BoundDocument,
     layout: &LaidOutDocument,
@@ -1884,13 +1950,13 @@ fn resolve_morph_frame(
 
     let mut candidate_from = IndexSet::new();
     let mut candidate_to = IndexSet::new();
-    let mut candidate_pairs: Vec<(MorphPair, EndpointNodeState, EndpointNodeState)> = Vec::new();
+    let mut candidate_pairs: Vec<(TopologyPair, EndpointNodeState, EndpointNodeState)> = Vec::new();
     let mut active_vector_diagrams: IndexSet<(NodeId, NodeId)> = IndexSet::new();
 
-    // Pass A: activate `ExplicitId` pairs and identify active `MorphActorMode::Diagram` scopes.
+    // Pass A: activate `ExplicitPair` / `ExplicitId` pairs and identify active `Diagram` scopes.
     for &pair in &topology.pairs {
         match pair.origin {
-            MorphPairOrigin::ExplicitId => {}
+            MorphPairOrigin::ExplicitPair | MorphPairOrigin::ExplicitId => {}
             MorphPairOrigin::DiagramScoped { .. } => continue,
         }
         let (Some(&from_st), Some(&to_st)) = (
@@ -1916,12 +1982,12 @@ fn resolve_morph_frame(
     // `MorphActorMode::Diagram` and both endpoints are visible.
     if !active_vector_diagrams.is_empty() {
         for &pair in &topology.pairs {
-            let MorphPairOrigin::DiagramScoped {
-                from_diagram,
-                to_diagram,
-            } = pair.origin
-            else {
-                continue;
+            let (from_diagram, to_diagram) = match pair.origin {
+                MorphPairOrigin::DiagramScoped {
+                    from_diagram,
+                    to_diagram,
+                } => (from_diagram, to_diagram),
+                MorphPairOrigin::ExplicitPair | MorphPairOrigin::ExplicitId => continue,
             };
             if !active_vector_diagrams.contains(&(from_diagram, to_diagram)) {
                 continue;
@@ -1947,7 +2013,7 @@ fn resolve_morph_frame(
     }
 
     let mut preliminary: Vec<(
-        MorphPair,
+        TopologyPair,
         EndpointNodeState,
         EndpointNodeState,
         MorphActorMode,
@@ -1988,6 +2054,7 @@ fn resolve_morph_frame(
         return None;
     }
 
+    let exclusions_differ = same_page_idx && active_excluded_from != active_excluded_to;
     let mut actors_by_to_node = IndexMap::with_capacity(preliminary.len());
     let mut diagram_plans: IndexMap<NodeId, DiagramActorPlan> = IndexMap::new();
     for (pair, from_state, to_state, mode) in preliminary {
@@ -2030,6 +2097,7 @@ fn resolve_morph_frame(
                 LaidOutNodeKind::Diagram(laid_b),
             ) = (&bn_a.kind, &bn_b.kind, &lo_a.kind, &lo_b.kind)
         {
+            let same_diag_node = same_page_idx && pair.from_node == pair.to_node;
             let child_plan_from = classify_unmatched_layers(
                 doc,
                 layout,
@@ -2044,7 +2112,7 @@ fn resolve_morph_frame(
                 &to_states,
                 &active_excluded_to,
             );
-            let child_has_unmatched_ov = same_page_idx
+            let child_has_unmatched_ov = same_diag_node
                 && (subtree_has_unmatched_overrides(
                     doc,
                     layout,
@@ -2057,17 +2125,37 @@ fn resolve_morph_frame(
                     diag_b.child,
                     active_to,
                     &active_excluded_to,
-                ));
+                ) || (exclusions_differ
+                    && subtree_exclusions_differ(
+                        doc,
+                        layout,
+                        diag_a.child,
+                        &active_excluded_from,
+                        &active_excluded_to,
+                    )));
 
             let mut label_plans_from = IndexMap::new();
             let mut label_plans_to = IndexMap::new();
             let mut labels_have_unmatched_ov = false;
 
             for lbl_id in collect_diagram_label_roots(laid_a) {
+                if same_diag_node
+                    && !labels_have_unmatched_ov
+                    && exclusions_differ
+                    && subtree_exclusions_differ(
+                        doc,
+                        layout,
+                        lbl_id,
+                        &active_excluded_from,
+                        &active_excluded_to,
+                    )
+                {
+                    labels_have_unmatched_ov = true;
+                }
                 if active_excluded_from.contains(&lbl_id) {
                     continue;
                 }
-                if same_page_idx
+                if same_diag_node
                     && !labels_have_unmatched_ov
                     && subtree_has_unmatched_overrides(
                         doc,
@@ -2094,7 +2182,7 @@ fn resolve_morph_frame(
                 if active_excluded_to.contains(&lbl_id) {
                     continue;
                 }
-                if same_page_idx
+                if same_diag_node
                     && !labels_have_unmatched_ov
                     && subtree_has_unmatched_overrides(
                         doc,
@@ -6050,8 +6138,20 @@ pub(super) fn paint_morph_transition(ctx: MorphTransitionCtx<'_>) -> Result<(), 
     let p_f64 = f64::from(progress);
     let alpha_a = (1.0 - (p_f64 / 0.65).clamp(0.0, 1.0)) as f32;
     let alpha_b = ((p_f64 - 0.35) / 0.65).clamp(0.0, 1.0) as f32;
+    let same_page_asymmetric_exclusions = same_page_idx
+        && resolved.active_excluded_from != resolved.active_excluded_to
+        && laid_out_from.root.is_some_and(|root_id| {
+            subtree_exclusions_differ(
+                &inner.doc,
+                &inner.layout,
+                root_id,
+                &resolved.active_excluded_from,
+                &resolved.active_excluded_to,
+            )
+        });
     let unmatched_ov = same_page_idx
-        && (has_unmatched_overrides(active_from, &resolved.active_excluded_from)
+        && (same_page_asymmetric_exclusions
+            || has_unmatched_overrides(active_from, &resolved.active_excluded_from)
             || has_unmatched_overrides(active_to, &resolved.active_excluded_to));
 
     // 2. Unmatched Behind pass.

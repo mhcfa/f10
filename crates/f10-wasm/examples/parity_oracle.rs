@@ -25,7 +25,7 @@ use f10_core::WrapperDisplay;
 #[cfg(feature = "raster")]
 use f10_core::raster::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
-    FrameState, FrameTarget, RasterOptions, RasterSize, SlideDirection, SpotlightCutout,
+    FrameState, FrameTarget, MorphPair, RasterOptions, RasterSize, SlideDirection, SpotlightCutout,
     SpotlightSpec, StrokeReveal, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
     TransitionSpec, WipeBounds, WipeReveal,
 };
@@ -114,6 +114,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     write_morph_chart_fixture(&fixtures_dir.join("morph_chart"), &fonts)?;
     #[cfg(feature = "raster")]
     write_morph_contour_diagram_fixture(&fixtures_dir.join("morph_contour_diagram"), &fonts)?;
+    #[cfg(feature = "raster")]
+    write_morph_pair_overrides_fixture(&fixtures_dir.join("morph_pair_overrides"), &fonts)?;
     write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
     write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
 
@@ -924,7 +926,10 @@ fn write_morph_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>
         })?;
 
         let basic_spec = TransitionSpec {
-            kind: TransitionKind::Morph {},
+            kind: TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: Vec::new(),
+            },
             progress: 0.5,
             from_state: Some(FrameState {
                 overrides: vec![TargetOverride {
@@ -971,7 +976,10 @@ fn write_morph_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>
         fs::write(dir.join("morph_basic.png"), &basic_png)?;
 
         let cam_spec = TransitionSpec {
-            kind: TransitionKind::Morph {},
+            kind: TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: Vec::new(),
+            },
             progress: 0.4,
             from_state: Some(FrameState {
                 overrides: Vec::new(),
@@ -1044,7 +1052,10 @@ fn write_morph_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>
         fs::write(dir.join("morph_camera.png"), &cam_png)?;
 
         let zero_match_spec = TransitionSpec {
-            kind: TransitionKind::Morph {},
+            kind: TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: Vec::new(),
+            },
             progress: 0.5,
             from_state: None,
             to_state: None,
@@ -1418,7 +1429,10 @@ fn write_morph_vector_fixture(
     })?;
 
     let vec_spec = TransitionSpec {
-        kind: TransitionKind::Morph {},
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
         progress: 0.5,
         from_state: None,
         to_state: None,
@@ -1900,7 +1914,10 @@ fn write_morph_chart_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn 
     // Case 1: semantic bar rank reorder + dimmed highlight + corner legend + smooth Solid->Dashed
     // lines + grouped->stacked bars + pie->donut.
     let sem_spec = TransitionSpec {
-        kind: TransitionKind::Morph {},
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
         progress: 0.5,
         from_state: Some(FrameState {
             overrides: vec![
@@ -1944,7 +1961,10 @@ fn write_morph_chart_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn 
     // Case 2: bar->lollipop cross-kind centroid crossfade + stackedArea beat-0 wipe:0 +
     // sankey cubic Bezier flow morph with virtual SankeyStage opacity override.
     let cross_spec = TransitionSpec {
-        kind: TransitionKind::Morph {},
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
         progress: 0.5,
         from_state: Some(FrameState {
             overrides: vec![TargetOverride {
@@ -2339,7 +2359,10 @@ fn write_morph_contour_diagram_fixture(dir: &Path, fonts: &FontSet) -> Result<()
     })?;
 
     let trans_spec = TransitionSpec {
-        kind: TransitionKind::Morph {},
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
         progress: 0.5,
         from_state: Some(FrameState {
             overrides: vec![
@@ -2398,6 +2421,357 @@ fn write_morph_contour_diagram_fixture(dir: &Path, fonts: &FontSet) -> Result<()
     fs::write(dir.join("morph_contour_diagram.json"), &trans_json)?;
     fs::write(dir.join("morph_contour_diagram.rgba"), frame.pixels())?;
     fs::write(dir.join("morph_contour_diagram.png"), &png)?;
+
+    Ok(())
+}
+
+#[cfg(feature = "raster")]
+fn write_morph_pair_overrides_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let mut themes = standard_themes();
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#16a34a", "#f59e0b", "#dc2626"],
+        "actualColor": "#2563eb",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#16a34a",
+        "negativeColor": "#dc2626",
+        "mutedBarColor": "#94a3b8",
+        "axisColor": "#111827",
+        "gridColor": "#e2e8f0",
+        "labelColor": "#111827",
+        "mutedLabelColor": "#64748b",
+        "forecastZoneFill": "#f1f5f9",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#cbd5e1",
+        "calloutFill": "#f1f5f9",
+        "referenceLineColor": "#dc2626",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 120.0, "shortHeight": 80.0 },
+        "minPlotSize": { "width": 50.0, "height": 30.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    if let Some(light) = themes.get_mut("light").and_then(Value::as_object_mut) {
+        light.insert("chart".to_owned(), chart_theme);
+    }
+
+    let anchor_box = |id: Option<&str>, anchor: &str, x: f64, y: f64, fill: &str| {
+        let mut node = json!({
+            "type": "box",
+            "anchor": anchor,
+            "width": 60.0,
+            "height": 28.0,
+            "radius": 4.0,
+            "fill": { "type": "solid", "color": fill }
+        });
+        if let Some(eid) = id
+            && let Some(obj) = node.as_object_mut()
+        {
+            obj.insert("id".to_owned(), json!(eid));
+        }
+        json!({
+            "inset": { "top": y, "right": 0.0, "bottom": 0.0, "left": x },
+            "node": node
+        })
+    };
+
+    let page_a = json!({
+        "type": "page",
+        "id": "po-a",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "hdr",
+                        "width": 616.0,
+                        "height": 24.0,
+                        "fill": { "type": "solid", "color": "#0f172a" },
+                        "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "Act I Header" }]
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 44.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "hero-card",
+                        "width": 120.0,
+                        "height": 110.0,
+                        "radius": 8.0,
+                        "fill": { "type": "solid", "color": "#dc2626" }
+                    }
+                },
+                {
+                    "inset": { "top": 44.0, "right": 0.0, "bottom": 0.0, "left": 152.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 220.0,
+                        "height": 130.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "rev-2024",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2"],
+                                "values": [35.0, 60.0],
+                                "actualColor": "#dc2626",
+                                "yLim": [0.0, 100.0],
+                                "showValues": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 184.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 616.0,
+                        "height": 164.0,
+                        "child": {
+                            "type": "diagram",
+                            "id": "arch-a",
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    anchor_box(Some("only-from-anchor"), "src", 20.0, 20.0, "#dc2626"),
+                                    anchor_box(None, "dst", 240.0, 20.0, "#2563eb"),
+                                    anchor_box(None, "mid", 130.0, 110.0, "#16a34a")
+                                ]
+                            },
+                            "connectors": [{
+                                "type": "edge",
+                                "from": { "anchor": "src", "side": "right" },
+                                "to": { "anchor": "dst", "side": "left" },
+                                "route": { "type": "straight" },
+                                "stroke": { "weight": 3.0, "color": "#dc2626" },
+                                "endArrow": "triangle"
+                            }]
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let page_b = json!({
+        "type": "page",
+        "id": "po-b",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "hdr",
+                        "width": 616.0,
+                        "height": 24.0,
+                        "fill": { "type": "solid", "color": "#1e3a8a" },
+                        "padding": { "top": 4.0, "right": 8.0, "bottom": 4.0, "left": 8.0 },
+                        "child": {
+                            "type": "text",
+                            "textStyle": "body",
+                            "runs": [{ "type": "text", "text": "Act II Header" }]
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 44.0, "right": 0.0, "bottom": 0.0, "left": 460.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "topology-bar",
+                        "width": 168.0,
+                        "height": 64.0,
+                        "radius": 4.0,
+                        "fill": { "type": "solid", "color": "#2563eb" }
+                    }
+                },
+                {
+                    "inset": { "top": 44.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 220.0,
+                        "height": 130.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "rev-2030",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2"],
+                                "values": [80.0, 92.0],
+                                "actualColor": "#2563eb",
+                                "yLim": [0.0, 100.0],
+                                "showValues": false
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 184.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 616.0,
+                        "height": 164.0,
+                        "child": {
+                            "type": "diagram",
+                            "id": "arch-b",
+                            "child": {
+                                "type": "layer",
+                                "children": [
+                                    anchor_box(None, "src", 20.0, 70.0, "#dc2626"),
+                                    anchor_box(None, "dst", 300.0, 70.0, "#2563eb"),
+                                    anchor_box(None, "mid", 200.0, 110.0, "#16a34a")
+                                ]
+                            },
+                            "connectors": [{
+                                "type": "edge",
+                                "from": { "anchor": "src", "side": "right" },
+                                "to": { "anchor": "dst", "side": "left" },
+                                "route": { "type": "elbow", "bend": { "type": "offset", "value": 24.0 } },
+                                "stroke": { "weight": 3.0, "color": "#2563eb" },
+                                "endArrow": "triangle"
+                            }]
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let page_same = json!({
+        "type": "page",
+        "id": "po-same",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 616.0,
+                        "height": 20.0,
+                        "fill": { "type": "solid", "color": "#16a34a" }
+                    }
+                },
+                {
+                    "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 40.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "box-left",
+                        "width": 100.0,
+                        "height": 80.0,
+                        "radius": 6.0,
+                        "fill": { "type": "solid", "color": "#dc2626" }
+                    }
+                },
+                {
+                    "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 420.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "box-right",
+                        "width": 140.0,
+                        "height": 100.0,
+                        "radius": 12.0,
+                        "fill": { "type": "solid", "color": "#2563eb" }
+                    }
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [page_a, page_b, page_same]
+    });
+    let spec_json = serde_json::to_string(&spec)?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+    if compiled.has_errors() {
+        return Err(format!(
+            "morph_pair_overrides fixture produced hard diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+    fs::write(dir.join("spec.json"), &spec_json)?;
+
+    let mut session = compiled.raster_session(&RasterOptions {
+        size: RasterSize::Canvas {
+            width: 640,
+            height: 360,
+        },
+    })?;
+
+    // Case 1: cross-page exclude (`hdr` + one-sided `only-from-anchor`) + pairs (box, chart, diagram).
+    let cross_spec = TransitionSpec {
+        kind: TransitionKind::Morph {
+            exclude: vec!["hdr".to_owned(), "only-from-anchor".to_owned()],
+            pairs: vec![
+                MorphPair {
+                    from: "hero-card".to_owned(),
+                    to: "topology-bar".to_owned(),
+                },
+                MorphPair {
+                    from: "rev-2024".to_owned(),
+                    to: "rev-2030".to_owned(),
+                },
+                MorphPair {
+                    from: "arch-a".to_owned(),
+                    to: "arch-b".to_owned(),
+                },
+            ],
+        },
+        progress: 0.5,
+        from_state: None,
+        to_state: None,
+    };
+    let cross_json = serde_json::to_string(&cross_spec)?;
+    let pa = PageSelector::Id("po-a".to_owned());
+    let pb = PageSelector::Id("po-b".to_owned());
+    let cross_frame = session.render_transition(&pa, &pb, &cross_spec)?;
+    let cross_png = session.render_transition_png(&pa, &pb, &cross_spec)?;
+    fs::write(dir.join("morph_cross_overrides.json"), &cross_json)?;
+    fs::write(dir.join("morph_cross_overrides.rgba"), cross_frame.pixels())?;
+    fs::write(dir.join("morph_cross_overrides.png"), &cross_png)?;
+
+    // Case 2: same-page asymmetric pair (`box-left -> box-right`) with blink-free static chrome.
+    let same_spec = TransitionSpec {
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: vec![MorphPair {
+                from: "box-left".to_owned(),
+                to: "box-right".to_owned(),
+            }],
+        },
+        progress: 0.5,
+        from_state: None,
+        to_state: None,
+    };
+    let same_json = serde_json::to_string(&same_spec)?;
+    let ps = PageSelector::Id("po-same".to_owned());
+    let same_frame = session.render_transition(&ps, &ps, &same_spec)?;
+    let same_png = session.render_transition_png(&ps, &ps, &same_spec)?;
+    fs::write(dir.join("morph_same_page_asymmetric.json"), &same_json)?;
+    fs::write(
+        dir.join("morph_same_page_asymmetric.rgba"),
+        same_frame.pixels(),
+    )?;
+    fs::write(dir.join("morph_same_page_asymmetric.png"), &same_png)?;
 
     Ok(())
 }

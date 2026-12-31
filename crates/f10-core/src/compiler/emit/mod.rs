@@ -23,9 +23,9 @@ use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
 pub use crate::compiler::emit::frame::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
-    FrameState, FrameTarget, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal,
-    SvgDrawFillMode, SvgDrawOrder, TableSection, TargetOverride, Transform2D, TransformAnchor,
-    TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
+    FrameState, FrameTarget, MorphPair, SlideDirection, SpotlightCutout, SpotlightSpec,
+    StrokeReveal, SvgDrawFillMode, SvgDrawOrder, TableSection, TargetOverride, Transform2D,
+    TransformAnchor, TransitionKind, TransitionSpec, WipeBounds, WipeReveal,
 };
 #[cfg(feature = "pptx")]
 pub(crate) use crate::compiler::emit::pptx::ValidatedFontMap;

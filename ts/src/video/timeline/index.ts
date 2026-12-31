@@ -1168,7 +1168,15 @@ export function analyzeResolvedVideoTimeline(
           kind = { type: "slide", direction: sc.transition.direction };
           break;
         case "morph":
-          kind = { type: "morph" };
+          kind = {
+            type: "morph",
+            ...(sc.transition.exclude !== undefined && sc.transition.exclude.length > 0
+              ? { exclude: sc.transition.exclude }
+              : {}),
+            ...(sc.transition.pairs !== undefined && sc.transition.pairs.length > 0
+              ? { pairs: sc.transition.pairs }
+              : {}),
+          };
           break;
         default:
           return assertExhaustive(sc.transition, "SceneTransitionSpec");

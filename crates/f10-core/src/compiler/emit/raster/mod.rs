@@ -38,8 +38,9 @@ use crate::compiler::emit::common::{
 use crate::compiler::emit::frame::{
     EmphasisStyle, FrameState, ResolvedTarget, SlideDirection, StrokeReveal, Transform2D,
     TransitionKind, TransitionSpec, ValidatedCamera, ValidatedDiagramOverrides,
-    ValidatedEmphasisBox, ValidatedEmphasisRegion, ValidatedFrameState, ValidatedSpotlight,
-    ValidatedTableOverrides, ValidatedTargetOverride, validate_frame_state,
+    ValidatedEmphasisBox, ValidatedEmphasisRegion, ValidatedFrameState, ValidatedMorphOverrides,
+    ValidatedSpotlight, ValidatedTableOverrides, ValidatedTargetOverride, validate_frame_state,
+    validate_morph_overrides,
 };
 use crate::compiler::emit::raster::chart::{
     ChartRasterContext, ensure_chart_preshaped, include_chart_bounds, paint_chart_scene,
@@ -138,7 +139,7 @@ pub struct RasterSession {
     scratch_pixmap: Option<Pixmap>,
     transition_from_pixmap: Option<Pixmap>,
     transition_to_pixmap: Option<Pixmap>,
-    morph_topologies: IndexMap<(usize, usize), morph::MorphTopology>,
+    morph_topologies: IndexMap<morph::MorphTopologyKey, morph::MorphTopology>,
 }
 
 /// Validates `RasterOptions` domain bounds before checking document Pass 3 diagnostics.
@@ -384,6 +385,14 @@ impl RasterSession {
             None => None,
         };
 
+        let validated_kind = match &transition.kind {
+            TransitionKind::Fade {} => ValidatedTransitionKind::Fade,
+            TransitionKind::Slide { direction } => ValidatedTransitionKind::Slide(*direction),
+            TransitionKind::Morph { exclude, pairs } => ValidatedTransitionKind::Morph(
+                validate_morph_overrides(&self.inner.doc, from_idx, to_idx, exclude, pairs)?,
+            ),
+        };
+
         let (w_from, h_from) = resolve_canvas_dimensions(from_size, self.options.size)?;
         let (w_to, h_to) = resolve_canvas_dimensions(to_size, self.options.size)?;
         if w_from != w_to || h_from != h_to {
@@ -435,8 +444,8 @@ impl RasterSession {
             return Ok((w_from, h_from));
         }
 
-        match transition.kind {
-            TransitionKind::Fade {} => {
+        match validated_kind {
+            ValidatedTransitionKind::Fade => {
                 paint_full_canvas_transition(
                     &self.inner,
                     &mut self.caches,
@@ -456,7 +465,7 @@ impl RasterSession {
                     },
                 )?;
             }
-            TransitionKind::Slide { direction } => {
+            ValidatedTransitionKind::Slide(direction) => {
                 paint_full_canvas_transition(
                     &self.inner,
                     &mut self.caches,
@@ -476,16 +485,28 @@ impl RasterSession {
                     },
                 )?;
             }
-            TransitionKind::Morph {} => {
-                let key = (from_idx, to_idx);
-                if !self.morph_topologies.contains_key(&key) {
+            ValidatedTransitionKind::Morph(overrides) => {
+                let key = morph::MorphTopologyKey {
+                    from_idx,
+                    to_idx,
+                    overrides,
+                };
+                let topo_idx = if let Some(idx) = self.morph_topologies.get_index_of(&key) {
+                    idx
+                } else {
                     if self.morph_topologies.len() >= morph::MAX_MORPH_TOPOLOGY_CACHE_ENTRIES {
                         self.morph_topologies.shift_remove_index(0);
                     }
-                    let topology = morph::MorphTopology::build(&self.inner.doc, from_idx, to_idx);
-                    self.morph_topologies.insert(key, topology);
-                }
-                let Some(topology) = self.morph_topologies.get(&key) else {
+                    let topology = morph::MorphTopology::build(
+                        &self.inner.doc,
+                        from_idx,
+                        to_idx,
+                        &key.overrides,
+                    );
+                    let (idx, _) = self.morph_topologies.insert_full(key, topology);
+                    idx
+                };
+                let Some((_, topology)) = self.morph_topologies.get_index(topo_idx) else {
                     return Err(F10Error::RasterEmitFailed {
                         reason: format!("missing cached morph topology for ({from_idx}, {to_idx})"),
                     });
@@ -552,6 +573,12 @@ impl RasterSession {
     pub(crate) fn layout(&self) -> &LaidOutDocument {
         &self.inner.layout
     }
+}
+
+enum ValidatedTransitionKind {
+    Fade,
+    Slide(SlideDirection),
+    Morph(ValidatedMorphOverrides),
 }
 
 enum FullCanvasTransition {

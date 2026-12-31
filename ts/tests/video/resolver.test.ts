@@ -4662,4 +4662,293 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       finalMorphReport.diagnostics.filter((d) => d.code === "UNREFERENCED_TARGET"),
     ).toHaveLength(3);
   });
+
+  it("validates morph exclude/pairs existence, reference accounting, half-invalid claiming, and hidden-on-entry formatting (Scenario 9)", () => {
+    const poTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "shared-a", kind: "box", astPath: "pages[0].root.children[0].node", rect: RECT },
+            { id: "shared-b", kind: "box", astPath: "pages[0].root.children[1].node", rect: RECT },
+            { id: "only-p1", kind: "box", astPath: "pages[0].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "only-p2", kind: "box", astPath: "pages[1].root.children[0].node", rect: RECT },
+            { id: "shared-b", kind: "box", astPath: "pages[1].root.children[1].node", rect: RECT },
+            { id: "shared-a", kind: "box", astPath: "pages[1].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 3,
+          pageId: "p3",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "disjoint-3", kind: "box", astPath: "pages[2].root", rect: RECT }],
+          spans: [],
+        },
+      ],
+    };
+
+    // 1. Missing pair.from, missing pair.to, both missing, and missing exclude emit UNKNOWN_TARGET;
+    //    half-invalid pair `{ from: "typo", to: "shared-b" }` claims `shared-b` so it never auto-matches,
+    //    and suppresses cascading MORPH_NO_MATCHED_TARGETS.
+    const halfInvalidRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              exclude: ["shared-a"],
+              pairs: [{ from: "typo-from", to: "shared-b" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(halfInvalidRes.diagnostics.map((d) => d.code)).toEqual(["UNKNOWN_TARGET"]);
+    expect(halfInvalidRes.diagnostics[0]).toMatchObject({
+      code: "UNKNOWN_TARGET",
+      severity: "error",
+      sceneIndex: 0,
+      pageId: "p1",
+      target: "typo-from",
+    });
+    expect(halfInvalidRes.diagnostics[0]?.message).toContain("from");
+    expect(halfInvalidRes.diagnostics[0]?.message).toContain("p1");
+
+    const bothMissingRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              exclude: ["shared-a", "shared-b"],
+              pairs: [{ from: "bad-from", to: "bad-to" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(bothMissingRes.diagnostics.map((d) => [d.code, d.target])).toEqual([
+      ["UNKNOWN_TARGET", "bad-from"],
+      ["UNKNOWN_TARGET", "bad-to"],
+    ]);
+    expect(bothMissingRes.diagnostics[0]?.message).toContain("p1");
+    expect(bothMissingRes.diagnostics[1]?.message).toContain("p2");
+    expect(bothMissingRes.diagnostics.some((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toBe(
+      false,
+    );
+
+    // 2. Only an exclude typo on pages with zero shared matches emits BOTH UNKNOWN_TARGET and MORPH_NO_MATCHED_TARGETS.
+    const excludeTypoDisjointRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: ["no-such-id"] },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p3", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(excludeTypoDisjointRes.diagnostics.map((d) => d.code)).toEqual([
+      "UNKNOWN_TARGET",
+      "MORPH_NO_MATCHED_TARGETS",
+    ]);
+    expect(excludeTypoDisjointRes.diagnostics[0]).toMatchObject({
+      sceneIndex: 0,
+      pageId: "p1",
+      target: "no-such-id",
+    });
+
+    // 3. Excluding all shared matches emits MORPH_NO_MATCHED_TARGETS while still counting excluded IDs as referenced!
+    const allExcludedReport = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: ["shared-a", "shared-b", "only-p1"] },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      targets: poTargets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(allExcludedReport.hasErrors).toBe(false);
+    expect(allExcludedReport.diagnostics.some((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toBe(
+      true,
+    );
+    // `shared-a`, `shared-b`, and one-sided `only-p1` are counted as referenced; only `only-p2` remains unreferenced.
+    expect(allExcludedReport.unreferencedTargets).toEqual([{ pageId: "p2", nodeId: "only-p2" }]);
+
+    // 4. Cross-ID pair `shared-a -> shared-b` marks `shared-a` referenced on p1 ONLY and `shared-b` on p2 ONLY
+    //    (preempted `shared-b` on p1 and preempted `shared-a` on p2 are NOT falsely marked referenced!).
+    const preemptRefReport = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              pairs: [{ from: "shared-a", to: "shared-b" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      targets: poTargets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(preemptRefReport.hasErrors).toBe(false);
+    expect(preemptRefReport.unreferencedTargets).toEqual([
+      { pageId: "p1", nodeId: "shared-b" },
+      { pageId: "p1", nodeId: "only-p1" },
+      { pageId: "p2", nodeId: "only-p2" },
+      { pageId: "p2", nodeId: "shared-a" },
+    ]);
+
+    // 5. MORPH_TARGET_HIDDEN_ON_ENTRY:
+    //    - Entrance on excluded or preempted shared ID suppresses warning.
+    //    - Entrances on cross-ID pair targets emit in deterministic `to_page` AST pre-order (`only-p2` before `shared-b`)
+    //      with `target: toNode.id` and `"fromId" -> "toId"` in message.
+    const hiddenRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              pairs: [
+                { from: "shared-a", to: "shared-b" },
+                { from: "only-p1", to: "only-p2" },
+              ],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({
+            pageId: "p2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [
+                  // Preempted `shared-a` on p2 must NOT warn!
+                  { effect: "reveal", target: target.node("shared-a") },
+                  // Cross-ID pair targets (authored in reverse AST order to verify `to_page` AST pre-order)
+                  { effect: "reveal", target: target.node("shared-b") },
+                  { effect: "reveal", target: target.node("only-p2") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    const hiddenWarns = hiddenRes.diagnostics.filter(
+      (d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY",
+    );
+    expect(hiddenWarns.map((d) => d.target)).toEqual(["only-p2", "shared-b"]);
+    expect(hiddenWarns[0]?.message).toContain('"only-p1" -> "only-p2"');
+    expect(hiddenWarns[1]?.message).toContain('"shared-a" -> "shared-b"');
+
+    // Excluded shared ID with entrance on destination also suppresses MORPH_TARGET_HIDDEN_ON_ENTRY.
+    const excludedEntranceRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: ["shared-a"] },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({
+            pageId: "p2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("shared-a") }],
+              },
+            ],
+          }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      excludedEntranceRes.diagnostics.some((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY"),
+    ).toBe(false);
+
+    // 6. Final-scene morph with unknown exclude/pairs and UNKNOWN_PAGE_ID endpoints skip existence checks cleanly.
+    const finalSkippedRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              exclude: ["ghost-ex"],
+              pairs: [{ from: "ghost-from", to: "ghost-to" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(finalSkippedRes.diagnostics).toEqual([]);
+    expect(finalSkippedRes.unreferencedTargets).toEqual([
+      { pageId: "p1", nodeId: "shared-a" },
+      { pageId: "p1", nodeId: "shared-b" },
+      { pageId: "p1", nodeId: "only-p1" },
+    ]);
+
+    const unknownPageRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              exclude: ["ghost-ex"],
+              pairs: [{ from: "ghost-from", to: "ghost-to" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "missing-page", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(unknownPageRes.diagnostics.map((d) => d.code)).toEqual(["UNKNOWN_PAGE_ID"]);
+  });
 });

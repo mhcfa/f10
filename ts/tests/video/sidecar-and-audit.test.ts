@@ -908,4 +908,103 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
       'WARN [MORPH_TARGET_HIDDEN_ON_ENTRY] (scene 2, beat 0, pageId="p3", target="shared-card")',
     );
   });
+
+  it("formats morph override counts cleanly in formatVideoAuditText (Scenario 10)", () => {
+    const overrideTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "s0",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hdr", kind: "box", astPath: "pages[0].root.children[0].node", rect: RECT },
+            { id: "a", kind: "box", astPath: "pages[0].root.children[1].node", rect: RECT },
+            { id: "c", kind: "box", astPath: "pages[0].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "s1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hdr", kind: "box", astPath: "pages[1].root.children[0].node", rect: RECT },
+            { id: "b", kind: "box", astPath: "pages[1].root.children[1].node", rect: RECT },
+            { id: "d", kind: "box", astPath: "pages[1].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 3,
+          pageId: "s2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hdr", kind: "box", astPath: "pages[2].root.children[0].node", rect: RECT },
+            { id: "x", kind: "box", astPath: "pages[2].root.children[1].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 4,
+          pageId: "s3",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hdr", kind: "box", astPath: "pages[3].root.children[0].node", rect: RECT },
+            { id: "x", kind: "box", astPath: "pages[3].root.children[1].node", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "s0",
+            transition: {
+              type: "morph",
+              durationSec: 0.8,
+              pairs: [
+                { from: "a", to: "b" },
+                { from: "c", to: "d" },
+              ],
+              exclude: ["hdr"],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.8 }],
+          }),
+          scene({
+            pageId: "s1",
+            transition: {
+              type: "morph",
+              pairs: [{ from: "b", to: "x" }],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "s2",
+            transition: {
+              type: "morph",
+              exclude: ["hdr", "x"],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "s3",
+            beats: [{ durationSec: 1.0 }],
+          }),
+        ],
+      }),
+      targets: overrideTargets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+
+    const text = formatVideoAuditText(report);
+    expect(text).toContain(
+      'Scene 0 (page 1 pageId="s0", transition=morph(0.8s, 2 pairs, 1 exclude))',
+    );
+    expect(text).toContain('Scene 1 (page 2 pageId="s1", transition=morph(1 pair))');
+    expect(text).toContain('Scene 2 (page 3 pageId="s2", transition=morph(2 exclude))');
+    expect(text).toContain('Scene 3 (page 4 pageId="s3", transition=cut)');
+  });
 });

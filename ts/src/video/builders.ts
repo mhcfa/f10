@@ -198,9 +198,15 @@ const TRANSITION_SLIDE_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "slide
   direction: true,
   durationSec: true,
 });
+const MORPH_PAIR_KEYS = keysOf<{ readonly from: string; readonly to: string }>({
+  from: true,
+  to: true,
+});
 const TRANSITION_MORPH_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "morph" }>>({
   type: true,
   durationSec: true,
+  exclude: true,
+  pairs: true,
 });
 
 const RECT_KEYS = keysOf<Rect>({ x: true, y: true, width: true, height: true });
@@ -1420,12 +1426,84 @@ function normalizeTransition(
       case "morph": {
         assertAllowedKeys(raw, TRANSITION_MORPH_KEYS, "SceneTransitionSpec", astPath);
         const rawDur = getOwnProperty(raw, "durationSec");
-        return rawDur !== undefined
-          ? {
-              type: "morph",
-              durationSec: assertPositiveF32(rawDur, joinAstPath(astPath, "durationSec")),
+        const durationSec =
+          rawDur !== undefined
+            ? assertPositiveF32(rawDur, joinAstPath(astPath, "durationSec"))
+            : undefined;
+
+        const rawExclude = getOwnProperty(raw, "exclude");
+        const excludeSeen = new Set<string>();
+        let exclude: string[] | undefined;
+        if (rawExclude !== undefined) {
+          const excludePath = joinAstPath(astPath, "exclude");
+          const arr = assertDenseArray(rawExclude, excludePath);
+          const out: string[] = [];
+          for (let i = 0; i < arr.length; i += 1) {
+            const itemPath = `${excludePath}[${i}]`;
+            const id = assertNonEmptyString(arr[i], itemPath);
+            if (excludeSeen.has(id)) {
+              fail(`duplicate morph exclude id ${JSON.stringify(id)}`, itemPath);
             }
-          : { type: "morph" };
+            excludeSeen.add(id);
+            out.push(id);
+          }
+          if (out.length > 0) {
+            exclude = out;
+          }
+        }
+
+        const rawPairs = getOwnProperty(raw, "pairs");
+        let pairs: { readonly from: string; readonly to: string }[] | undefined;
+        if (rawPairs !== undefined) {
+          const pairsPath = joinAstPath(astPath, "pairs");
+          const arr = assertDenseArray(rawPairs, pairsPath);
+          const fromSeen = new Set<string>();
+          const toSeen = new Set<string>();
+          const out: { readonly from: string; readonly to: string }[] = [];
+          for (let i = 0; i < arr.length; i += 1) {
+            const itemPath = `${pairsPath}[${i}]`;
+            const item = arr[i];
+            assertObjectWithKeys(item, MORPH_PAIR_KEYS, "MorphPair", itemPath);
+            const pair = withCycleGuard(item, itemPath, seen, () => {
+              const fromPath = joinAstPath(itemPath, "from");
+              const toPath = joinAstPath(itemPath, "to");
+              const from = assertNonEmptyString(getOwnProperty(item, "from"), fromPath);
+              const to = assertNonEmptyString(getOwnProperty(item, "to"), toPath);
+              if (excludeSeen.has(from)) {
+                fail(
+                  `morph pair "from" id ${JSON.stringify(from)} cannot also appear in "exclude"`,
+                  fromPath,
+                );
+              }
+              if (excludeSeen.has(to)) {
+                fail(
+                  `morph pair "to" id ${JSON.stringify(to)} cannot also appear in "exclude"`,
+                  toPath,
+                );
+              }
+              if (fromSeen.has(from)) {
+                fail(`duplicate morph pair "from" id ${JSON.stringify(from)}`, fromPath);
+              }
+              if (toSeen.has(to)) {
+                fail(`duplicate morph pair "to" id ${JSON.stringify(to)}`, toPath);
+              }
+              fromSeen.add(from);
+              toSeen.add(to);
+              return { from, to };
+            });
+            out.push(pair);
+          }
+          if (out.length > 0) {
+            pairs = out;
+          }
+        }
+
+        return {
+          type: "morph",
+          ...(durationSec !== undefined ? { durationSec } : {}),
+          ...(exclude !== undefined ? { exclude } : {}),
+          ...(pairs !== undefined ? { pairs } : {}),
+        };
       }
       default:
         return fail(
