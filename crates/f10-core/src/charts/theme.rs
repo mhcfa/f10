@@ -4,9 +4,7 @@ use std::cmp::Ordering;
 
 use crate::charts::scene::{ChartCompactMode, ChartError, ChartViewport};
 use crate::geometry::Pt;
-use crate::spec::{Rgba, SeriesEmphasis};
-
-const SRGB_LINEAR_THRESHOLD: f64 = 0.04045;
+use crate::spec::{Rgba, SeriesEmphasis, srgb_relative_luminance};
 
 /// Minimum WCAG 2.1 contrast ratio required to keep a semantically tinted chart label color.
 pub(crate) const MIN_COLORED_LABEL_CONTRAST: f64 = 3.0;
@@ -267,20 +265,6 @@ fn composite_srgb(fg: Rgba, [bg_r, bg_g, bg_b]: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn linearize_srgb_channel(channel: f64) -> f64 {
-    if channel <= SRGB_LINEAR_THRESHOLD {
-        channel / 12.92
-    } else {
-        ((channel + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn relative_luminance([r, g, b]: [f64; 3]) -> f64 {
-    0.2126 * linearize_srgb_channel(r)
-        + 0.7152 * linearize_srgb_channel(g)
-        + 0.0722 * linearize_srgb_channel(b)
-}
-
 fn contrast_ratio(l1: f64, l2: f64) -> f64 {
     let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
     (hi + 0.05) / (lo + 0.05)
@@ -290,7 +274,10 @@ fn contrast_ratio(l1: f64, l2: f64) -> f64 {
 pub(crate) fn contrast_ratio_over_bg(fg: Rgba, bg: Rgba) -> f64 {
     let bg_rgb = rgba_to_unit_rgb(bg);
     let fg_rgb = composite_srgb(fg, bg_rgb);
-    contrast_ratio(relative_luminance(fg_rgb), relative_luminance(bg_rgb))
+    contrast_ratio(
+        srgb_relative_luminance(fg_rgb),
+        srgb_relative_luminance(bg_rgb),
+    )
 }
 
 /// Selects between `primary` and `alt` by higher WCAG 2.1 sRGB contrast ratio against `bg`
@@ -298,13 +285,13 @@ pub(crate) fn contrast_ratio_over_bg(fg: Rgba, bg: Rgba) -> f64 {
 /// breaking exact ties deterministically toward `primary`.
 pub(crate) fn choose_contrasting_color(bg: Rgba, canvas: Rgba, primary: Rgba, alt: Rgba) -> Rgba {
     let effective_bg = composite_srgb(bg, rgba_to_unit_rgb(canvas));
-    let bg_lum = relative_luminance(effective_bg);
+    let bg_lum = srgb_relative_luminance(effective_bg);
     let primary_contrast = contrast_ratio(
-        relative_luminance(composite_srgb(primary, effective_bg)),
+        srgb_relative_luminance(composite_srgb(primary, effective_bg)),
         bg_lum,
     );
     let alt_contrast = contrast_ratio(
-        relative_luminance(composite_srgb(alt, effective_bg)),
+        srgb_relative_luminance(composite_srgb(alt, effective_bg)),
         bg_lum,
     );
     if primary_contrast.total_cmp(&alt_contrast) != Ordering::Less {

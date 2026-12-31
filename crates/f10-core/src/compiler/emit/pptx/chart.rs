@@ -12,8 +12,9 @@ use crate::compiler::bind::BoundStrokeSide;
 use crate::compiler::emit::common::{SharedTextShaper, clamp_radius};
 use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
 use crate::compiler::emit::pptx::style::{
-    CustomGeomFill, EmuPathCmd, StrokeAlign, resolve_paragraph_run_fonts, write_cust_geom,
-    write_emu_xfrm, write_ln, write_no_ln, write_rect_or_round_rect_geom, write_solid_fill,
+    CustomGeomFill, EmuPathCmd, StrokeAlign, XfrmFlip, resolve_paragraph_run_fonts,
+    write_cust_geom, write_emu_xfrm, write_ln, write_no_ln, write_rect_or_round_rect_geom,
+    write_solid_fill,
 };
 use crate::compiler::emit::pptx::text::{ChartTextRunStyle, write_chart_text_body};
 use crate::compiler::emit::pptx::units::Emu;
@@ -1062,7 +1063,7 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *cx, *cy, false, false)?;
+                    write_emu_xfrm(w, *x, *y, *cx, *cy, XfrmFlip::NONE)?;
                     write_rect_or_round_rect_geom(w, *clamped_radius, *final_w, *final_h)?;
                     write_optional_solid_fill(w, *fill, inherited_opacity)?;
                     write_optional_chart_ln(w, *stroke, inherited_opacity)
@@ -1089,7 +1090,17 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *cx, *cy, *flip_h, *flip_v)?;
+                    write_emu_xfrm(
+                        w,
+                        *x,
+                        *y,
+                        *cx,
+                        *cy,
+                        XfrmFlip {
+                            flip_h: *flip_h,
+                            flip_v: *flip_v,
+                        },
+                    )?;
                     w.elem("a:prstGeom", &[("prst", "line")], |w| {
                         w.empty("a:avLst", &[])
                     })?;
@@ -1116,7 +1127,7 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *cx, *cy, false, false)?;
+                    write_emu_xfrm(w, *x, *y, *cx, *cy, XfrmFlip::NONE)?;
                     w.elem("a:prstGeom", &[("prst", "ellipse")], |w| {
                         w.empty("a:avLst", &[])
                     })?;
@@ -1145,7 +1156,7 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *path_w, *path_h, false, false)?;
+                    write_emu_xfrm(w, *x, *y, *path_w, *path_h, XfrmFlip::NONE)?;
                     let fill_mode = if fill.is_none() {
                         CustomGeomFill::None
                     } else {
@@ -1178,7 +1189,7 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *cx, *cy, false, false)?;
+                    write_emu_xfrm(w, *x, *y, *cx, *cy, XfrmFlip::NONE)?;
                     w.elem("a:prstGeom", &[("prst", "rect")], |w| {
                         w.empty("a:avLst", &[])
                     })?;

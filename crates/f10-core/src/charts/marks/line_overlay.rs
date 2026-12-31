@@ -26,7 +26,7 @@ use crate::charts::multi_scenario_lines::series::{
     emphasis_label_weight, emphasis_marker_radius_pt, marker_obstacle_extent,
     should_draw_series_marker, sparse_non_null_bounds,
 };
-use crate::charts::scales::{LinearScale, normalize_f64_zero};
+use crate::charts::scales::LinearScale;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartNumericText, ChartStroke, ChartTextAnchor,
     ChartTextBaseline, ResolvedChartLabelText, pt_non_neg_from_f64, quote_collision_text,
@@ -34,7 +34,7 @@ use crate::charts::scene::{
 use crate::charts::tag::ChartTarget;
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
 use crate::format::NumericSignMode;
-use crate::geometry::Point;
+use crate::geometry::{Point, normalize_f64_zero};
 use crate::spec::{
     LineGapMode, MarkerPlacement, Rgba, SeriesEmphasis, StrokeStyle, ValueDomainMode,
 };

@@ -466,6 +466,7 @@ mod validated {
     };
     #[cfg(feature = "svg")]
     use super::{DecodedImagePayload, index_svg_elements};
+    use crate::geometry::{normalize_f32_zero, normalize_f64_zero};
 
     #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
     pub(crate) struct ValidatedMorphOverrides {
@@ -2849,14 +2850,6 @@ mod validated {
             count += count_bound_list_items(&item.children);
         }
         count
-    }
-
-    fn normalize_f32_zero(v: f32) -> f32 {
-        if v == 0.0 { 0.0 } else { v }
-    }
-
-    fn normalize_f64_zero(v: f64) -> f64 {
-        if v == 0.0 { 0.0 } else { v }
     }
 }
 

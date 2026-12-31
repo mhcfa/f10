@@ -1026,20 +1026,16 @@ fn column_header_text(header_rows: &[&BoundTableRow], col_idx: usize) -> Option<
     None
 }
 
-fn pt_f64(value: f64) -> Pt {
-    Pt::new("coord", value as f32).unwrap_or(Pt::ZERO)
-}
-
-fn pt_non_neg_f64(value: f64) -> Pt {
-    Pt::non_negative("size", value.max(0.0) as f32).unwrap_or(Pt::ZERO)
-}
-
 fn rect_from_f64_xywh(x: f64, y: f64, w: f64, h: f64) -> Rect {
-    let size = Size::new(pt_non_neg_f64(w), pt_non_neg_f64(h)).unwrap_or(Size::ZERO);
+    let size = Size::new(
+        Pt::non_negative_from_f64_saturated(w),
+        Pt::non_negative_from_f64_saturated(h),
+    )
+    .unwrap_or(Size::ZERO);
     Rect::from_origin_size(
         Point {
-            x: pt_f64(x),
-            y: pt_f64(y),
+            x: Pt::from_f64_saturated(x),
+            y: Pt::from_f64_saturated(y),
         },
         size,
     )

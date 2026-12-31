@@ -3,10 +3,9 @@
 use std::cmp::Ordering;
 
 use crate::charts::marks::geom::{Aabb, SeriesObstacles, segment_interior_overlap_length};
-use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{ChartError, ChartPrimitive, pt_non_neg_from_f64};
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
-use crate::geometry::Rect;
+use crate::geometry::{Rect, normalize_f64_zero};
 use crate::spec::Rgba;
 
 const LABEL_BACKDROP_PAD_X_REGULAR_PT: f64 = 2.5;

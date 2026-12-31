@@ -4,16 +4,15 @@ use std::num::NonZeroUsize;
 
 use super::common::{
     check_formatted_value, validate_finite_f64, validate_legend_ncol,
-    validate_multiline_non_blank_text, validate_optional_color_spec,
-    validate_optional_multiline_non_blank_text, validate_optional_non_blank_text,
-    validate_optional_value_fmt,
+    validate_multiline_non_blank_text, validate_optional_multiline_non_blank_text,
+    validate_optional_non_blank_text, validate_optional_value_fmt,
 };
 use super::{ValidatedDonut, ValidatedPie, ValidatedPieSlice};
 use crate::charts::polar::{
     MAX_DONUT_INNER_RADIUS_RATIO, MIN_DONUT_INNER_RADIUS_RATIO, PolarSliceAccumErrorKind,
     accumulate_polar_slices,
 };
-use crate::compiler::ingest::validate::ActiveTheme;
+use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_color_spec};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{DonutSpec, PieSliceSpec, PieSpec};

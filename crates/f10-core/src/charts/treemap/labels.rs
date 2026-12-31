@@ -3,11 +3,10 @@
 
 use crate::charts::legend::ViewportDensity;
 use crate::charts::marks::Aabb;
-use crate::charts::multi_scenario_lines::cap_center_offsets;
 use crate::charts::scene::{
     ChartError, ChartNumericText, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
-    NumericSlot, ResolvedChartLabelText, TextBoxMetrics, chart_text_aabb, point_from_f64,
-    pt_non_neg_from_f64,
+    NumericSlot, ResolvedChartLabelText, TextBoxMetrics, cap_center_offsets, chart_text_aabb,
+    point_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ChartTypographyScale, choose_contrasting_color};

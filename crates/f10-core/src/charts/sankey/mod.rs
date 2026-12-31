@@ -11,15 +11,15 @@ use crate::charts::legend::{
 use crate::charts::scales::{validate_chart_text, validate_multiline_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartSankeyStats,
-    ChartScene, ChartViewport, pt_non_neg_from_f64,
+    ChartScene, ChartTooSmallInput, ChartViewport, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartChromeKind, ChartPart, ChartTag, ChartTarget};
-use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
+use crate::charts::theme::ChartTheme;
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
-use crate::geometry::{Pt, Rect, format_pt_f64};
+use crate::geometry::{Pt, format_pt_f64};
 use crate::spec::{Rgba, SankeyLinkColorMode, SankeyNodeLabelMode};
-use crate::text::{FontMeasurer, MissingGlyph, format_missing_glyphs_message};
+use crate::text::{FontMeasurer, format_missing_glyphs_message};
 
 use self::geometry::{
     SankeyDensity, SankeyGeometryEnv, build_node_rect_primitive, solve_sankey_geometry,
@@ -332,14 +332,15 @@ pub fn render_sankey(
                 format_pt_f64(density.min_node_gap),
             )
         };
-        return Ok(too_small_output(
+        return Ok(ChartOutput::too_small(ChartTooSmallInput {
             viewport,
             plot_box,
-            resolved_viewport,
-            theme,
+            compact_mode: resolved_viewport.compact_mode(),
+            font_families: &theme.font_families,
+            domains: None,
             message,
-            &missing_glyphs,
-        ));
+            missing_glyphs: &missing_glyphs,
+        }));
     }
 
     let geom = solve_sankey_geometry(&SankeyGeometryEnv {
@@ -498,50 +499,6 @@ pub fn render_sankey(
         },
         diagnostics,
     })
-}
-
-fn too_small_output(
-    viewport: ChartViewport,
-    plot_box: Rect,
-    resolved_viewport: ResolvedChartViewport,
-    theme: &ChartTheme,
-    message: String,
-    missing_glyphs: &[MissingGlyph],
-) -> ChartOutput {
-    let mut diagnostics = vec![ChartDiagnostic {
-        code: DiagnosticCode::ChartTooSmall,
-        severity: Severity::Error,
-        message,
-    }];
-    if let Some(missing_msg) = format_missing_glyphs_message(missing_glyphs) {
-        diagnostics.push(ChartDiagnostic {
-            code: DiagnosticCode::MissingGlyph,
-            severity: Severity::Error,
-            message: missing_msg,
-        });
-    }
-    ChartOutput {
-        scene: ChartScene {
-            viewport,
-            plot_box,
-            font_families: theme.font_families.clone(),
-            primitives: Vec::new(),
-            zero_baseline: None,
-            compact_mode: resolved_viewport.compact_mode(),
-            clip_state: ChartClipState::Unclipped,
-            domains: None,
-            category_ticks: None,
-            legend: None,
-            value_labels: None,
-            segment_labels: None,
-            end_labels: None,
-            stacked_area: None,
-            polar: None,
-            sankey: None,
-            treemap: None,
-        },
-        diagnostics,
-    }
 }
 
 fn topo_err_to_chart_err(err: SankeyTopologyError) -> ChartError {

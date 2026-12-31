@@ -2,20 +2,20 @@
 //! displaced connectors, ribbon-overlap backdrops, and `CHART_LABEL_COLLISION` checks.
 
 use crate::charts::marks::{Aabb, emit_label_backdrop, expand_label_backdrop, scale_rgba_alpha};
-use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
-use crate::charts::scales::normalize_f64_zero;
+use crate::charts::multi_scenario_lines::{PAV_QUANT_MARGIN_PT, PavLabelInput, solve_pav_1d};
 use crate::charts::scene::{
     ChartDiagnostic, ChartError, ChartNumericText, ChartPrimitive, ChartSankeyDisplacedStats,
     ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartTextRenderStyle,
     ChartViewport, CollisionDetailList, MeasuredMultilineText, NumericSlot, ResolvedChartLabelText,
-    TextBlockMetrics, TextBoxMetrics, chart_text_aabb, layout_multiline_text,
-    measure_multiline_text, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
+    TextBoxMetrics, block_cap_center_offsets, cap_center_offsets, chart_text_aabb,
+    layout_multiline_text, measure_multiline_text, point_from_f64, pt_from_f64,
+    pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ChartTypographyScale, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::{NumericSignMode, ValueFormatSpec};
-use crate::geometry::{Pt, Rect};
+use crate::geometry::{Pt, Rect, normalize_f64_zero};
 use crate::spec::{SankeyNodeLabelMode, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -28,7 +28,6 @@ const NODE_NAME_WEIGHT: u16 = 500;
 const NODE_METRIC_WEIGHT: u16 = 400;
 const CONNECTOR_STROKE_WIDTH_PT: f64 = 0.6;
 const BACKDROP_ALPHA_SCALE: f32 = 0.85;
-const PAV_QUANT_MARGIN_PT: f64 = 0.01;
 
 /// Pre-measured optional single- or multi-line stage header and exact `CapCenter` extents.
 #[derive(Debug, Clone)]
@@ -51,15 +50,6 @@ impl PreparedStageHeaders {
             .get(stage_idx)
             .and_then(|opt| opt.as_ref())
             .map_or(0.0, |h| f64::from(h.measured.block.width.get()))
-    }
-}
-
-fn block_cap_center_offsets(block: TextBlockMetrics) -> (f64, f64) {
-    if block.line_count >= 2 {
-        let half = 0.5 * f64::from(block.height.get());
-        (half, half)
-    } else {
-        cap_center_offsets(block.single_line_box())
     }
 }
 

@@ -2,14 +2,16 @@
 
 use super::common::{
     check_formatted_value, validate_finite_f64, validate_multiline_non_blank_text,
-    validate_non_blank_text, validate_optional_color_spec,
-    validate_optional_multiline_non_blank_text, validate_optional_value_fmt,
+    validate_non_blank_text, validate_optional_multiline_non_blank_text,
+    validate_optional_value_fmt,
 };
 use super::{ValidatedSankey, ValidatedSankeyLink, ValidatedSankeyNode, ValidatedSankeyStage};
 use crate::charts::sankey::{
     SankeyTopoLink, SankeyTopoNode, SankeyTopologyError, validate_sankey_topology,
 };
-use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
+use crate::compiler::ingest::validate::{
+    ActiveTheme, validate_optional_color_spec, validate_unit_interval,
+};
 use crate::error::F10Error;
 use crate::spec::SankeySpec;
 

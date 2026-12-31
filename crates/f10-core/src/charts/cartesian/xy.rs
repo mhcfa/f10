@@ -7,15 +7,16 @@ use crate::charts::legend::{
     LegendGridLayout, SWATCH_LABEL_GAP_PT, ViewportDensity, clamp_plot_box, emit_legend_grid_at,
     format_chart_too_small_message, measured_line_height, validate_legend_entries,
 };
-use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
+use crate::charts::multi_scenario_lines::{PavLabelInput, solve_pav_1d};
 use crate::charts::scales::{
     LogTickSpacing, NiceAxisDomain, NiceLog10Domain, NumericScale, format_axis_ticks_with_mode,
     validate_chart_text, validate_optional_chart_text,
 };
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartOutput, ChartPrimitive, ChartResolvedDomains,
-    ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
-    PathCommand, TextBoxMetrics, chart_text_aabb, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
+    ChartScene, ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartTooSmallInput,
+    ChartViewport, PathCommand, TextBoxMetrics, cap_center_offsets, chart_text_aabb,
+    point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartChromeKind, ChartTag};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
@@ -363,7 +364,6 @@ where
     let solved = internal.solved;
     let mut missing_glyphs = internal.missing_glyphs;
     missing_glyphs.extend_from_slice(premeasured_missing_glyphs);
-    let mut diagnostics = Vec::new();
     let domains = ChartResolvedDomains::Xy {
         x: solved.x_domain.bounds()?,
         y: solved.y_domain.bounds()?,
@@ -372,46 +372,23 @@ where
     };
 
     if solved.too_small {
-        diagnostics.push(ChartDiagnostic {
-            code: DiagnosticCode::ChartTooSmall,
-            severity: Severity::Error,
+        return Ok(ChartOutput::too_small(ChartTooSmallInput {
+            viewport,
+            plot_box: solved.plot_box,
+            compact_mode: solved.resolved_viewport.compact_mode(),
+            font_families: &theme.font_families,
+            domains: Some(domains),
             message: format_chart_too_small_message(
                 solved.plot_box,
                 solved.raw_plot_width,
                 solved.raw_plot_height,
                 theme,
             ),
-        });
-        if let Some(missing_msg) = format_missing_glyphs_message(&missing_glyphs) {
-            diagnostics.push(ChartDiagnostic {
-                code: DiagnosticCode::MissingGlyph,
-                severity: Severity::Error,
-                message: missing_msg,
-            });
-        }
-        return Ok(ChartOutput {
-            scene: ChartScene {
-                viewport,
-                plot_box: solved.plot_box,
-                font_families: theme.font_families.clone(),
-                primitives: Vec::new(),
-                zero_baseline: None,
-                compact_mode: solved.resolved_viewport.compact_mode(),
-                clip_state: ChartClipState::Unclipped,
-                domains: Some(domains),
-                category_ticks: None,
-                legend: None,
-                value_labels: None,
-                segment_labels: None,
-                end_labels: None,
-                stacked_area: None,
-                polar: None,
-                sankey: None,
-                treemap: None,
-            },
-            diagnostics,
-        });
+            missing_glyphs: &missing_glyphs,
+        }));
     }
+
+    let mut diagnostics = Vec::new();
 
     let plot_box = solved.plot_box;
     let plot_left = plot_box.x();

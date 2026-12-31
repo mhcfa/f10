@@ -296,6 +296,20 @@ pub(super) fn write_rect_xfrm(w: &mut XmlWriter, rect: Rect) -> Result<(), F10Er
     })
 }
 
+/// Horizontal/vertical flip attributes emitted on `<a:xfrm>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct XfrmFlip {
+    pub flip_h: bool,
+    pub flip_v: bool,
+}
+
+impl XfrmFlip {
+    pub(super) const NONE: Self = Self {
+        flip_h: false,
+        flip_v: false,
+    };
+}
+
 /// Writes `<a:xfrm [flipH="1"] [flipV="1"]><a:off .../><a:ext .../></a:xfrm>` from integer EMU.
 pub(super) fn write_emu_xfrm(
     w: &mut XmlWriter,
@@ -303,14 +317,13 @@ pub(super) fn write_emu_xfrm(
     y: i64,
     cx: i64,
     cy: i64,
-    flip_h: bool,
-    flip_v: bool,
+    flip: XfrmFlip,
 ) -> Result<(), F10Error> {
     let x_str = x.to_string();
     let y_str = y.to_string();
     let cx_str = cx.to_string();
     let cy_str = cy.to_string();
-    let attrs: &[(&str, &str)] = match (flip_h, flip_v) {
+    let attrs: &[(&str, &str)] = match (flip.flip_h, flip.flip_v) {
         (false, false) => &[],
         (true, false) => &[("flipH", "1")],
         (false, true) => &[("flipV", "1")],

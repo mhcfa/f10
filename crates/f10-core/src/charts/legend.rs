@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 
 use crate::charts::multi_scenario_lines::series::emphasis_legend_marker_radius_pt;
-use crate::charts::scales::{normalize_f64_zero, validate_chart_text};
+use crate::charts::scales::validate_chart_text;
 use crate::charts::scene::{
     ChartError, ChartExternalLegendLoc, ChartLegendStats, ChartMarkerShape, ChartPrimitive,
     ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, TextBoxMetrics,
@@ -11,7 +11,7 @@ use crate::charts::scene::{
     point_from_f64, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
-use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
+use crate::geometry::{Pt, Rect, format_pt, format_pt_f64, normalize_f64_zero};
 use crate::spec::{Rgba, SeriesEmphasis, StrokeStyle};
 use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle};
 

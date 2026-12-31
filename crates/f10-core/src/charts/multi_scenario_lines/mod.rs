@@ -18,14 +18,14 @@ use crate::charts::marks::{
     collect_mark_domain_values, extract_secondary_axis_spec, finalize_overlay_marks_and_collisions,
     has_secondary_line_overlay, resolve_chart_legend, validate_marks,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_categories, validate_series_name};
+use crate::charts::scales::{validate_categories, validate_series_name};
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartNumericText, ChartOutput, ChartViewport,
-    ResolvedChartLabelText, TextBoxMetrics, pt_non_neg_from_f64,
+    ResolvedChartLabelText, TextBoxMetrics, cap_center_offsets, pt_non_neg_from_f64,
 };
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{NumericSignMode, ValueFormatSpec};
-use crate::geometry::Pt;
+use crate::geometry::{Pt, normalize_f64_zero};
 use crate::spec::{
     EndLabelMode, LineGapMode, LineInterpolation, MarkerPlacement, Rgba, SeriesEmphasis,
     SeriesMarker, StrokeStyle,
@@ -34,9 +34,9 @@ use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
 use self::labels::partition_end_labels;
 pub(crate) use self::labels::{
-    EarlyEndLabelGroup, EarlyEndLabelItem, EarlyEndLabelParams, PavLabelInput,
-    RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak, cap_center_offsets,
-    emit_early_ending_labels, emit_right_edge_end_labels, solve_pav_1d,
+    EarlyEndLabelGroup, EarlyEndLabelItem, EarlyEndLabelParams, PAV_QUANT_MARGIN_PT, PavLabelInput,
+    RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak, emit_early_ending_labels,
+    emit_right_edge_end_labels, solve_pav_1d,
 };
 #[cfg(test)]
 pub(crate) use self::series::clip_segment_to_value_slab;

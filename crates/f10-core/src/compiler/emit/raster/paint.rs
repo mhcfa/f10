@@ -27,7 +27,7 @@ use crate::images::{
     DecodedPixelFormat, DecodedRasterPixels, ExifOrientation, ImageFormat, decode_jpeg_pixels,
     decode_png_pixels, decode_webp_pixels,
 };
-use crate::spec::{ArrowHead, ImageFit, Rgba};
+use crate::spec::{ArrowHead, ImageFit, Rgba, srgb_relative_luminance};
 
 /// Upper bound on pooled clip masks retained per `RasterSession`.
 const MAX_POOLED_MASKS: usize = 8;
@@ -104,21 +104,6 @@ pub(super) fn preblend_rgba_over_white(color: Rgba) -> Rgba {
     }
 }
 
-fn srgb_channel_to_linear(c: f64) -> f64 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn srgb_relative_luminance(r_srgb: f64, g_srgb: f64, b_srgb: f64) -> f64 {
-    let r = srgb_channel_to_linear(r_srgb.clamp(0.0, 1.0));
-    let g = srgb_channel_to_linear(g_srgb.clamp(0.0, 1.0));
-    let b = srgb_channel_to_linear(b_srgb.clamp(0.0, 1.0));
-    0.2126 * r + 0.7152 * g + 0.0722 * b
-}
-
 /// Resolves `EmphasisFillBlend` to a deterministic `tiny_skia::BlendMode`.
 ///
 /// `Auto` computes WCAG sRGB relative luminance `L` in `f64` from `page_fill` pre-blended over
@@ -161,7 +146,7 @@ pub(super) fn resolve_emphasis_fill_blend(
                     }
                 }
             };
-            if srgb_relative_luminance(r, g, b) < 0.5 {
+            if srgb_relative_luminance([r, g, b]) < 0.5 {
                 BlendMode::Screen
             } else {
                 BlendMode::Multiply

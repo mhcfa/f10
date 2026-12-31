@@ -7,10 +7,9 @@ use super::common::{
     validate_bar_style_value_label_mode, validate_cartesian_chrome, validate_categories_list,
     validate_category_index, validate_explicit_lim, validate_finite_f64,
     validate_grouped_bar_prefix, validate_legend_ncol, validate_multiline_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_override_labels, validate_optional_value_fmt,
-    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
-    validate_zero_anchored_bar_limits,
+    validate_optional_non_blank_text, validate_optional_override_labels,
+    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
+    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
 };
 use super::marks::{ChartMarksContext, collect_validated_mark_values, validate_chart_marks};
 use super::{
@@ -20,7 +19,7 @@ use super::{
 };
 use crate::charts::bars::ValueLabelHeadroom;
 use crate::charts::{CartesianChrome, ChartOrientation, ValueDomainMode};
-use crate::compiler::ingest::validate::ActiveTheme;
+use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_color_spec};
 use crate::error::F10Error;
 use crate::spec::{
     BarColorMode, BarStyle, EndLabelMode, FootballFieldColorMode, FootballFieldSpec,

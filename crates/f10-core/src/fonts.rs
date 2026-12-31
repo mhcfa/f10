@@ -13,6 +13,7 @@ use skrifa::raw::types::MajorMinor;
 use skrifa::{FontRef, Tag as SkrifaTag};
 
 use crate::error::{F10Error, FontRegistryResource};
+use crate::geometry::normalize_f32_zero;
 use crate::id::{FontBlobId, FontFaceId};
 
 const FVAR_TAG: SkrifaTag = SkrifaTag::new(b"fvar");
@@ -533,10 +534,6 @@ fn convert_slant(style: fontique::FontStyle) -> FontSlant {
         fontique::FontStyle::Italic => FontSlant::Italic,
         fontique::FontStyle::Oblique(_) => FontSlant::Oblique,
     }
-}
-
-fn normalize_f32_zero(value: f32) -> f32 {
-    if value == 0.0 { 0.0 } else { value }
 }
 
 fn validate_face_axes(

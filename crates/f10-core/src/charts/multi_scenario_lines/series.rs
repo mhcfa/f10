@@ -3,14 +3,14 @@
 use crate::charts::cartesian::CartesianPlotContext;
 use crate::charts::curves::{CurveXAxis, emit_monotone_cubic_run};
 use crate::charts::marks::{Aabb, AxisLimitKind, Segment2D, SeriesObstacles, scale_rgba_alpha};
-use crate::charts::scales::{LinearScale, normalize_f64_zero};
+use crate::charts::scales::LinearScale;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartPrimitive, ChartStroke, PathCommand,
     marker_optical_half_extent, marker_primitive, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
-use crate::geometry::{Point, Pt};
+use crate::geometry::{Point, Pt, normalize_f64_zero};
 use crate::spec::{
     LineGapMode, LineInterpolation, MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker,
     StrokeStyle,

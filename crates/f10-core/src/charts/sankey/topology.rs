@@ -2,7 +2,7 @@
 
 use indexmap::{IndexMap, IndexSet};
 
-use crate::charts::scales::normalize_f64_zero;
+use crate::geometry::normalize_f64_zero;
 
 /// Lightweight borrowed node descriptor passed to `validate_sankey_topology`.
 #[derive(Debug, Clone, Copy)]

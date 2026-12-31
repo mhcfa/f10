@@ -10,7 +10,6 @@ use crate::charts::marks::{
     compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
     expand_label_backdrop, score_label_slot,
 };
-use crate::charts::scales::normalize_f64_zero;
 #[cfg(any(feature = "raster", test))]
 use crate::charts::scene::ChartNumericText;
 use crate::charts::scene::{
@@ -19,7 +18,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::resolve_legible_label_color;
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{Rgba, SeriesEmphasis, StrokeStyle};
 
 use super::series::{
@@ -34,7 +33,7 @@ const END_LABEL_CONNECTOR_SHIFT_THRESHOLD_PT: f64 = 1.0;
 
 const EARLY_LABEL_CLEARANCE_REGULAR_PT: f64 = 3.5;
 const EARLY_LABEL_CLEARANCE_COMPACT_PT: f64 = 2.5;
-const PAV_QUANT_MARGIN_PT: f64 = 0.01;
+pub(crate) const PAV_QUANT_MARGIN_PT: f64 = 0.01;
 
 /// Target center coordinate and exact `chart_text_aabb` vertical extents for 1D PAV relaxation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -930,13 +929,4 @@ impl EarlyGroupScore {
             })
             .then_with(|| self.anchor_idx.cmp(&other.anchor_idx))
     }
-}
-
-pub(crate) fn cap_center_offsets(metrics: TextBoxMetrics) -> (f64, f64) {
-    let cap_h = f64::from(metrics.cap_height.get());
-    let asc = f64::from(metrics.ascent.get()).max(cap_h);
-    let desc = f64::from(metrics.descent.get());
-    let top_offset = (asc - 0.5 * cap_h).max(0.0);
-    let bottom_offset = (0.5 * cap_h + desc).max(0.0);
-    (top_offset, bottom_offset)
 }

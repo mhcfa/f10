@@ -267,6 +267,22 @@ pub(crate) struct ShapedLine {
     pub link_spans: Vec<ShapedLinkSpan>,
 }
 
+impl ShapedLine {
+    /// Returns the `(start_x, end_x)` visible-glyph horizontal span in paragraph-local `f64`
+    /// points, excluding hanging trailing whitespace on the logical line end.
+    pub(crate) fn visible_x_span_f64(&self, is_rtl: bool) -> (f64, f64) {
+        let off_x = f64::from(self.offset_x.get());
+        let vis_w = f64::from(self.visible_advance.get());
+        if is_rtl {
+            let adv = f64::from(self.advance.get());
+            let hanging = (adv - vis_w).max(0.0);
+            (off_x + hanging, off_x + adv)
+        } else {
+            (off_x, off_x + vis_w)
+        }
+    }
+}
+
 /// Contiguous visual run of glyphs sharing font face, size, baseline, variations, and caller `run_index`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ShapedGlyphRun {
@@ -313,20 +329,20 @@ struct SpanSegment {
 
 fn push_clamped_span_rect(
     seg: SpanSegment,
-    vis_start_x: f32,
-    vis_end_x: f32,
+    vis_start_x: f64,
+    vis_end_x: f64,
     origin_x: f64,
     origin_y: f64,
     out: &mut Vec<Rect>,
 ) {
-    let clamped_start = seg.start_x.max(vis_start_x);
-    let clamped_end = seg.end_x.min(vis_end_x);
-    let width_f64 = f64::from(clamped_end) - f64::from(clamped_start);
+    let clamped_start = f64::from(seg.start_x).max(vis_start_x);
+    let clamped_end = f64::from(seg.end_x).min(vis_end_x);
+    let width_f64 = clamped_end - clamped_start;
     let height_f64 = f64::from(seg.bottom_y) - f64::from(seg.top_y);
     if !width_f64.is_finite() || !height_f64.is_finite() || width_f64 <= 0.0 || height_f64 <= 0.0 {
         return;
     }
-    let x_f32 = (origin_x + f64::from(clamped_start)) as f32;
+    let x_f32 = (origin_x + clamped_start) as f32;
     let y_f32 = (origin_y + f64::from(seg.top_y)) as f32;
     let w_f32 = width_f64 as f32;
     let h_f32 = height_f64 as f32;
@@ -366,18 +382,7 @@ pub(crate) fn extract_span_rects(
     let mut rects = Vec::new();
 
     for line in &paragraph.lines {
-        let hanging_advance = (line.advance.get() - line.visible_advance.get()).max(0.0);
-        let (vis_start_x, vis_end_x) = if paragraph.is_rtl {
-            (
-                line.offset_x.get() + hanging_advance,
-                line.offset_x.get() + line.advance.get(),
-            )
-        } else {
-            (
-                line.offset_x.get(),
-                line.offset_x.get() + line.visible_advance.get(),
-            )
-        };
+        let (vis_start_x, vis_end_x) = line.visible_x_span_f64(paragraph.is_rtl);
 
         let mut active: Option<SpanSegment> = None;
 

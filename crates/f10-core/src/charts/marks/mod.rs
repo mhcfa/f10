@@ -22,15 +22,14 @@ use crate::charts::cartesian::{
     LegendSwatch,
 };
 use crate::charts::multi_scenario_lines::series::validate_series_marker_placement;
-use crate::charts::scales::{
-    normalize_f64_zero, validate_chart_text, validate_multiline_chart_text,
-};
+use crate::charts::scales::{validate_chart_text, validate_multiline_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList, LabeledRect,
 };
 use crate::charts::tag::ChartMarkKind;
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
+use crate::geometry::normalize_f64_zero;
 use crate::spec::{
     CalloutLeaderStyle, CalloutPointer, CalloutStyle, GrowthArrowStyle, LineInterpolation,
     MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker, StrokeStyle, ValueDomainMode,

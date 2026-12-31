@@ -14,7 +14,10 @@ use crate::format::{displayed_decimal_places, format_number_max_decimals, lerp_n
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub(crate) use crate::spec::ChartMarkerShape;
 use crate::spec::{NumericScaleKind, Rgba, StrokeStyle, TreemapTiling};
-use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, WrappedLine};
+use crate::text::{
+    FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, WrappedLine,
+    format_missing_glyphs_message,
+};
 
 /// Line-to-line visual gap ratio (`line_gap = 0.20 * font_size`) between consecutive lines
 /// in a multi-line chart text block.
@@ -610,7 +613,7 @@ impl ChartPrimitive {
                     let next_y = f64::from(text.position.y.get()) + dy;
                     text.position = Point {
                         x: position.x,
-                        y: pt_from_f64_saturated(next_y),
+                        y: Pt::from_f64_saturated(next_y),
                     };
                     text.anchor = anchor;
                     text.color = color;
@@ -1800,11 +1803,63 @@ pub struct ChartDiagnostic {
     pub message: String,
 }
 
+/// Input bundle for `ChartOutput::too_small`.
+pub(crate) struct ChartTooSmallInput<'a> {
+    pub viewport: ChartViewport,
+    pub plot_box: Rect,
+    pub compact_mode: ChartCompactMode,
+    pub font_families: &'a [String],
+    pub domains: Option<ChartResolvedDomains>,
+    pub message: String,
+    pub missing_glyphs: &'a [MissingGlyph],
+}
+
 /// Complete chart render output pairing vector scene and collected diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartOutput {
     pub scene: ChartScene,
     pub diagnostics: Vec<ChartDiagnostic>,
+}
+
+impl ChartOutput {
+    /// Builds an empty `ChartScene` carrying `CHART_TOO_SMALL` and any pre-measured
+    /// `MISSING_GLYPH` diagnostics.
+    pub(crate) fn too_small(input: ChartTooSmallInput<'_>) -> Self {
+        let mut diagnostics = vec![ChartDiagnostic {
+            code: DiagnosticCode::ChartTooSmall,
+            severity: Severity::Error,
+            message: input.message,
+        }];
+        if let Some(missing_msg) = format_missing_glyphs_message(input.missing_glyphs) {
+            diagnostics.push(ChartDiagnostic {
+                code: DiagnosticCode::MissingGlyph,
+                severity: Severity::Error,
+                message: missing_msg,
+            });
+        }
+        Self {
+            scene: ChartScene {
+                viewport: input.viewport,
+                plot_box: input.plot_box,
+                font_families: input.font_families.to_vec(),
+                primitives: Vec::new(),
+                zero_baseline: None,
+                compact_mode: input.compact_mode,
+                clip_state: ChartClipState::Unclipped,
+                domains: input.domains,
+                category_ticks: None,
+                legend: None,
+                value_labels: None,
+                segment_labels: None,
+                end_labels: None,
+                stacked_area: None,
+                polar: None,
+                sankey: None,
+                treemap: None,
+            },
+            diagnostics,
+        }
+    }
 }
 
 /// Resolves a `ChartText` vertical anchor `y` to its alphabetic baseline `y` in top-left `pt`.
@@ -1815,7 +1870,7 @@ pub fn resolve_baseline_y(y: Pt, cap_height: Pt, baseline: ChartTextBaseline) ->
         ChartTextBaseline::Hanging => f64::from(cap_height.get()),
     };
     let resolved = f64::from(y.get()) + offset;
-    pt_from_f64_saturated(resolved)
+    Pt::from_f64_saturated(resolved)
 }
 
 /// Computes the exact center `Point` of a quantized `Rect` for `ChartGeometryAnchor::Center`.
@@ -1854,6 +1909,26 @@ impl TextBoxMetrics {
     }
 }
 
+/// Computes `(top_offset, bottom_offset)` relative to a single-line `CapCenter` anchor y.
+pub(crate) fn cap_center_offsets(metrics: TextBoxMetrics) -> (f64, f64) {
+    let cap_h = f64::from(metrics.cap_height.get());
+    let asc = f64::from(metrics.ascent.get()).max(cap_h);
+    let desc = f64::from(metrics.descent.get());
+    let top_offset = (asc - 0.5 * cap_h).max(0.0);
+    let bottom_offset = (0.5 * cap_h + desc).max(0.0);
+    (top_offset, bottom_offset)
+}
+
+/// Computes `(top_offset, bottom_offset)` relative to a single- or multi-line `CapCenter` block center.
+pub(crate) fn block_cap_center_offsets(block: TextBlockMetrics) -> (f64, f64) {
+    if block.line_count >= 2 {
+        let half = 0.5 * f64::from(block.height.get());
+        (half, half)
+    } else {
+        cap_center_offsets(block.single_line_box())
+    }
+}
+
 /// Summary bounding metrics for a single- or multi-line chart text block (`Copy` for `BarLabelHost`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextBlockMetrics {
@@ -1869,7 +1944,7 @@ impl TextBlockMetrics {
     pub(crate) fn from_box(metrics: TextBoxMetrics) -> Self {
         let asc = f64::from(metrics.ascent.get()).max(f64::from(metrics.cap_height.get()));
         let desc = f64::from(metrics.descent.get());
-        let height = pt_non_neg_from_f64_saturated((asc + desc).max(0.0));
+        let height = Pt::non_negative_from_f64_saturated((asc + desc).max(0.0));
         Self {
             width: metrics.width,
             height,
@@ -2365,22 +2440,6 @@ pub(crate) fn point_from_f64(field: &'static str, x: f64, y: f64) -> Result<Poin
         x: pt_from_f64(field, x)?,
         y: pt_from_f64(field, y)?,
     })
-}
-
-fn pt_from_f64_saturated(value: f64) -> Pt {
-    if !value.is_finite() {
-        return Pt::ZERO;
-    }
-    let clamped = value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
-    Pt::new("y", clamped).unwrap_or(Pt::ZERO)
-}
-
-fn pt_non_neg_from_f64_saturated(value: f64) -> Pt {
-    if !value.is_finite() || value <= 0.0 {
-        return Pt::ZERO;
-    }
-    let clamped = value.min(f64::from(f32::MAX)) as f32;
-    Pt::non_negative("height", clamped).unwrap_or(Pt::ZERO)
 }
 
 #[cfg(test)]

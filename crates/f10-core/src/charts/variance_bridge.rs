@@ -24,9 +24,7 @@ use crate::charts::marks::{
     extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
     validate_marks,
 };
-use crate::charts::scales::{
-    normalize_f64_zero, validate_multiline_chart_text, validate_optional_chart_text,
-};
+use crate::charts::scales::{validate_multiline_chart_text, validate_optional_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartTextAnchor,
     ChartTextBaseline, ChartTextRenderStyle, ChartValueLabelStats, ChartViewport,
@@ -36,7 +34,7 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color, resolve_legible_label_color};
 use crate::format::{NumericSignMode, ValueFormatSpec};
-use crate::geometry::{Point, Pt};
+use crate::geometry::{Point, Pt, normalize_f64_zero};
 use crate::spec::{BridgeStepKind, ChartVisibility, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 

@@ -23,19 +23,19 @@ use crate::charts::multi_scenario_lines::series::{
 };
 use crate::charts::multi_scenario_lines::{
     EarlyEndLabelGroup, EarlyEndLabelItem, EarlyEndLabelParams, RightEdgeEndLabelItem,
-    RightEdgeLabelParams, RightEdgeTieBreak, cap_center_offsets, emit_early_ending_labels,
-    emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
+    RightEdgeLabelParams, RightEdgeTieBreak, emit_early_ending_labels, emit_right_edge_end_labels,
+    end_label_gap_pt, end_label_min_gap_pt,
 };
-use crate::charts::scales::{normalize_f64_zero, transform_axis_value, validate_series_name};
+use crate::charts::scales::{transform_axis_value, validate_series_name};
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartNumericText, ChartOutput, ChartPrimitive, ChartStroke,
-    ChartViewport, LabeledRect, ResolvedChartLabelText, TextBoxMetrics, marker_primitive,
-    pt_non_neg_from_f64,
+    ChartViewport, LabeledRect, ResolvedChartLabelText, TextBoxMetrics, cap_center_offsets,
+    marker_primitive, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
 use crate::format::{NumericSignMode, ValueFormatSpec};
-use crate::geometry::{Point, Pt};
+use crate::geometry::{Point, Pt, normalize_f64_zero};
 use crate::spec::{
     ChartVisibility, EndLabelMode, LineInterpolation, MarkerPlacement, NumericScaleKind, Rgba,
     SeriesEmphasis, SeriesMarker, StrokeStyle, XAxisPosition,

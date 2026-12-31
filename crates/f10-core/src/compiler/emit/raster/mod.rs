@@ -35,7 +35,8 @@ use crate::compiler::bind::{
     ImageAssetId,
 };
 use crate::compiler::emit::common::{
-    clamp_radius, collect_bound_list_items, validate_document_pages, validate_table_shape,
+    clamp_radius, collect_bound_list_items, table_border_band_lines, validate_document_pages,
+    validate_table_shape,
 };
 use crate::compiler::emit::frame::{
     EmphasisStyle, FrameState, ResolvedTarget, SlideDirection, StrokeReveal, Transform2D,
@@ -71,7 +72,8 @@ use crate::compiler::emit::{
 };
 use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::inspect::chart::{
-    ChartEmphasisFilter, PreShapedChartText, resolve_chart_emphasis_bbox, sankey_node_stage_map,
+    BboxAccum, ChartEmphasisFilter, PreShapedChartText, resolve_chart_emphasis_bbox,
+    sankey_node_stage_map,
 };
 use crate::compiler::inspect::{
     PageSelector, list_item_page_rect, resolve_bound_span_paragraph, resolve_page_selector,
@@ -2924,7 +2926,7 @@ impl<'a> RasterContext<'a> {
             // Compute row opacity-layer bbox covering cells (expanded by any single-column
             // `TableColumn` transform), paragraphs, and owned horizontal rules, while keeping
             // `row_rect_bbox` as `row_ov`'s resting anchor bbox.
-            let mut row_bounds = SubtreeBounds::new();
+            let mut row_bounds = BboxAccum::new();
             row_bounds.include_rect(
                 table_x,
                 band_top_f64 as f32,
@@ -3143,9 +3145,9 @@ impl<'a> RasterContext<'a> {
                         let cw = laid_out_cell.rect.width().get();
                         let ch = laid_out_cell.rect.height().get();
                         let cell_rect_bbox = [cx, cy, cx + cw, cy + ch];
-                        let mut cell_b = SubtreeBounds::new();
+                        let mut cell_b = BboxAccum::new();
                         cell_b.include_bbox(cell_rect_bbox);
-                        cell_b.include_paragraph(text_x, text_y, &laid_out_cell.paragraph);
+                        include_paragraph(&mut cell_b, text_x, text_y, &laid_out_cell.paragraph);
                         let cell_layer_bbox = cell_b.finish().unwrap_or(cell_rect_bbox);
                         paint_with_table_cell_override(
                             row_t,
@@ -3534,7 +3536,7 @@ impl<'a> RasterContext<'a> {
                 (EmphasisStyle::Box, Some(stroke_color)) => {
                     let half_sw = eb.stroke_width * 0.5;
                     let mut pb = PathBuilder::new();
-                    let mut bounds = SubtreeBounds::new();
+                    let mut bounds = BboxAccum::new();
                     let mut any = false;
                     for &[ex, ey, ew, eh] in &padded_rects {
                         let radius = clamp_radius(eb.radius, ew, eh);
@@ -3559,7 +3561,7 @@ impl<'a> RasterContext<'a> {
                 (EmphasisStyle::Underline, Some(stroke_color)) => {
                     let half_sw = eb.stroke_width * 0.5;
                     let mut pb = PathBuilder::new();
-                    let mut bounds = SubtreeBounds::new();
+                    let mut bounds = BboxAccum::new();
                     for &[ex, ey, ew, eh] in &padded_rects {
                         let y_edge = ey + eh;
                         if resolved.is_rtl {
@@ -4037,57 +4039,19 @@ fn paint_table_border_band(
     span_end: f32,
     border: BoundTableBorder,
 ) -> Result<(), F10Error> {
-    let mut draw_at = |center_f64: f64, side: BoundStrokeSide| -> Result<(), F10Error> {
-        let center = center_f64 as f32;
-        if !center.is_finite() {
-            return Err(F10Error::RasterEmitFailed {
-                reason: format!("table border center coordinate ({center_f64}) overflows f32"),
-            });
-        }
+    let lines = table_border_band_lines(band_origin_f64, border, EmitTarget::Raster)?;
+    let mut draw_at = |center: f32| -> Result<(), F10Error> {
         let (start, end) = match direction {
             Direction::Horizontal => ((span_start, center), (span_end, center)),
             Direction::Vertical => ((center, span_start), (center, span_end)),
         };
-        draw_line_segment(target, start, end, side)
+        draw_line_segment(target, start, end, lines.side)
     };
-
-    match border {
-        BoundTableBorder::Solid { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Solid,
-            },
-        ),
-        BoundTableBorder::Dashed { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Dashed,
-            },
-        ),
-        BoundTableBorder::Dotted { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Dotted,
-            },
-        ),
-        BoundTableBorder::Double { weight, gap, color } => {
-            let w_f64 = f64::from(weight.get());
-            let g_f64 = f64::from(gap.get());
-            let side = BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Solid,
-            };
-            draw_at(band_origin_f64 + 0.5 * w_f64, side)?;
-            draw_at(band_origin_f64 + 1.5 * w_f64 + g_f64, side)
-        }
+    draw_at(lines.first_center)?;
+    if let Some(second_center) = lines.second_center {
+        draw_at(second_center)?;
     }
+    Ok(())
 }
 
 fn paint_rule(
@@ -4275,9 +4239,9 @@ fn paint_single_diagram_connector(
 }
 
 fn connector_points_bbox(points: &[crate::geometry::Point], pad: f32) -> Option<[f32; 4]> {
-    let mut b = SubtreeBounds::new();
+    let mut b = BboxAccum::new();
     for pt in points {
-        b.include_point_pad(pt.x.get(), pt.y.get(), pad);
+        include_point_pad(&mut b, pt.x.get(), pt.y.get(), pad);
     }
     b.finish()
 }
@@ -4288,14 +4252,14 @@ fn bus_connector_bbox(
     drops: &[Option<(crate::geometry::Point, crate::geometry::Point)>],
     pad: f32,
 ) -> Option<[f32; 4]> {
-    let mut b = SubtreeBounds::new();
+    let mut b = BboxAccum::new();
     for seg in trunk
         .iter()
         .chain(crossbar.iter())
         .chain(drops.iter().flatten())
     {
-        b.include_point_pad(seg.0.x.get(), seg.0.y.get(), pad);
-        b.include_point_pad(seg.1.x.get(), seg.1.y.get(), pad);
+        include_point_pad(&mut b, seg.0.x.get(), seg.0.y.get(), pad);
+        include_point_pad(&mut b, seg.1.x.get(), seg.1.y.get(), pad);
     }
     b.finish()
 }
@@ -4325,11 +4289,11 @@ fn list_item_override_bboxes(
 }
 
 fn list_item_bbox(rx: f32, ry: f32, item: &LaidOutListItem) -> Option<[f32; 4]> {
-    let mut bounds = SubtreeBounds::new();
+    let mut bounds = BboxAccum::new();
     match &item.marker {
         LaidOutListMarker::Disc { center, diameter } => {
             let r = diameter.get() * 0.5;
-            bounds.include_point_pad(rx + center.x.get(), ry + center.y.get(), r);
+            include_point_pad(&mut bounds, rx + center.x.get(), ry + center.y.get(), r);
         }
         LaidOutListMarker::Square { rect: mr } | LaidOutListMarker::Dash { rect: mr } => {
             bounds.include_rect(
@@ -4340,10 +4304,16 @@ fn list_item_bbox(rx: f32, ry: f32, item: &LaidOutListItem) -> Option<[f32; 4]> 
             );
         }
         LaidOutListMarker::Number { origin, paragraph } => {
-            bounds.include_paragraph(rx + origin.x.get(), ry + origin.y.get(), paragraph);
+            include_paragraph(
+                &mut bounds,
+                rx + origin.x.get(),
+                ry + origin.y.get(),
+                paragraph,
+            );
         }
     }
-    bounds.include_paragraph(
+    include_paragraph(
+        &mut bounds,
         rx + item.text_origin.x.get(),
         ry + item.text_origin.y.get(),
         &item.paragraph,
@@ -4351,74 +4321,30 @@ fn list_item_bbox(rx: f32, ry: f32, item: &LaidOutListItem) -> Option<[f32; 4]> 
     bounds.finish()
 }
 
-struct SubtreeBounds {
-    min_x: f32,
-    min_y: f32,
-    max_x: f32,
-    max_y: f32,
-    any: bool,
+fn include_point_pad(bounds: &mut BboxAccum, x: f32, y: f32, pad: f32) {
+    let p = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
+    bounds.include_rect(x - p, y - p, p * 2.0, p * 2.0);
 }
 
-impl SubtreeBounds {
-    const fn new() -> Self {
-        Self {
-            min_x: f32::INFINITY,
-            min_y: f32::INFINITY,
-            max_x: f32::NEG_INFINITY,
-            max_y: f32::NEG_INFINITY,
-            any: false,
-        }
-    }
-
-    fn include_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
-            return;
-        }
-        let x2 = x + w.max(0.0);
-        let y2 = y + h.max(0.0);
-        if !x2.is_finite() || !y2.is_finite() {
-            return;
-        }
-        self.min_x = self.min_x.min(x);
-        self.min_y = self.min_y.min(y);
-        self.max_x = self.max_x.max(x2);
-        self.max_y = self.max_y.max(y2);
-        self.any = true;
-    }
-
-    fn include_bbox(&mut self, bbox: [f32; 4]) {
-        self.include_rect(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
-    }
-
-    fn include_point_pad(&mut self, x: f32, y: f32, pad: f32) {
-        let p = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
-        self.include_rect(x - p, y - p, p * 2.0, p * 2.0);
-    }
-
-    fn include_paragraph(&mut self, origin_x: f32, origin_y: f32, paragraph: &ShapedParagraph) {
-        for line in &paragraph.lines {
-            for run in &line.glyph_runs {
-                let sz = run.font_size.get().max(1.0);
-                let rx = origin_x + run.x.get();
-                let by = origin_y + run.baseline_y.get();
-                let adv = run.advance.get().max(0.0);
-                let underline_ext =
-                    run.underline_offset.get().abs() + run.underline_thickness.get();
-                self.include_rect(
-                    rx - sz * 0.5,
-                    by - sz * 1.25,
-                    adv + sz,
-                    sz * 1.75 + underline_ext,
-                );
-            }
-        }
-    }
-
-    const fn finish(self) -> Option<[f32; 4]> {
-        if self.any {
-            Some([self.min_x, self.min_y, self.max_x, self.max_y])
-        } else {
-            None
+fn include_paragraph(
+    bounds: &mut BboxAccum,
+    origin_x: f32,
+    origin_y: f32,
+    paragraph: &ShapedParagraph,
+) {
+    for line in &paragraph.lines {
+        for run in &line.glyph_runs {
+            let sz = run.font_size.get().max(1.0);
+            let rx = origin_x + run.x.get();
+            let by = origin_y + run.baseline_y.get();
+            let adv = run.advance.get().max(0.0);
+            let underline_ext = run.underline_offset.get().abs() + run.underline_thickness.get();
+            bounds.include_rect(
+                rx - sz * 0.5,
+                by - sz * 1.25,
+                adv + sz,
+                sz * 1.75 + underline_ext,
+            );
         }
     }
 }
@@ -4430,8 +4356,8 @@ pub(super) fn paragraph_paint_bounds(
     origin_y: f32,
     paragraph: &ShapedParagraph,
 ) -> Option<[f32; 4]> {
-    let mut bounds = SubtreeBounds::new();
-    bounds.include_paragraph(origin_x, origin_y, paragraph);
+    let mut bounds = BboxAccum::new();
+    include_paragraph(&mut bounds, origin_x, origin_y, paragraph);
     bounds.finish()
 }
 
@@ -4471,7 +4397,7 @@ fn compute_subtree_bounds_excluding(
         frame,
         excluded,
     };
-    let mut bounds = SubtreeBounds::new();
+    let mut bounds = BboxAccum::new();
     collect_subtree_bounds(&ctx, root_id, &mut bounds);
     bounds.finish()
 }
@@ -4490,7 +4416,7 @@ fn bus_connector_bboxes(
 ) -> Option<([f32; 4], [f32; 4])> {
     let pad = arrow_extent_pad(bus.stroke.weight.get(), bus.start_arrow, bus.end_arrow);
     let resting_bbox = bus_connector_bbox(trunk, crossbar, drops, pad)?;
-    let mut layer_bounds = SubtreeBounds::new();
+    let mut layer_bounds = BboxAccum::new();
     layer_bounds.include_bbox(resting_bbox);
 
     if let Some(branch_ovs) = branch_overrides {
@@ -4540,7 +4466,7 @@ fn include_table_row_cells_bounds(
     raw_row_index: usize,
     laid_out_row: &LaidOutTableRow,
     table_ov: Option<&ValidatedTableOverrides>,
-    row_bounds: &mut SubtreeBounds,
+    row_bounds: &mut BboxAccum,
 ) {
     for (cell_idx, cell) in laid_out_row.cells.iter().enumerate() {
         let cx = table_x + cell.rect.x().get();
@@ -4548,9 +4474,10 @@ fn include_table_row_cells_bounds(
         let cw = cell.rect.width().get();
         let ch = cell.rect.height().get();
         let cell_rect_bbox = [cx, cy, cx + cw, cy + ch];
-        let mut cell_bounds = SubtreeBounds::new();
+        let mut cell_bounds = BboxAccum::new();
         cell_bounds.include_bbox(cell_rect_bbox);
-        cell_bounds.include_paragraph(
+        include_paragraph(
+            &mut cell_bounds,
             table_x + cell.text_origin.x.get(),
             table_y + cell.text_origin.y.get(),
             &cell.paragraph,
@@ -4607,7 +4534,7 @@ fn expand_bbox_by_transform(bbox: [f32; 4], anchor_bbox: [f32; 4], tr: Transform
     }
 }
 
-fn collect_subtree_bounds(ctx: &SubtreeBoundsCtx<'_>, node_id: NodeId, bounds: &mut SubtreeBounds) {
+fn collect_subtree_bounds(ctx: &SubtreeBoundsCtx<'_>, node_id: NodeId, bounds: &mut BboxAccum) {
     if node_id != ctx.root_id && ctx.excluded.is_some_and(|ex| ex.contains(&node_id)) {
         return;
     }
@@ -4628,7 +4555,7 @@ fn collect_subtree_bounds(ctx: &SubtreeBoundsCtx<'_>, node_id: NodeId, bounds: &
     };
 
     if let Some(tr) = descendant_tr {
-        let mut child_bounds = SubtreeBounds::new();
+        let mut child_bounds = BboxAccum::new();
         collect_subtree_bounds_inner(ctx, node_id, bound_node, laid_out_node, &mut child_bounds);
         if let Some(cb) = child_bounds.finish() {
             let rect_bbox = rect_to_bbox(laid_out_node.rect);
@@ -4644,7 +4571,7 @@ fn collect_subtree_bounds_inner(
     node_id: NodeId,
     bound_node: &crate::compiler::bind::BoundIndexedNode,
     laid_out_node: &crate::compiler::layout::LaidOutNode,
-    bounds: &mut SubtreeBounds,
+    bounds: &mut BboxAccum,
 ) {
     let rect = laid_out_node.rect;
     let rx = rect.x().get();
@@ -4775,7 +4702,7 @@ fn collect_subtree_bounds_inner(
         }
         BoundNode::Text(_) => {
             if let LaidOutNodeKind::Text(paragraph) = &laid_out_node.kind {
-                bounds.include_paragraph(rx, ry, paragraph);
+                include_paragraph(bounds, rx, ry, paragraph);
             }
         }
         BoundNode::List(bound_list) => {
@@ -4806,7 +4733,7 @@ fn collect_subtree_bounds_inner(
                         rx + tracks_w,
                         ry + row.y.get() + row.height.get(),
                     ];
-                    let mut row_bounds = SubtreeBounds::new();
+                    let mut row_bounds = BboxAccum::new();
                     row_bounds.include_bbox(row_rect_bbox);
                     include_table_row_cells_bounds(rx, ry, row_idx, row, table_ov, &mut row_bounds);
                     for hrule in &laid_out_table.horizontal_rules {

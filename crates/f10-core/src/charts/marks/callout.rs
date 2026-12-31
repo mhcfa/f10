@@ -25,7 +25,6 @@ use crate::charts::marks::scoring::{
     compute_hard_overlap_area, compute_series_area_overlap, compute_series_hard_overlap_score,
 };
 use crate::charts::marks::{CalloutMark, OverlayMarksOutcome, resolve_callout_color};
-use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
     ChartTextRenderStyle, MAX_MARKER_OPTICAL_SCALE, MeasuredMultilineText, PathCommand,
@@ -34,7 +33,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ResolvedChartViewport;
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{CalloutLeaderStyle, CalloutPointer, CalloutStyle, Rgba, StrokeStyle};
 use crate::text::TextMeasureStyle;
 

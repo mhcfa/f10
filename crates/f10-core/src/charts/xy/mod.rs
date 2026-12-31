@@ -13,7 +13,7 @@ use crate::charts::marks::{
     emit_label_backdrop, point_marker_label_candidates, score_label_slot, segment_intersects_aabb,
     segments_intersect,
 };
-use crate::charts::scales::{normalize_f64_zero, validate_multiline_chart_text};
+use crate::charts::scales::validate_multiline_chart_text;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
     ChartTextRenderStyle, LabeledRect, MeasuredMultilineText, chart_text_block_aabb,
@@ -21,7 +21,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
-use crate::geometry::{Point, Rect};
+use crate::geometry::{Point, Rect, normalize_f64_zero};
 use crate::spec::{NumericScaleKind, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 

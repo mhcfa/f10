@@ -14,8 +14,7 @@ use crate::charts::marks::{
     scale_rgba_alpha, validate_xy_marks,
 };
 use crate::charts::scales::{
-    compute_explicit_linear_ticks, normalize_f64_zero, validate_optional_chart_text,
-    validate_series_name,
+    compute_explicit_linear_ticks, validate_optional_chart_text, validate_series_name,
 };
 use crate::charts::scene::{
     ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke, ChartTextAnchor,
@@ -25,7 +24,7 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color};
 use crate::format::{ValueFormatSpec, format_fixed_grouped};
-use crate::geometry::{Point, Pt};
+use crate::geometry::{Point, Pt, normalize_f64_zero};
 use crate::spec::{
     BubbleSizeLegendLoc, BubbleSizeLegendStyle, NumericScaleKind, Rgba, StrokeStyle,
 };

@@ -27,18 +27,18 @@ use crate::charts::marks::{
 };
 use crate::charts::multi_scenario_lines::{
     END_LABEL_WEIGHT, RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak,
-    cap_center_offsets, emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
+    emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
 };
-use crate::charts::scales::{CompensatedSum, normalize_f64_zero, validate_categories};
+use crate::charts::scales::{CompensatedSum, validate_categories};
 use crate::charts::scene::{
     ChartClipState, ChartEndLabelStats, ChartError, ChartNumericText, ChartOutput, ChartPrimitive,
     ChartSegmentLabelStats, ChartStroke, ChartViewport, ResolvedChartLabelText, TextBoxMetrics,
-    pt_from_f64, pt_non_neg_from_f64,
+    cap_center_offsets, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
 use crate::format::{NumericSignMode, ValueFormatSpec};
-use crate::geometry::{Point, Pt};
+use crate::geometry::{Point, Pt, normalize_f64_zero};
 use crate::spec::{EndLabelMode, Rgba, SegmentLabelMode, SeriesEmphasis, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 

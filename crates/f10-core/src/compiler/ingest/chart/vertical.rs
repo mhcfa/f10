@@ -9,10 +9,9 @@ use super::common::{
     validate_category_index, validate_category_tick_step, validate_explicit_lim,
     validate_finite_f64, validate_grouped_bar_prefix, validate_legend_ncol,
     validate_marker_placement, validate_multiline_non_blank_text, validate_non_blank_text,
-    validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_override_labels, validate_optional_value_fmt,
-    validate_single_series_value_fmt, validate_single_series_values, validate_stacked_bar_prefix,
-    validate_zero_anchored_bar_limits,
+    validate_optional_non_blank_text, validate_optional_override_labels,
+    validate_optional_value_fmt, validate_single_series_value_fmt, validate_single_series_values,
+    validate_stacked_bar_prefix, validate_zero_anchored_bar_limits,
 };
 use super::marks::{
     ChartMarksContext, collect_validated_mark_values, has_validated_secondary_line_overlay,
@@ -29,7 +28,9 @@ use crate::charts::stacked_area::{
 };
 use crate::charts::variance_bridge::accumulate_bridge_steps;
 use crate::charts::{CartesianChrome, ChartOrientation, ValueDomainMode};
-use crate::compiler::ingest::validate::{ActiveTheme, validate_color_spec, validate_unit_interval};
+use crate::compiler::ingest::validate::{
+    ActiveTheme, validate_color_spec, validate_optional_color_spec, validate_unit_interval,
+};
 use crate::error::F10Error;
 use crate::spec::{
     BarStyle, BridgeStepKind, EndLabelMode, GroupedBarsSpec, MultiScenarioLinesSpec,

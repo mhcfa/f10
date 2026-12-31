@@ -24,9 +24,7 @@ use crate::charts::marks::{
     finalize_overlay_marks_and_collisions, ref_line_stroke_width_pt, resolve_chart_legend,
     validate_marks,
 };
-use crate::charts::scales::{
-    normalize_f64_zero, validate_multiline_chart_text, validate_optional_chart_text,
-};
+use crate::charts::scales::{validate_multiline_chart_text, validate_optional_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, ChartOutput, ChartPrimitive, ChartStroke,
     ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport, MeasuredMultilineText,
@@ -36,7 +34,7 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{NumericSignMode, ValueFormatSpec};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{FootballFieldStyle, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 

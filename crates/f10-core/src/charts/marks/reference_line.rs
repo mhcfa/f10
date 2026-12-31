@@ -17,14 +17,13 @@ use crate::charts::marks::{
     CategoryLineMark, CategoryLinePosition, OverlayMarksOutcome, ReferenceLineMark,
     resolve_reference_line_color,
 };
-use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
     LabeledRect, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ResolvedChartViewport;
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{Rgba, StrokeStyle};
 
 pub(crate) const REF_LINE_WIDTH_REGULAR: Pt = Pt::from_positive_const(1.0);

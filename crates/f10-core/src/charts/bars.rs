@@ -11,8 +11,7 @@ use crate::charts::marks::{
     PrimaryBarLabelHost, PrimaryLabelEntry, SeriesObstacles, apply_growth_arrow_frame_pads,
 };
 use crate::charts::scales::{
-    CompensatedSum, LinearScale, normalize_f64_zero, validate_multiline_chart_text,
-    validate_series_name,
+    CompensatedSum, LinearScale, validate_multiline_chart_text, validate_series_name,
 };
 use crate::charts::scene::{
     ChartAxisBounds, ChartError, ChartNumericText, ChartPrimitive, ChartTextAnchor,
@@ -23,7 +22,7 @@ use crate::charts::scene::{
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
 use crate::format::{NumericSignMode, ValueFormatSpec};
-use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect};
+use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{BarStyle, Rgba, SegmentLabelMode};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 

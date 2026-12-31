@@ -17,16 +17,16 @@ use crate::charts::scales::{
 };
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
-    ChartPolarStats, ChartPrimitive, ChartScene, ChartSliceLabelStats, ChartStroke, ChartViewport,
-    point_from_f64, pt_non_neg_from_f64,
+    ChartPolarStats, ChartPrimitive, ChartScene, ChartSliceLabelStats, ChartStroke,
+    ChartTooSmallInput, ChartViewport, point_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
-use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
+use crate::charts::theme::ChartTheme;
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
-use crate::geometry::{Pt, Rect, format_pt_f64};
+use crate::geometry::{Pt, format_pt_f64};
 use crate::spec::{PieLegendLoc, Rgba, SliceLabelMode, SliceLabelPlacement, StrokeStyle};
-use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message};
+use crate::text::{FontMeasurer, TextMeasureStyle, format_missing_glyphs_message};
 
 use self::geometry::{
     SliceCardinality, WedgeSpec, build_donut_wedge_primitive, build_pie_wedge_primitive,
@@ -377,14 +377,15 @@ fn render_polar(
         } else {
             right_legend_too_tall_msg.unwrap_or_default()
         };
-        return Ok(too_small_output(
+        return Ok(ChartOutput::too_small(ChartTooSmallInput {
             viewport,
             plot_box,
-            resolved_viewport,
-            theme,
+            compact_mode: resolved_viewport.compact_mode(),
+            font_families: &theme.font_families,
+            domains: None,
             message,
-            &missing_glyphs,
-        ));
+            missing_glyphs: &missing_glyphs,
+        }));
     }
 
     // Build clockwise slices starting from 12 o'clock (-PI / 2) in exact input order.
@@ -451,14 +452,15 @@ fn render_polar(
             "polar chart diameter {actual_str}pt below minimum {}pt",
             format_pt_f64(min_diameter),
         );
-        return Ok(too_small_output(
+        return Ok(ChartOutput::too_small(ChartTooSmallInput {
             viewport,
             plot_box,
-            resolved_viewport,
-            theme,
+            compact_mode: resolved_viewport.compact_mode(),
+            font_families: &theme.font_families,
+            domains: None,
             message,
-            &missing_glyphs,
-        ));
+            missing_glyphs: &missing_glyphs,
+        }));
     }
 
     let cardinality = SliceCardinality::from_count(slice_count);
@@ -587,48 +589,4 @@ fn render_polar(
         },
         diagnostics,
     })
-}
-
-fn too_small_output(
-    viewport: ChartViewport,
-    plot_box: Rect,
-    resolved_viewport: ResolvedChartViewport,
-    theme: &ChartTheme,
-    message: String,
-    missing_glyphs: &[MissingGlyph],
-) -> ChartOutput {
-    let mut diagnostics = vec![ChartDiagnostic {
-        code: DiagnosticCode::ChartTooSmall,
-        severity: Severity::Error,
-        message,
-    }];
-    if let Some(missing_msg) = format_missing_glyphs_message(missing_glyphs) {
-        diagnostics.push(ChartDiagnostic {
-            code: DiagnosticCode::MissingGlyph,
-            severity: Severity::Error,
-            message: missing_msg,
-        });
-    }
-    ChartOutput {
-        scene: ChartScene {
-            viewport,
-            plot_box,
-            font_families: theme.font_families.clone(),
-            primitives: Vec::new(),
-            zero_baseline: None,
-            compact_mode: resolved_viewport.compact_mode(),
-            clip_state: ChartClipState::Unclipped,
-            domains: None,
-            category_ticks: None,
-            legend: None,
-            value_labels: None,
-            segment_labels: None,
-            end_labels: None,
-            stacked_area: None,
-            polar: None,
-            sankey: None,
-            treemap: None,
-        },
-        diagnostics,
-    }
 }

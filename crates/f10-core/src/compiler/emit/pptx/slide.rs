@@ -11,11 +11,13 @@ use crate::compiler::emit::common::{
     SharedTextShaper, clamp_radius, collect_bound_list_items, is_degenerate_uniform_stroke,
 };
 use crate::compiler::emit::pptx::chart::{ChartEmitContext, emit_chart};
-use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
+use crate::compiler::emit::pptx::context::{
+    SlideContext, ValidatedFontMap, XMLNS_A, XMLNS_P, XMLNS_R,
+};
 use crate::compiler::emit::pptx::image::{ImageEmitRequest, MediaRegistry, emit_image};
 use crate::compiler::emit::pptx::style::{
-    CustomGeomFill, EmuPathCmd, StrokeAlign, resolve_stack_primary_family, write_cust_geom,
-    write_emu_xfrm, write_fill, write_ln, write_ln_with_arrows, write_no_ln,
+    CustomGeomFill, EmuPathCmd, StrokeAlign, XfrmFlip, resolve_stack_primary_family,
+    write_cust_geom, write_emu_xfrm, write_fill, write_ln, write_ln_with_arrows, write_no_ln,
     write_rect_or_round_rect_geom, write_rect_xfrm, write_solid_fill, write_srgb_clr,
 };
 use crate::compiler::emit::pptx::table::emit_table;
@@ -36,10 +38,6 @@ use crate::geometry::{Point, Pt, Rect};
 use crate::id::NodeId;
 use crate::spec::{Align, ArrowHead, Direction, ImageFit, Rgba, TextAlign};
 use crate::text::{PhysicalTextAlign, ShapedParagraph, resolve_physical_align};
-
-const XMLNS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const XMLNS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const XMLNS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 
 const ANTI_WRAP_MIN_SLACK_PT: f64 = 4.0;
 const ANTI_WRAP_SLACK_RATIO: f64 = 0.08;
@@ -571,7 +569,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 w.empty("p:nvPr", &[])
             })?;
             w.elem("p:spPr", &[], |w| {
-                write_emu_xfrm(w, off_x, off_y, cx, cy, flip_h, flip_v)?;
+                write_emu_xfrm(w, off_x, off_y, cx, cy, XfrmFlip { flip_h, flip_v })?;
                 w.elem("a:prstGeom", &[("prst", "straightConnector1")], |w| {
                     w.empty("a:avLst", &[])
                 })?;
@@ -699,7 +697,7 @@ impl<'a> SlideEmitter<'a, '_, '_, '_> {
                 w.empty("p:nvPr", &[])
             })?;
             w.elem("p:spPr", &[], |w| {
-                write_emu_xfrm(w, min_x, min_y, w_emu, h_emu, false, false)?;
+                write_emu_xfrm(w, min_x, min_y, w_emu, h_emu, XfrmFlip::NONE)?;
                 write_cust_geom(w, w_emu, h_emu, CustomGeomFill::None, &cmds)?;
                 w.empty("a:noFill", &[])?;
                 write_ln_with_arrows(

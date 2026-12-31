@@ -5,13 +5,14 @@ use std::f64::consts::PI;
 
 use crate::charts::legend::{ExternalLegendBox, ViewportDensity};
 use crate::charts::marks::{Aabb, Segment2D, segment_intersects_aabb};
-use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
+use crate::charts::multi_scenario_lines::{PAV_QUANT_MARGIN_PT, PavLabelInput, solve_pav_1d};
 use crate::charts::scene::{
     ChartDiagnostic, ChartError, ChartNumericText, ChartPrimitive, ChartStroke, ChartText,
     ChartTextAnchor, ChartTextBaseline, ChartTextRenderStyle, ChartViewport, CollisionDetailList,
-    MeasuredMultilineText, PathCommand, ResolvedChartLabelText, TextBlockMetrics, TextBoxMetrics,
-    chart_text_aabb, chart_text_block_aabb, layout_multiline_text, measure_multiline_text,
-    measure_resolved_label, point_from_f64, pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
+    MeasuredMultilineText, PathCommand, ResolvedChartLabelText, TextBoxMetrics,
+    block_cap_center_offsets, cap_center_offsets, chart_text_aabb, chart_text_block_aabb,
+    layout_multiline_text, measure_multiline_text, measure_resolved_label, point_from_f64,
+    pt_from_f64, pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
@@ -32,7 +33,6 @@ pub(super) const CENTER_VALUE_WEIGHT: u16 = 600;
 pub(super) const CENTER_LABEL_WEIGHT: u16 = 400;
 const CENTER_VALUE_SIZE_SCALE: f64 = 1.35;
 const LEADER_STROKE_WIDTH_PT: f64 = 0.6;
-const PAV_QUANT_MARGIN_PT: f64 = 0.01;
 const POINT_DEDUP_EPS_PT: f64 = 1e-4;
 const ELBOW_ALIGN_EPS_PT: f64 = 1e-3;
 
@@ -130,15 +130,6 @@ pub(super) struct PreparedSliceLabel {
 pub(super) struct PreparedCenterText {
     pub(super) value: Option<(String, Pt, TextBoxMetrics)>,
     pub(super) label: Option<(Pt, MeasuredMultilineText)>,
-}
-
-fn block_cap_center_offsets(block: TextBlockMetrics) -> (f64, f64) {
-    if block.line_count >= 2 {
-        let half = 0.5 * f64::from(block.height.get());
-        (half, half)
-    } else {
-        cap_center_offsets(block.single_line_box())
-    }
 }
 
 /// Solved polar circle center and outer/inner radii inside `plot_box`.

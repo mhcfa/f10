@@ -45,7 +45,7 @@ use crate::compiler::emit::{MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX, RasterS
 use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::layout::{LaidOutConnector, LaidOutDiagram, LaidOutDocument, LaidOutNodeKind};
 use crate::error::F10Error;
-use crate::geometry::{Pt, Rect, Size};
+use crate::geometry::{Pt, Rect, Size, normalize_f64_zero};
 use crate::id::NodeId;
 use crate::images::DecodedImagePayload;
 use crate::spec::{ArrowHead, Direction, ImageFit, Rgba, StrokeStyle};
@@ -417,11 +417,6 @@ struct MorphActorDrawEnv<'a> {
     to_clip_arena: &'a ClipAncestorArena,
     diagram_plans: &'a IndexMap<NodeId, DiagramActorPlan>,
     progress: f32,
-}
-
-#[inline]
-fn normalize_f64_zero(v: f64) -> f64 {
-    if v == 0.0 { 0.0 } else { v }
 }
 
 #[inline]
@@ -1495,14 +1490,9 @@ fn compute_text_ink_metrics(
             continue;
         }
 
-        let hanging =
-            (f64::from(line.advance.get()) - f64::from(line.visible_advance.get())).max(0.0);
-        let base_x = ox64 + f64::from(line.offset_x.get());
-        let (lx0, lx1) = if paragraph.is_rtl {
-            (base_x + hanging, base_x + f64::from(line.advance.get()))
-        } else {
-            (base_x, base_x + f64::from(line.visible_advance.get()))
-        };
+        let (local_x0, local_x1) = line.visible_x_span_f64(paragraph.is_rtl);
+        let lx0 = ox64 + local_x0;
+        let lx1 = ox64 + local_x1;
 
         min_x = min_x.min(lx0);
         max_x = max_x.max(lx1);

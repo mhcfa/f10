@@ -2,7 +2,7 @@
 
 use crate::charts::scene::{ChartAxisBounds, ChartError, pt_from_f64, pt_non_neg_from_f64};
 use crate::format::{MAX_FORMAT_DECIMALS, ValueFormatSpec, format_fixed_grouped, format_number};
-use crate::geometry::Pt;
+use crate::geometry::{Pt, normalize_f64_zero};
 use crate::spec::{NumericScaleKind, TickUnitMode};
 
 /// Largest power-of-ten exponent representable finitely in IEEE-754 `f64`.
@@ -1055,10 +1055,6 @@ pub(crate) fn validate_categories(categories: &[String]) -> Result<(), ChartErro
 
 pub(crate) fn validate_series_name(name: &str, idx: usize) -> Result<(), ChartError> {
     validate_chart_text("series", &format!("series[{idx}].name"), name)
-}
-
-pub(crate) fn normalize_f64_zero(value: f64) -> f64 {
-    if value == 0.0 { 0.0 } else { value }
 }
 
 /// Neumaier compensated `f64` running sum eliminating sequential ULP drift.

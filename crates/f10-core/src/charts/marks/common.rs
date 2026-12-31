@@ -10,7 +10,6 @@ use crate::charts::marks::scoring::{LabelSlotScore, emit_label_backdrop, score_l
 use crate::charts::marks::{
     AxisLimitKind, MarkLabelPlacement, OverlayMarksOutcome, PrimaryOverlayContext,
 };
-use crate::charts::scales::normalize_f64_zero;
 #[cfg(any(feature = "raster", test))]
 use crate::charts::scene::ChartNumericText;
 use crate::charts::scene::{
@@ -19,7 +18,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::Rgba;
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 

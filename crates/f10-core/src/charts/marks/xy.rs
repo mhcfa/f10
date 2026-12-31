@@ -24,11 +24,11 @@ use crate::charts::marks::{
     resolve_point_marker_color, resolve_reference_line_color, validate_band_opacity,
     validate_mark_finite_f64, validate_mark_label_and_placement, validate_numeric_band_span,
 };
-use crate::charts::scales::{NumericScale, normalize_f64_zero, validate_multiline_chart_text};
+use crate::charts::scales::{NumericScale, validate_multiline_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, LabeledRect};
 use crate::charts::tag::ChartMarkKind;
 use crate::charts::theme::ChartTheme;
-use crate::geometry::Pt;
+use crate::geometry::{Pt, normalize_f64_zero};
 use crate::spec::{
     CalloutLeaderStyle, CalloutPointer, CalloutStyle, MarkLabelPlacement, NumericScaleKind, Rgba,
     StrokeStyle, XyAxis,

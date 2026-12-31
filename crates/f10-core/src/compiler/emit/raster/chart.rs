@@ -20,8 +20,8 @@ use crate::compiler::emit::raster::paint::{
     rounded_rect_path, solid_paint, transform_bbox_corners,
 };
 use crate::compiler::emit::raster::stroke::{
-    DashedPathCache, ParsedSubpath, append_revealed_subpath, late_fade_opacity, parse_path,
-    project_point_onto_subpaths,
+    DashedPathCache, ParsedSubpath, STUB_EPS_PT, append_revealed_subpath, late_fade_opacity,
+    parse_path, project_point_onto_subpaths,
 };
 use crate::compiler::emit::raster::text::{GlyphOutlineCache, draw_shaped_glyph_run};
 use crate::compiler::inspect::chart::{
@@ -33,8 +33,6 @@ use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect};
 use crate::id::NodeId;
 use crate::spec::Rgba;
-
-const STUB_EPS_PT: f64 = 1e-6;
 
 #[derive(Clone, Copy)]
 pub(super) struct ChartOrigin {

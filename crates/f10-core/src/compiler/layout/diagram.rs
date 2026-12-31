@@ -14,9 +14,7 @@ use crate::compiler::ingest::{
     ValidatedConnectorLabel, ValidatedEdgeRoute, ValidatedElbowBend, ValidatedGridItems,
     ValidatedPort,
 };
-use crate::compiler::layout::solver::{
-    Axis, PageSolver, place_node, pt_coord_f64, pt_non_neg_f64, size_non_neg,
-};
+use crate::compiler::layout::solver::{Axis, PageSolver, place_node, size_non_neg};
 use crate::compiler::layout::{
     AxisConstraint, BoxConstraints, LaidOutConnector, LaidOutConnectorCollision, LaidOutDiagram,
     LaidOutGridItemPlacement, LaidOutNode, LaidOutNodeKind,
@@ -204,12 +202,12 @@ fn collapse_segment(a: (f64, f64), b: (f64, f64)) -> Option<(Point, Point)> {
         return None;
     }
     let pa = Point {
-        x: pt_coord_f64(a.0),
-        y: pt_coord_f64(a.1),
+        x: Pt::from_f64_saturated(a.0),
+        y: Pt::from_f64_saturated(a.1),
     };
     let pb = Point {
-        x: pt_coord_f64(b.0),
-        y: pt_coord_f64(b.1),
+        x: Pt::from_f64_saturated(b.0),
+        y: Pt::from_f64_saturated(b.1),
     };
     if pa == pb {
         return None;
@@ -235,8 +233,8 @@ fn place_connector_labels(
         let label_w = f64::from(measured.size.width().get());
         let label_h = f64::from(measured.size.height().get());
         let origin = Point {
-            x: pt_coord_f64(cx - label_w * 0.5),
-            y: pt_coord_f64(cy - label_h * 0.5),
+            x: Pt::from_f64_saturated(cx - label_w * 0.5),
+            y: Pt::from_f64_saturated(cy - label_h * 0.5),
         };
         place_node(measured, origin, placed);
 
@@ -274,12 +272,12 @@ fn solve_edge_connector(
 
     let (p0, p1, projected) = resolve_edge_endpoints(from_rect, &edge.from, to_rect, &edge.to);
     let from_point = Point {
-        x: pt_coord_f64(p0.0),
-        y: pt_coord_f64(p0.1),
+        x: Pt::from_f64_saturated(p0.0),
+        y: Pt::from_f64_saturated(p0.1),
     };
     let to_point = Point {
-        x: pt_coord_f64(p1.0),
-        y: pt_coord_f64(p1.1),
+        x: Pt::from_f64_saturated(p1.0),
+        y: Pt::from_f64_saturated(p1.1),
     };
     let logical = build_logical_polyline(p0, p1, edge.from.side, edge.route);
 
@@ -291,16 +289,16 @@ fn solve_edge_connector(
         .into_iter()
         .map(|(x, y)| {
             (
-                f64::from(pt_coord_f64(x).get()),
-                f64::from(pt_coord_f64(y).get()),
+                f64::from(Pt::from_f64_saturated(x).get()),
+                f64::from(Pt::from_f64_saturated(y).get()),
             )
         })
         .collect();
     let render_points = collapse_polyline(&quantized)
         .into_iter()
         .map(|(x, y)| Point {
-            x: pt_coord_f64(x),
-            y: pt_coord_f64(y),
+            x: Pt::from_f64_saturated(x),
+            y: Pt::from_f64_saturated(y),
         })
         .collect();
 
@@ -335,8 +333,8 @@ fn solve_bus_connector(
     let from_rect = target_rect(placed, bus.from.target_node);
     let p0 = port_point_f64(from_rect, bus.from.side, bus.from.at.unwrap_or(0.5));
     let from_point = Point {
-        x: pt_coord_f64(p0.0),
-        y: pt_coord_f64(p0.1),
+        x: Pt::from_f64_saturated(p0.0),
+        y: Pt::from_f64_saturated(p0.1),
     };
 
     let branch_pts: Vec<(f64, f64)> = bus
@@ -350,8 +348,8 @@ fn solve_bus_connector(
     let branch_points: Vec<Point> = branch_pts
         .iter()
         .map(|&(bx, by)| Point {
-            x: pt_coord_f64(bx),
-            y: pt_coord_f64(by),
+            x: Pt::from_f64_saturated(bx),
+            y: Pt::from_f64_saturated(by),
         })
         .collect();
 
@@ -474,7 +472,7 @@ fn solve_bus_connector(
         diag_bounds,
     );
 
-    let bar_coord = pt_coord_f64(bar_coord_f64);
+    let bar_coord = Pt::from_f64_saturated(bar_coord_f64);
     let trunk = collapse_segment(p0, p_trunk_bar);
     let crossbar = collapse_segment(p_bar_min, p_bar_max);
     let drops: Vec<Option<(Point, Point)>> = branch_segments
@@ -998,21 +996,12 @@ fn text_ink_rect(laid_out: &LaidOutNode) -> Option<(Rect, RectEdges)> {
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
     for line in &paragraph.lines {
-        let vis_w = f64::from(line.visible_advance.get());
-        let line_h = f64::from(line.height.get());
-        if !vis_w.is_finite() || !line_h.is_finite() || vis_w <= 0.0 || line_h <= 0.0 {
+        if !line.visible_advance.is_positive() || !line.height.is_positive() {
             continue;
         }
-        let off_x = f64::from(line.offset_x.get());
-        let adv = f64::from(line.advance.get());
-        let (x0, x1) = if paragraph.is_rtl {
-            let hanging = (adv - vis_w).max(0.0);
-            (off_x + hanging, off_x + adv)
-        } else {
-            (off_x, off_x + vis_w)
-        };
+        let (x0, x1) = line.visible_x_span_f64(paragraph.is_rtl);
         let y0 = f64::from(line.top.get());
-        let y1 = y0 + line_h;
+        let y1 = y0 + f64::from(line.height.get());
         min_x = min_x.min(x0);
         max_x = max_x.max(x1);
         min_y = min_y.min(y0);
@@ -1037,10 +1026,13 @@ fn text_ink_rect(laid_out: &LaidOutNode) -> Option<(Rect, RectEdges)> {
     }
     let ink_rect = Rect::from_origin_size(
         Point {
-            x: pt_coord_f64(left),
-            y: pt_coord_f64(top),
+            x: Pt::from_f64_saturated(left),
+            y: Pt::from_f64_saturated(top),
         },
-        size_non_neg(pt_non_neg_f64(right - left), pt_non_neg_f64(bottom - top)),
+        size_non_neg(
+            Pt::non_negative_from_f64_saturated(right - left),
+            Pt::non_negative_from_f64_saturated(bottom - top),
+        ),
     );
     Some((ink_rect, (left, top, right, bottom)))
 }
@@ -1118,10 +1110,13 @@ fn rect_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> Option<Rect
     }
     Some(Rect::from_origin_size(
         Point {
-            x: pt_coord_f64(left),
-            y: pt_coord_f64(top),
+            x: Pt::from_f64_saturated(left),
+            y: Pt::from_f64_saturated(top),
         },
-        size_non_neg(pt_non_neg_f64(overlap_w), pt_non_neg_f64(overlap_h)),
+        size_non_neg(
+            Pt::non_negative_from_f64_saturated(overlap_w),
+            Pt::non_negative_from_f64_saturated(overlap_h),
+        ),
     ))
 }
 

@@ -4,8 +4,8 @@ use crate::compiler::bind::BoundIndexedNode;
 use crate::compiler::ingest::ValidatedLayer;
 use crate::compiler::layout::solver::{
     Axis, MeasuredNode, MeasuredNodeKind, PageSolver, PositionedChild, UnboundedAxis,
-    UnboundedNodeKind, align_offset, format_overflow_message, pt_add_coord, pt_non_neg_f64,
-    size_non_neg, stretch_axis_constraint,
+    UnboundedNodeKind, align_offset, format_overflow_message, pt_add_coord, size_non_neg,
+    stretch_axis_constraint,
 };
 use crate::compiler::layout::{AxisConstraint, BoxConstraints};
 use crate::diagnostic::DiagnosticCode;
@@ -127,8 +127,8 @@ impl PageSolver<'_> {
             id: node.id,
             size: size_non_neg(outer_w, outer_h),
             content_size: size_non_neg(
-                pt_non_neg_f64(content_w_f64),
-                pt_non_neg_f64(content_h_f64),
+                Pt::non_negative_from_f64_saturated(content_w_f64),
+                Pt::non_negative_from_f64_saturated(content_h_f64),
             ),
             kind: MeasuredNodeKind::Layer {
                 children: positioned,
@@ -155,7 +155,7 @@ impl PageSolver<'_> {
             self.emit_diagnostic(layer_node, DiagnosticCode::Overflow, message);
             Pt::ZERO
         } else {
-            pt_non_neg_f64(outer_f64 - input.inset_sum_f64)
+            Pt::non_negative_from_f64_saturated(outer_f64 - input.inset_sum_f64)
         };
         let child_constraint = input.child_node.map_or(AxisConstraint::Loose(slot), |cn| {
             stretch_axis_constraint(&cn.kind, input.axis, slot, input.align)

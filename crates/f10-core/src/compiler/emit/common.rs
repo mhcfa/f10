@@ -2,8 +2,10 @@
 
 use std::f32::consts::SQRT_2;
 
-use crate::compiler::bind::table::BoundTable;
-use crate::compiler::bind::{BoundDocument, BoundFill, BoundGradientStop, BoundListItem};
+use crate::compiler::bind::table::{BoundTable, BoundTableBorder};
+use crate::compiler::bind::{
+    BoundDocument, BoundFill, BoundGradientStop, BoundListItem, BoundStrokeSide,
+};
 use crate::compiler::ingest::ValidatedGradientPoint;
 use crate::compiler::layout::LaidOutDocument;
 use crate::compiler::layout::table::LaidOutTable;
@@ -615,6 +617,75 @@ pub(super) fn validate_document_pages(
     Ok(())
 }
 
+/// Resolved stroke side and 1 or 2 finite `f32` centerline coordinates for a `BoundTableBorder` band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TableBorderBandLines {
+    pub side: BoundStrokeSide,
+    pub first_center: f32,
+    pub second_center: Option<f32>,
+}
+
+/// Computes the 1 or 2 finite `f32` centerline coordinates for `border` starting at `band_origin_f64`.
+pub(super) fn table_border_band_lines(
+    band_origin_f64: f64,
+    border: BoundTableBorder,
+    target: EmitTarget,
+) -> Result<TableBorderBandLines, F10Error> {
+    let to_center_f32 = |center_f64: f64| -> Result<f32, F10Error> {
+        let center = center_f64 as f32;
+        if !center.is_finite() {
+            return Err(emit_failed(
+                target,
+                format!("table border center coordinate ({center_f64}) overflows f32"),
+            ));
+        }
+        Ok(center)
+    };
+
+    match border {
+        BoundTableBorder::Solid { weight, color } => Ok(TableBorderBandLines {
+            side: BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Solid,
+            },
+            first_center: to_center_f32(band_origin_f64 + 0.5 * f64::from(weight.get()))?,
+            second_center: None,
+        }),
+        BoundTableBorder::Dashed { weight, color } => Ok(TableBorderBandLines {
+            side: BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Dashed,
+            },
+            first_center: to_center_f32(band_origin_f64 + 0.5 * f64::from(weight.get()))?,
+            second_center: None,
+        }),
+        BoundTableBorder::Dotted { weight, color } => Ok(TableBorderBandLines {
+            side: BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Dotted,
+            },
+            first_center: to_center_f32(band_origin_f64 + 0.5 * f64::from(weight.get()))?,
+            second_center: None,
+        }),
+        BoundTableBorder::Double { weight, gap, color } => {
+            let w_f64 = f64::from(weight.get());
+            let g_f64 = f64::from(gap.get());
+            Ok(TableBorderBandLines {
+                side: BoundStrokeSide {
+                    weight,
+                    color,
+                    style: StrokeStyle::Solid,
+                },
+                first_center: to_center_f32(band_origin_f64 + 0.5 * w_f64)?,
+                second_center: Some(to_center_f32(band_origin_f64 + 1.5 * w_f64 + g_f64)?),
+            })
+        }
+    }
+}
+
 /// Validates 1:1 row and per-row cell count parity between `BoundTable` and `LaidOutTable`.
 pub(super) fn validate_table_shape(
     node_id: NodeId,
@@ -654,14 +725,17 @@ pub(super) fn validate_table_shape(
 
 #[cfg(test)]
 mod tests {
-    use crate::compiler::bind::{BoundFill, BoundGradientStop, BoundListItem};
+    use crate::compiler::bind::table::BoundTableBorder;
+    use crate::compiler::bind::{BoundFill, BoundGradientStop, BoundListItem, BoundStrokeSide};
     use crate::compiler::emit::common::{
-        ClassifiedFill, clamp_radius, classify_fill, collect_bound_list_items, emit_failed,
-        is_degenerate_uniform_stroke,
+        ClassifiedFill, TableBorderBandLines, clamp_radius, classify_fill,
+        collect_bound_list_items, emit_failed, is_degenerate_uniform_stroke,
+        table_border_band_lines,
     };
     use crate::compiler::ingest::ValidatedGradientPoint;
     use crate::error::{EmitTarget, ErrorCode};
-    use crate::spec::Rgba;
+    use crate::geometry::Pt;
+    use crate::spec::{Rgba, StrokeStyle};
 
     const RED: Rgba = Rgba {
         r: 255,
@@ -804,5 +878,116 @@ mod tests {
         let raster = emit_failed(EmitTarget::Raster, "boom".to_owned());
         assert_eq!(raster.code(), ErrorCode::RasterEmitFailed);
         assert!(raster.to_string().contains("raster emission failed: boom"));
+    }
+
+    #[test]
+    fn table_border_band_lines_computes_single_double_and_overflow_errors() {
+        let w = Pt::new("w", 2.0).unwrap();
+        let gap = Pt::new("gap", 1.5).unwrap();
+        let solid = table_border_band_lines(
+            10.0,
+            BoundTableBorder::Solid {
+                weight: w,
+                color: RED,
+            },
+            EmitTarget::Pdf,
+        )
+        .unwrap();
+        assert_eq!(
+            solid,
+            TableBorderBandLines {
+                side: BoundStrokeSide {
+                    weight: w,
+                    color: RED,
+                    style: StrokeStyle::Solid,
+                },
+                first_center: 11.0,
+                second_center: None,
+            }
+        );
+
+        let dashed = table_border_band_lines(
+            10.0,
+            BoundTableBorder::Dashed {
+                weight: w,
+                color: RED,
+            },
+            EmitTarget::Pdf,
+        )
+        .unwrap();
+        assert_eq!(dashed.side.style, StrokeStyle::Dashed);
+        assert_eq!(dashed.first_center, 11.0);
+        assert_eq!(dashed.second_center, None);
+
+        let dotted = table_border_band_lines(
+            10.0,
+            BoundTableBorder::Dotted {
+                weight: w,
+                color: BLUE,
+            },
+            EmitTarget::Raster,
+        )
+        .unwrap();
+        assert_eq!(dotted.side.style, StrokeStyle::Dotted);
+        assert_eq!(dotted.first_center, 11.0);
+        assert_eq!(dotted.second_center, None);
+
+        let double = table_border_band_lines(
+            10.0,
+            BoundTableBorder::Double {
+                weight: w,
+                gap,
+                color: BLUE,
+            },
+            EmitTarget::Raster,
+        )
+        .unwrap();
+        assert_eq!(
+            double,
+            TableBorderBandLines {
+                side: BoundStrokeSide {
+                    weight: w,
+                    color: BLUE,
+                    style: StrokeStyle::Solid,
+                },
+                first_center: 11.0,
+                second_center: Some(14.5),
+            }
+        );
+
+        let overflow_pdf = table_border_band_lines(
+            f64::from(f32::MAX),
+            BoundTableBorder::Double {
+                weight: Pt::new("w", 1.0e38).unwrap(),
+                gap: Pt::new("gap", 1.0e38).unwrap(),
+                color: RED,
+            },
+            EmitTarget::Pdf,
+        )
+        .unwrap_err();
+        assert_eq!(overflow_pdf.code(), ErrorCode::PdfEmitFailed);
+        assert!(
+            overflow_pdf
+                .to_string()
+                .contains("table border center coordinate")
+                && overflow_pdf.to_string().contains("overflows f32")
+        );
+
+        let overflow_raster = table_border_band_lines(
+            4.0e38,
+            BoundTableBorder::Solid {
+                weight: w,
+                color: RED,
+            },
+            EmitTarget::Raster,
+        )
+        .unwrap_err();
+        assert_eq!(overflow_raster.code(), ErrorCode::RasterEmitFailed);
+        assert!(
+            overflow_raster
+                .to_string()
+                .contains("table border center coordinate")
+                && overflow_raster.to_string().contains("overflows f32")
+        );
     }
 }
