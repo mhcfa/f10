@@ -6,6 +6,7 @@ mod chart;
 mod contour;
 mod morph;
 mod morph_chart;
+mod morph_chart_split;
 mod morph_diagram;
 mod paint;
 mod stroke;

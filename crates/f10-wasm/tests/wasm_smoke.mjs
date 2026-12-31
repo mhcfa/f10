@@ -2425,6 +2425,57 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       );
     }
 
+    // 6e. Morph chart 1-to-N rect split & N-to-1 merge native-vs-WASM SIMD128 parity (Spec 8 Scenario 9).
+    const morphSplitRectSpec = readOracleUtf8(
+      "fixtures",
+      "morph_chart_split_rect",
+      "spec.json",
+    );
+    using splitRectDoc = defaultMod.compile(morphSplitRectSpec, fonts, images);
+    using splitRectSess = splitRectDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    for (const [caseName, fromPage, toPage] of [
+      ["split_axis1_mid", '"split-a"', '"split-b"'],
+      ["split_axis1_dimmed", '"split-a"', '"split-b"'],
+      ["merge_axis1_rev", '"split-b"', '"split-a"'],
+      ["split_axis2_mid", '"axis2-a"', '"axis2-b"'],
+      ["merge_axis2_rev", '"axis2-b"', '"axis2-a"'],
+    ]) {
+      const transJson = readOracleUtf8(
+        "fixtures",
+        "morph_chart_split_rect",
+        `${caseName}.json`,
+      );
+      const expectedRgba = readOracleBytes(
+        "fixtures",
+        "morph_chart_split_rect",
+        `${caseName}.rgba`,
+      );
+      const expectedPng = readOracleBytes(
+        "fixtures",
+        "morph_chart_split_rect",
+        `${caseName}.png`,
+      );
+      const actualRgba = splitRectSess.renderTransition(
+        fromPage,
+        toPage,
+        transJson,
+      );
+      assert.strictEqual(splitRectSess.lastFrameWidth(), 640);
+      assert.strictEqual(splitRectSess.lastFrameHeight(), 360);
+      assertBytesEqual(
+        actualRgba,
+        expectedRgba,
+        `${caseName} RGBA8 parity`,
+      );
+      assertBytesEqual(
+        splitRectSess.renderTransitionPng(fromPage, toPage, transJson),
+        expectedPng,
+        `${caseName} PNG parity`,
+      );
+    }
+
     // 7. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
     assert.strictEqual(minimalMod.hasRasterSupport(), false);
     using minFonts = new minimalMod.FontSet();

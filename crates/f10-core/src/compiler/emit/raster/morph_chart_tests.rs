@@ -11023,3 +11023,4256 @@ fn spec7_scenario8_anchor_preservation_and_backdrop_horizontal_expansion() {
         "M-to-N lineOverlay backdrop must keep standard linear lerp ({mb_actual_w}px vs linear {mb_linear_w:.2}px)"
     );
 }
+
+// ============================================================================
+// Spec 8 (`morph-chart-split-merge-rect`) falsifiable tests — Scenarios 1–8
+// ============================================================================
+
+fn extract_split_plan_for_test(
+    compiled: &crate::CompiledDocument,
+    from_idx: usize,
+    to_idx: usize,
+    node_id: &str,
+    ov_a: Option<&ValidatedChartOverrides>,
+    ov_b: Option<&ValidatedChartOverrides>,
+) -> crate::compiler::emit::raster::morph_chart_split::SplitMergePlan {
+    use indexmap::IndexSet;
+
+    let node_a = *compiled.doc().pages[from_idx]
+        .node_by_element_id
+        .get(node_id)
+        .expect("missing node on from_page");
+    let node_b = *compiled.doc().pages[to_idx]
+        .node_by_element_id
+        .get(node_id)
+        .expect("missing node on to_page");
+    let crate::compiler::bind::BoundNode::Chart(chart_a) =
+        &compiled.doc().node(node_a).unwrap().kind
+    else {
+        panic!("expected Chart on from_page");
+    };
+    let crate::compiler::bind::BoundNode::Chart(chart_b) =
+        &compiled.doc().node(node_b).unwrap().kind
+    else {
+        panic!("expected Chart on to_page");
+    };
+    let lo_a = compiled.layout().node(node_a).unwrap();
+    let lo_b = compiled.layout().node(node_b).unwrap();
+    let LaidOutNodeKind::Chart(scene_a) = &lo_a.kind else {
+        panic!("expected laid-out Chart on from_page");
+    };
+    let LaidOutNodeKind::Chart(scene_b) = &lo_b.kind else {
+        panic!("expected laid-out Chart on to_page");
+    };
+    let same_node = node_a == node_b;
+    let amb_a = if same_node {
+        IndexSet::new()
+    } else {
+        super::collect_ambiguous_keys(&chart_a.spec)
+    };
+    let amb_b = if same_node {
+        IndexSet::new()
+    } else {
+        super::collect_ambiguous_keys(&chart_b.spec)
+    };
+    let ext_a = super::extract_chart_scene(
+        node_a,
+        &chart_a.spec,
+        scene_a,
+        (
+            f64::from(lo_a.rect.x().get()),
+            f64::from(lo_a.rect.y().get()),
+        ),
+        ov_a,
+        same_node,
+        &amb_a,
+    );
+    let ext_b = super::extract_chart_scene(
+        node_b,
+        &chart_b.spec,
+        scene_b,
+        (
+            f64::from(lo_b.rect.x().get()),
+            f64::from(lo_b.rect.y().get()),
+        ),
+        ov_b,
+        same_node,
+        &amb_b,
+    );
+    let mut matched_a = IndexSet::new();
+    let mut matched_b = IndexSet::new();
+    for (idx_a, grp_a) in ext_a.groups.iter().enumerate() {
+        if let Some(mk) = &grp_a.match_key
+            && let Some(&idx_b) = ext_b.matchable_index.get(mk)
+        {
+            matched_a.insert(idx_a);
+            matched_b.insert(idx_b);
+        }
+    }
+    if same_node {
+        crate::compiler::emit::raster::morph_chart_split::SplitMergePlan::empty()
+    } else {
+        crate::compiler::emit::raster::morph_chart_split::plan_chart_split_merge(
+            &chart_a.spec,
+            &chart_b.spec,
+            &ext_a,
+            &ext_b,
+            &matched_a,
+            &matched_b,
+        )
+    }
+}
+
+fn assert_plan_slices_sat_disjoint(
+    plan: &crate::compiler::emit::raster::morph_chart_split::SplitMergePlan,
+) {
+    use crate::compiler::emit::raster::morph_chart_split::{
+        GUILLOTINE_EPS_PT, RectF64, SplitGeometryPlan,
+    };
+    for grp in &plan.groups {
+        let SplitGeometryPlan::Rect {
+            slices,
+            all_guillotine,
+            ..
+        } = &grp.geometry;
+        if !all_guillotine {
+            continue;
+        }
+        for step in 0..=100 {
+            let p = (step as f64) / 100.0;
+            for (i, si) in slices.iter().enumerate() {
+                let ri = RectF64::lerp(si.start_rect, si.target_rect, p);
+                for (j, sj) in slices.iter().enumerate().skip(i + 1) {
+                    let rj = RectF64::lerp(sj.start_rect, sj.target_rect, p);
+                    let ox = ri.x1.min(rj.x1) - ri.x0.max(rj.x0);
+                    let oy = ri.y1.min(rj.y1) - ri.y0.max(rj.y0);
+                    assert!(
+                        ox <= GUILLOTINE_EPS_PT + 1e-6 || oy <= GUILLOTINE_EPS_PT + 1e-6,
+                        "SAT violated at p={p} slices {i} vs {j}: ox={ox}, oy={oy}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn two_page_doc_bg(w: f32, h: f32, bg: &str, root_a: Value, root_b: Value) -> Value {
+    json!({
+        "defaultPageSize": { "width": w, "height": h },
+        "themes": chart_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": bg },
+                "root": root_a
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": bg },
+                "root": root_b
+            }
+        ]
+    })
+}
+
+fn find_chart_label_bboxes(
+    compiled: &crate::CompiledDocument,
+    page_idx: usize,
+    chart_id: &str,
+    want_target: &ChartTarget,
+) -> Vec<[f32; 4]> {
+    find_chart_label_texts(compiled, page_idx, chart_id, want_target)
+        .into_iter()
+        .map(|(text, x, y, sz, anchor)| {
+            let est_w = (text.chars().count().max(1) as f32) * sz * 0.62;
+            let (x0, x1) = match anchor {
+                crate::charts::ChartTextAnchor::Start => (x, x + est_w),
+                crate::charts::ChartTextAnchor::Middle => (x - 0.5 * est_w, x + 0.5 * est_w),
+                crate::charts::ChartTextAnchor::End => (x - est_w, x),
+            };
+            [x0, y - sz, x1, y + sz * 0.35]
+        })
+        .collect()
+}
+
+fn validate_chart_ov_for_test(
+    compiled: &crate::CompiledDocument,
+    page_idx: usize,
+    node_id: &str,
+    state: &FrameState,
+) -> ValidatedChartOverrides {
+    let page = &compiled.doc().pages[page_idx];
+    let vf = validate_frame_state(
+        compiled.doc(),
+        page_idx,
+        (
+            f64::from(page.size.width().get()),
+            f64::from(page.size.height().get()),
+        ),
+        state,
+    )
+    .unwrap();
+    let nid = *page.node_by_element_id.get(node_id).unwrap();
+    vf.chart_overrides.get(&nid).cloned().unwrap_or_default()
+}
+
+#[test]
+fn spec8_scenario1_stacked_bars_seam_free_light_dark_dimmed_diverging_and_moving_seams() {
+    use crate::compiler::emit::raster::morph_chart_split::{
+        SplitAxisMode, SplitDirection, SplitGeometryPlan,
+    };
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Vertical stackedTimelineBars: 3 equal segments [33, 33, 33] force fractional 1/3 Y seams.
+    //     Test both light (#ffffff) and dark (#0f172a) backgrounds, opaque (1.0) and dimmed (0.25),
+    //     plus heterogeneous per-segment highlight opacity (seg 0 = 1.0, peers = 0.25).
+    for bg in ["#ffffff", "#0f172a"] {
+        let bar_color = if bg == "#ffffff" {
+            "#1d4ed8"
+        } else {
+            "#facc15"
+        };
+        let root_a = json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "st",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Q1", "Q2"],
+                    "values": [99.0, 99.0],
+                    "actualColor": bar_color,
+                    "yLim": [0.0, 120.0],
+                    "showValues": false,
+                    "gridlines": "hidden",
+                    "legendLoc": "none"
+                }
+            }
+        });
+        let root_b = json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "st",
+                "spec": {
+                    "type": "stackedTimelineBars",
+                    "categories": ["Q1", "Q2"],
+                    "series": [
+                        { "name": "S1", "values": [33.0, 20.0], "color": bar_color },
+                        { "name": "S2", "values": [33.0, 40.0], "color": bar_color },
+                        { "name": "S3", "values": [33.0, 39.0], "color": bar_color }
+                    ],
+                    "yLim": [0.0, 120.0],
+                    "showTotals": false,
+                    "gridlines": "hidden",
+                    "legendLoc": "none"
+                }
+            }
+        });
+        let doc = two_page_doc_bg(320.0, 200.0, bg, root_a, root_b);
+        let compiled = compile(&doc.to_string(), &fonts, &images).unwrap();
+        assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+
+        let plan = extract_split_plan_for_test(&compiled, 0, 1, "st", None, None);
+        assert_eq!(plan.groups.len(), 2);
+        assert_eq!(plan.groups[0].direction, SplitDirection::Split);
+        assert_eq!(plan.groups[0].axis_mode, SplitAxisMode::Axis1ParentGroup);
+        assert_plan_slices_sat_disjoint(&plan);
+
+        // Non-integer scale 1.5 guarantees fractional pixel seam rows inside the bar.
+        let opts = RasterOptions {
+            size: RasterSize::Scale { scale: 1.5 },
+        };
+        let mut sess = compiled.raster_session(&opts).unwrap();
+        let bar_rect =
+            find_chart_target_rect(&compiled, 0, "st", &ChartTarget::Bar { category_index: 0 });
+        let ix0 = ((bar_rect.x().get() + 3.0) * 1.5).ceil() as u32;
+        let ix1 = ((bar_rect.x().get() + bar_rect.width().get() - 3.0) * 1.5).floor() as u32;
+        let iy0 = ((bar_rect.y().get() + 3.0) * 1.5).ceil() as u32;
+        let iy1 = ((bar_rect.y().get() + bar_rect.height().get() - 3.0) * 1.5).floor() as u32;
+        assert!(ix1 > ix0 + 4 && iy1 > iy0 + 20);
+
+        // Opaque 1.0: p=0.005 Split and p=0.995 Merge must have ZERO hairline cracks across interior seams.
+        let ref_a = sess.render_frame(&page_id("p1"), None).unwrap();
+        for p in [0.005_f32, 0.25, 0.5, 0.75, 0.90, 0.995] {
+            let f_split = sess
+                .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+                .unwrap();
+            assert_all_opaque(&f_split);
+            let f_merge = sess
+                .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(1.0 - p))
+                .unwrap();
+            assert_all_opaque(&f_merge);
+            if (p - 0.005).abs() < 1e-6 {
+                let (max_d_s, sx, sy, ps, pr) =
+                    max_channel_diff_in_rect(&f_split, &ref_a, ix0, iy0, ix1, iy1);
+                assert!(
+                    max_d_s <= 2,
+                    "opaque Split p=0.005 hairline crack on {bg} at ({sx},{sy}): {ps:?} vs {pr:?}"
+                );
+                let (max_d_m, mx, my, pm, pr2) =
+                    max_channel_diff_in_rect(&f_merge, &ref_a, ix0, iy0, ix1, iy1);
+                assert!(
+                    max_d_m <= 2,
+                    "opaque Merge p=0.995 hairline crack on {bg} at ({mx},{my}): {pm:?} vs {pr2:?}"
+                );
+            }
+        }
+
+        // Dimmed uniform 0.25 opacity: uniform-opacity hoisting eliminates seam cracks & double-darkening.
+        let dim_state = FrameState {
+            overrides: vec![TargetOverride {
+                target: FrameTarget::ChartRole {
+                    id: "st".to_owned(),
+                    role: ChartRole::Data,
+                },
+                opacity: Some(0.25),
+                transform: None,
+                wipe: None,
+                stroke_reveal: None,
+            }],
+            emphasis_boxes: Vec::new(),
+            spotlight: None,
+            camera: None,
+        };
+        let ref_dim = sess.render_frame(&page_id("p1"), Some(&dim_state)).unwrap();
+        let dim_split_005 = sess
+            .render_transition(
+                &page_id("p1"),
+                &page_id("p2"),
+                &TransitionSpec {
+                    kind: TransitionKind::Morph {
+                        exclude: Vec::new(),
+                        pairs: Vec::new(),
+                    },
+                    progress: 0.005,
+                    from_state: Some(dim_state.clone()),
+                    to_state: Some(dim_state.clone()),
+                },
+            )
+            .unwrap();
+        let (max_d_dim, dx, dy, p_dim, p_ref) =
+            max_channel_diff_in_rect(&dim_split_005, &ref_dim, ix0, iy0, ix1, iy1);
+        assert!(
+            max_d_dim <= 2,
+            "dimmed 0.25 Split p=0.005 seam artifact on {bg} at ({dx},{dy}): {p_dim:?} vs {p_ref:?}"
+        );
+
+        // Heterogeneous child opacity: seg 0 = 1.0, seg 1 & 2 = 0.25.
+        let hetero_to = FrameState {
+            overrides: vec![
+                TargetOverride {
+                    target: FrameTarget::ChartRole {
+                        id: "st".to_owned(),
+                        role: ChartRole::Data,
+                    },
+                    opacity: Some(0.25),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+                TargetOverride {
+                    target: FrameTarget::Chart {
+                        id: "st".to_owned(),
+                        target: ChartTarget::StackedSegment {
+                            category_index: 0,
+                            series_index: 0,
+                        },
+                        part: None,
+                    },
+                    opacity: Some(1.0),
+                    transform: None,
+                    wipe: None,
+                    stroke_reveal: None,
+                },
+            ],
+            emphasis_boxes: Vec::new(),
+            spotlight: None,
+            camera: None,
+        };
+        let hetero_005 = sess
+            .render_transition(
+                &page_id("p1"),
+                &page_id("p2"),
+                &TransitionSpec {
+                    kind: TransitionKind::Morph {
+                        exclude: Vec::new(),
+                        pairs: Vec::new(),
+                    },
+                    progress: 0.005,
+                    from_state: None,
+                    to_state: Some(hetero_to),
+                },
+            )
+            .unwrap();
+        let (max_d_het, hx, hy, p_het, p_ref_h) =
+            max_channel_diff_in_rect(&hetero_005, &ref_a, ix0, iy0, ix1, iy1);
+        assert!(
+            max_d_het <= 3,
+            "heterogeneous Split p=0.005 hairline crack on {bg} at ({hx},{hy}): {p_het:?} vs {p_ref_h:?}"
+        );
+    }
+
+    // (b) Horizontal sibling pair (`horizontalBars <-> stackedHorizontalBars`), light + dark,
+    //     with sum(segments) != bar_value AND N == 1 degenerate stack.
+    let h_root_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "hst",
+            "spec": {
+                "type": "horizontalBars",
+                "categories": ["Alpha", "Beta"],
+                "values": [100.0, 80.0],
+                "barColor": "#1d4ed8",
+                "xLim": [0.0, 160.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let h_root_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "hst",
+            "spec": {
+                "type": "stackedHorizontalBars",
+                "categories": ["Alpha", "Beta"],
+                "series": [
+                    { "name": "S1", "values": [20.0, 50.0], "color": "#1d4ed8" },
+                    { "name": "S2", "values": [40.0, 0.0], "color": "#1d4ed8" },
+                    { "name": "S3", "values": [15.0, 0.0], "color": "#1d4ed8" }
+                ],
+                "xLim": [0.0, 160.0],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let h_comp = compile(
+        &two_page_doc(320.0, 200.0, h_root_a, h_root_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!h_comp.has_errors(), "{:?}", h_comp.diagnostics());
+    let h_plan = extract_split_plan_for_test(&h_comp, 0, 1, "hst", None, None);
+    assert_eq!(h_plan.groups.len(), 2);
+    // Alpha: sum(segments)=75 != bar_value=100 -> 3 slices tiling full parent width; Beta: N==1 degenerate.
+    let SplitGeometryPlan::Rect {
+        parent_rect: alpha_pr,
+        slices: alpha_slices,
+        ..
+    } = &h_plan.groups[0].geometry;
+    assert_eq!(alpha_slices.len(), 3);
+    let alpha_width_sum: f64 = alpha_slices.iter().map(|s| s.start_rect.width()).sum();
+    assert!(
+        (alpha_width_sum - alpha_pr.width()).abs() < 1e-6,
+        "sum(segments) != bar_value must still normalize to exact parent width"
+    );
+    let SplitGeometryPlan::Rect {
+        slices: beta_slices,
+        ..
+    } = &h_plan.groups[1].geometry;
+    assert_eq!(
+        beta_slices.len(),
+        1,
+        "Beta must exercise N==1 degenerate fast path"
+    );
+    assert_plan_slices_sat_disjoint(&h_plan);
+
+    let mut h_sess = h_comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.5 },
+        })
+        .unwrap();
+    let h_ref_a = h_sess.render_frame(&page_id("p1"), None).unwrap();
+    let h_s005 = h_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.005))
+        .unwrap();
+    let h_bar0 = find_chart_target_rect(&h_comp, 0, "hst", &ChartTarget::Bar { category_index: 0 });
+    let (h_diff, hx, hy, hp, hr) = max_channel_diff_in_rect(
+        &h_s005,
+        &h_ref_a,
+        ((h_bar0.x().get() + 3.0) * 1.5).ceil() as u32,
+        ((h_bar0.y().get() + 3.0) * 1.5).ceil() as u32,
+        ((h_bar0.x().get() + h_bar0.width().get() - 3.0) * 1.5).floor() as u32,
+        ((h_bar0.y().get() + h_bar0.height().get() - 3.0) * 1.5).floor() as u32,
+    );
+    assert!(
+        h_diff <= 2,
+        "horizontal Split p=0.005 seam crack at ({hx},{hy}): {hp:?} vs {hr:?}"
+    );
+    // N == 1 + N == 3 exact Split(0.5) == Merge(0.5) symmetry:
+    let h_split_05 = h_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let h_merge_05 = h_sess
+        .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(h_split_05.pixels(), h_merge_05.pixels());
+
+    // Dark-background dimmed (0.25) horizontal sibling pair seam-free verification.
+    let h_dark_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "hstd",
+            "spec": {
+                "type": "horizontalBars",
+                "categories": ["Alpha"],
+                "values": [99.0],
+                "barColor": "#facc15",
+                "xLim": [0.0, 120.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let h_dark_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "hstd",
+            "spec": {
+                "type": "stackedHorizontalBars",
+                "categories": ["Alpha"],
+                "series": [
+                    { "name": "S1", "values": [33.0], "color": "#facc15" },
+                    { "name": "S2", "values": [33.0], "color": "#facc15" },
+                    { "name": "S3", "values": [33.0], "color": "#facc15" }
+                ],
+                "xLim": [0.0, 120.0],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let h_dark_comp = compile(
+        &two_page_doc_bg(320.0, 200.0, "#0f172a", h_dark_a, h_dark_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut h_dark_sess = h_dark_comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.5 },
+        })
+        .unwrap();
+    let h_dim_state = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::ChartRole {
+                id: "hstd".to_owned(),
+                role: ChartRole::Data,
+            },
+            opacity: Some(0.25),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        emphasis_boxes: Vec::new(),
+        spotlight: None,
+        camera: None,
+    };
+    let h_dark_ref = h_dark_sess
+        .render_frame(&page_id("p1"), Some(&h_dim_state))
+        .unwrap();
+    let h_dark_005 = h_dark_sess
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.005,
+                from_state: Some(h_dim_state.clone()),
+                to_state: Some(h_dim_state),
+            },
+        )
+        .unwrap();
+    let hd_bar = find_chart_target_rect(
+        &h_dark_comp,
+        0,
+        "hstd",
+        &ChartTarget::Bar { category_index: 0 },
+    );
+    let (hd_diff, hdx, hdy, hdp, hdr) = max_channel_diff_in_rect(
+        &h_dark_005,
+        &h_dark_ref,
+        ((hd_bar.x().get() + 3.0) * 1.5).ceil() as u32,
+        ((hd_bar.y().get() + 3.0) * 1.5).ceil() as u32,
+        ((hd_bar.x().get() + hd_bar.width().get() - 3.0) * 1.5).floor() as u32,
+        ((hd_bar.y().get() + hd_bar.height().get() - 3.0) * 1.5).floor() as u32,
+    );
+    assert!(
+        hd_diff <= 2,
+        "dark dimmed horizontal Split p=0.005 seam artifact at ({hdx},{hdy}): {hdp:?} vs {hdr:?}"
+    );
+
+    // (c) Diverging positive+negative stacked bars + f0d73ac moving-seam separator tracking.
+    let div_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "divst",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2"],
+                "values": [30.0, 120.0],
+                "actualColor": "#1d4ed8",
+                "yLim": [-50.0, 140.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let div_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "divst",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "Pos", "values": [60.0, 30.0], "color": "#1d4ed8" },
+                    { "name": "Neg", "values": [-30.0, 30.0], "color": "#1d4ed8" }
+                ],
+                "yLim": [-50.0, 140.0],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let div_comp = compile(
+        &two_page_doc(320.0, 220.0, div_a, div_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!div_comp.has_errors(), "{:?}", div_comp.diagnostics());
+    let div_plan = extract_split_plan_for_test(&div_comp, 0, 1, "divst", None, None);
+    assert_eq!(div_plan.groups.len(), 2);
+    assert_plan_slices_sat_disjoint(&div_plan);
+
+    // Check Q2's moving-seam white separator line at p = 0.90 (Split) vs p = 0.10 (Merge):
+    // In Q2, parent bar is [0..120], stacked segments are [0..30] & [30..60], so seam moves
+    // downward from y(60) at p=0 toward y(30) at p=1!
+    let SplitGeometryPlan::Rect {
+        slices: q2_slices, ..
+    } = &div_plan.groups[1].geometry;
+    assert_eq!(q2_slices.len(), 2);
+    let seam_start_y = q2_slices[0].start_rect.y1.min(q2_slices[1].start_rect.y1);
+    let seam_end_y = q2_slices[0].target_rect.y1.min(q2_slices[1].target_rect.y1);
+    assert!(
+        (seam_end_y - seam_start_y).abs() > 8.0,
+        "Q2 seam must move significantly ({seam_start_y} -> {seam_end_y})"
+    );
+    let mut div_sess = div_comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let f_div_050 = div_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let f_div_090 = div_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.90))
+        .unwrap();
+    let f_div_merge_010 = div_sess
+        .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(0.10))
+        .unwrap();
+
+    let bar_mid_x =
+        ((q2_slices[0].target_rect.x0 + q2_slices[0].target_rect.x1) * 0.5 * 2.0).round() as u32;
+    let moved_y_px = ((seam_start_y + (seam_end_y - seam_start_y) * 0.90) * 2.0).round() as u32;
+    let end_y_px = (seam_end_y * 2.0).round() as u32;
+    let is_light_seam = |px: [u8; 4]| px[0] > 45 && px[1] > 95;
+    // At p=0.50, separator is invisible inside the blue bar.
+    let seam_at_050 = count_pixels_in_rect(
+        &f_div_050,
+        bar_mid_x - 4,
+        moved_y_px.saturating_sub(2),
+        bar_mid_x + 4,
+        moved_y_px + 2,
+        is_light_seam,
+    );
+    assert_eq!(seam_at_050, 0, "separator must be invisible at p=0.50");
+    // At p=0.90 Split & p=0.10 Merge, separator tracks the moving seam (NOT resting end_y_px!).
+    let seam_at_moved_split = count_pixels_in_rect(
+        &f_div_090,
+        bar_mid_x - 4,
+        moved_y_px.saturating_sub(2),
+        bar_mid_x + 4,
+        moved_y_px + 2,
+        is_light_seam,
+    );
+    let seam_at_moved_merge = count_pixels_in_rect(
+        &f_div_merge_010,
+        bar_mid_x - 4,
+        moved_y_px.saturating_sub(2),
+        bar_mid_x + 4,
+        moved_y_px + 2,
+        is_light_seam,
+    );
+    assert!(
+        seam_at_moved_split > 0 && seam_at_moved_merge > 0,
+        "moving seam separator must paint at interpolated seam y={moved_y_px} (split={seam_at_moved_split}, merge={seam_at_moved_merge}, resting_y={end_y_px})"
+    );
+}
+
+#[test]
+fn spec8_scenario2_stack_total_label_ticking_and_line_overlay_backdrop_expansion() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) $100M (weight 500) -> $140M (weight 600): live numeric ticking renders "$120M" at p=0.5
+    //     without ghost double-labels, while matching-total $100M -> $100M does NOT shape any tick text.
+    let make_pair = |stacked_vals: [f64; 2]| {
+        let root_a = json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "tot",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["Q1"],
+                    "values": [100.0],
+                    "valueFmt": "${:,.0f}M",
+                    "yLim": [0.0, 180.0],
+                    "showValues": true,
+                    "gridlines": "hidden",
+                    "legendLoc": "none"
+                }
+            }
+        });
+        let root_b = json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "tot",
+                "spec": {
+                    "type": "stackedTimelineBars",
+                    "categories": ["Q1"],
+                    "series": [
+                        { "name": "A", "values": [stacked_vals[0]], "color": "#2563eb" },
+                        { "name": "B", "values": [stacked_vals[1]], "color": "#16a34a" }
+                    ],
+                    "valueFmt": "${:,.0f}M",
+                    "yLim": [0.0, 180.0],
+                    "showTotals": true,
+                    "gridlines": "hidden",
+                    "legendLoc": "none"
+                }
+            }
+        });
+        compile(
+            &two_page_doc(320.0, 200.0, root_a, root_b).to_string(),
+            &fonts,
+            &images,
+        )
+        .unwrap()
+    };
+
+    // Changing total: $100M -> $140M (live ticks "$120M" across weight 500 <-> 600).
+    let comp_tick = make_pair([80.0, 60.0]);
+    assert!(!comp_tick.has_errors(), "{:?}", comp_tick.diagnostics());
+    let plan_tick = extract_split_plan_for_test(&comp_tick, 0, 1, "tot", None, None);
+    assert_eq!(plan_tick.matched_companion_labels.len(), 1);
+    assert!(plan_tick.tracked_parent_a.is_empty());
+
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 2.0 },
+    };
+    let mut sess_tick = comp_tick.raster_session(&opts).unwrap();
+    let f_split_05 = sess_tick
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let f_merge_05 = sess_tick
+        .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_all_opaque(&f_split_05);
+    assert_eq!(
+        f_split_05.pixels(),
+        f_merge_05.pixels(),
+        "Split(0.5) and Merge(0.5) with live DualStyleLive ticking must be bit-identical"
+    );
+    let (shaper_init, tick_entries) = sess_tick.tick_cache_stats();
+    assert!(
+        shaper_init && tick_entries >= 2,
+        "DualStyleLive ticking across weight 500<->600 must shape '$120M' in both styles (got {tick_entries})"
+    );
+
+    // Compare against a control single-page bar chart at 120.0 ("$120M") at the exact same bar height:
+    // label ink in the midpoint header band must align closely with "$120M" (NOT double-ghosted at 100 & 140).
+    let ctrl_page = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "tot",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Q1"],
+                "values": [120.0],
+                "valueFmt": "${:,.0f}M",
+                "yLim": [0.0, 180.0],
+                "showValues": true,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let comp_ctrl = compile(
+        &two_page_doc(320.0, 200.0, ctrl_page.clone(), ctrl_page).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_ctrl = comp_ctrl.raster_session(&opts).unwrap();
+    let f_ctrl = sess_ctrl.render_frame(&page_id("p1"), None).unwrap();
+    let lbl_ctrl = find_chart_label_bboxes(
+        &comp_ctrl,
+        0,
+        "tot",
+        &ChartTarget::Bar { category_index: 0 },
+    );
+    assert_eq!(lbl_ctrl.len(), 1);
+    let [lx0, ly0, lx1, ly1] = lbl_ctrl[0];
+    let is_dark = |px: [u8; 4]| px[0] < 140 && px[1] < 140 && px[2] < 140;
+    let mid_ink = count_pixels_in_rect(
+        &f_split_05,
+        ((lx0 - 4.0).max(0.0) * 2.0) as u32,
+        ((ly0 - 4.0).max(0.0) * 2.0) as u32,
+        ((lx1 + 4.0) * 2.0) as u32,
+        ((ly1 + 4.0) * 2.0) as u32,
+        is_dark,
+    );
+    let ctrl_ink = count_pixels_in_rect(
+        &f_ctrl,
+        ((lx0 - 4.0).max(0.0) * 2.0) as u32,
+        ((ly0 - 4.0).max(0.0) * 2.0) as u32,
+        ((lx1 + 4.0) * 2.0) as u32,
+        ((ly1 + 4.0) * 2.0) as u32,
+        is_dark,
+    );
+    assert!(
+        mid_ink > 40 && (mid_ink as i32 - ctrl_ink as i32).abs() < (ctrl_ink as i32 / 2),
+        "live ticked '$120M' ink ({mid_ink}) should match control '$120M' ink ({ctrl_ink})"
+    );
+    // Resting $100M label region (well below $120M) and resting $140M region (well above $120M) must have ZERO ghost ink!
+    let lbl_a = find_chart_label_bboxes(
+        &comp_tick,
+        0,
+        "tot",
+        &ChartTarget::Bar { category_index: 0 },
+    )[0];
+    let lbl_b = find_chart_label_bboxes(
+        &comp_tick,
+        1,
+        "tot",
+        &ChartTarget::StackCategory { category_index: 0 },
+    )[0];
+    let ghost_above = count_pixels_in_rect(
+        &f_split_05,
+        (lbl_b[0] * 2.0) as u32,
+        (lbl_b[1] * 2.0) as u32,
+        (lbl_b[2] * 2.0) as u32,
+        ((lbl_b[3] - 2.0).max(lbl_b[1]) * 2.0) as u32,
+        is_dark,
+    );
+    assert_eq!(
+        ghost_above, 0,
+        "must not leave ghost '$140M' ink at resting top position (lbl_a={lbl_a:?}, lbl_b={lbl_b:?})"
+    );
+
+    // Matching total: $100M -> $100M must NOT invoke live tick shaper!
+    let comp_same = make_pair([60.0, 40.0]);
+    let mut sess_same = comp_same.raster_session(&opts).unwrap();
+    let f_same = sess_same
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_all_opaque(&f_same);
+    let (_, same_tick_entries) = sess_same.tick_cache_stats();
+    assert_eq!(
+        same_tick_entries, 0,
+        "unchanged total ($100M -> $100M) must not re-shape tick text"
+    );
+
+    // (b) `lineOverlay` companion Backdrop pairing + horizontal expansion around live ticked label:
+    //     Put a `lineOverlay` crossing through the above-bar value label on page A (98) and
+    //     through the above-stack total label on page B (1,240) so BOTH emit `ChartPart::Backdrop`.
+    let mut bd_themes = chart_themes();
+    bd_themes["light"]["chart"]["calloutFill"] = json!("#fde047");
+    let bd_root_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "totbd",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2", "Q3"],
+                "values": [40.0, 98.0, 40.0],
+                "valueFmt": "{:,.0f}",
+                "yLim": [0.0, 140.0],
+                "actualColor": "#2563eb",
+                "showValues": true,
+                "gridlines": "hidden",
+                "legendLoc": "none",
+                "marks": [{
+                    "type": "lineOverlay",
+                    "values": [105.0, 105.0, 105.0],
+                    "axis": { "type": "primary" },
+                    "marker": "none",
+                    "color": "#dc2626"
+                }]
+            }
+        }
+    });
+    let bd_root_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "totbd",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2", "Q3"],
+                "series": [
+                    { "name": "A", "values": [200.0, 740.0, 200.0], "color": "#2563eb" },
+                    { "name": "B", "values": [200.0, 500.0, 200.0], "color": "#16a34a" }
+                ],
+                "valueFmt": "{:,.0f}",
+                "yLim": [0.0, 1800.0],
+                "showTotals": true,
+                "gridlines": "hidden",
+                "legendLoc": "none",
+                "marks": [{
+                    "type": "lineOverlay",
+                    "values": [1330.0, 1330.0, 1330.0],
+                    "axis": { "type": "primary" },
+                    "marker": "none",
+                    "color": "#dc2626"
+                }]
+            }
+        }
+    });
+    let bd_doc = json!({
+        "defaultPageSize": { "width": 360.0, "height": 220.0 },
+        "themes": bd_themes,
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "p1", "fill": { "type": "solid", "color": "#ffffff" }, "root": bd_root_a },
+            { "type": "page", "id": "p2", "fill": { "type": "solid", "color": "#ffffff" }, "root": bd_root_b }
+        ]
+    });
+    let comp_bd = compile(&bd_doc.to_string(), &fonts, &images).unwrap();
+    assert!(!comp_bd.has_errors(), "{:?}", comp_bd.diagnostics());
+    let bd_a = find_chart_part_rects(
+        &comp_bd,
+        0,
+        "totbd",
+        &ChartTarget::Bar { category_index: 1 },
+        ChartPart::Backdrop,
+    );
+    let bd_b = find_chart_part_rects(
+        &comp_bd,
+        1,
+        "totbd",
+        &ChartTarget::StackCategory { category_index: 1 },
+        ChartPart::Backdrop,
+    );
+    assert_eq!(bd_a.len(), 1, "page A Q2 bar label must emit Backdrop pill");
+    assert_eq!(
+        bd_b.len(),
+        1,
+        "page B Q2 stack total label must emit Backdrop pill"
+    );
+    let bd_plan = extract_split_plan_for_test(&comp_bd, 0, 1, "totbd", None, None);
+    assert!(
+        !bd_plan.matched_companion_backdrops.is_empty(),
+        "companion Backdrop pair must be formed for Q2"
+    );
+
+    let mut sess_bd = comp_bd
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    // At p=0.8: lerp(98, 1240, 0.8) = 1011.6 -> "1,012" (5 chars, wider than linear lerp between "98" and "1,240"!).
+    let f_bd_08 = sess_bd
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.8))
+        .unwrap();
+    let is_yellow = |px: [u8; 4]| px[0] > 180 && px[1] > 185 && px[2] < 130;
+    let base_l = bd_a[0][0] + (bd_b[0][0] - bd_a[0][0]) * 0.8;
+    let base_r = bd_a[0][2] + (bd_b[0][2] - bd_a[0][2]) * 0.8;
+    let yt = (bd_a[0][1] + (bd_b[0][1] - bd_a[0][1]) * 0.8).floor() as u32;
+    let yb = (bd_a[0][3] + (bd_b[0][3] - bd_a[0][3]) * 0.8).ceil() as u32;
+    let ink_span = horizontal_ink_span(
+        &f_bd_08,
+        (base_l - 25.0).max(0.0) as u32,
+        yt,
+        (base_r + 25.0) as u32,
+        yb,
+        is_dark,
+    )
+    .expect("expected live ticked '1,012' dark ink");
+    let pill_span = horizontal_ink_span(
+        &f_bd_08,
+        (base_l - 25.0).max(0.0) as u32,
+        yt,
+        (base_r + 25.0) as u32,
+        yb,
+        is_yellow,
+    )
+    .expect("expected yellow companion backdrop pill");
+    assert!(
+        pill_span.0 < ink_span.0 && pill_span.1 > ink_span.1,
+        "companion backdrop pill {pill_span:?} must enclose live '1,012' ink {ink_span:?}"
+    );
+    let actual_w = f32::from((pill_span.1 - pill_span.0 + 1) as u16);
+    let linear_w = base_r - base_l;
+    assert!(
+        actual_w > linear_w + 0.5,
+        "companion backdrop pill width ({actual_w}px) must expand wider than linear lerp ({linear_w:.2}px)"
+    );
+    // Verify Merge(0.2) companion backdrop expansion is also active and encloses live ticked ink!
+    let f_bd_merge_02 = sess_bd
+        .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(0.2))
+        .unwrap();
+    let m_ink_span = horizontal_ink_span(
+        &f_bd_merge_02,
+        (base_l - 25.0).max(0.0) as u32,
+        yt,
+        (base_r + 25.0) as u32,
+        yb,
+        is_dark,
+    )
+    .expect("expected live ticked '1,012' dark ink on Merge(0.2)");
+    let m_pill_span = horizontal_ink_span(
+        &f_bd_merge_02,
+        (base_l - 25.0).max(0.0) as u32,
+        yt,
+        (base_r + 25.0) as u32,
+        yb,
+        is_yellow,
+    )
+    .expect("expected yellow companion backdrop pill on Merge(0.2)");
+    assert!(
+        m_pill_span.0 < m_ink_span.0 && m_pill_span.1 > m_ink_span.1,
+        "Merge(0.2) companion backdrop pill {m_pill_span:?} must enclose live '1,012' ink {m_ink_span:?}"
+    );
+}
+
+#[test]
+fn spec8_scenario3_grouped_bars_vertical_horizontal_diverging_and_edge_tracked_labels() {
+    use crate::compiler::emit::raster::morph_chart_split::SplitGeometryPlan;
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Vertical groupedBars with skewed 3-series [100, 10, 50] + diverging 2-series [+60, -40].
+    let root_a = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "gb",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Skew", "Div"],
+                "values": [80.0, 60.0],
+                "actualColor": "#2563eb",
+                "yLim": [-60.0, 120.0],
+                "showValues": true,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let root_b = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "gb",
+            "spec": {
+                "type": "groupedBars",
+                "categories": ["Skew", "Div"],
+                "series": [
+                    { "name": "S1", "values": [100.0, 60.0], "color": "#2563eb" },
+                    { "name": "S2", "values": [10.0, -40.0], "color": "#dc2626" },
+                    { "name": "S3", "values": [50.0, 0.0], "color": "#16a34a" }
+                ],
+                "yLim": [-60.0, 120.0],
+                "showValues": true,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let comp = compile(
+        &two_page_doc(340.0, 220.0, root_a, root_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!comp.has_errors(), "{:?}", comp.diagnostics());
+    let plan = extract_split_plan_for_test(&comp, 0, 1, "gb", None, None);
+    assert_eq!(plan.groups.len(), 2);
+    assert_plan_slices_sat_disjoint(&plan);
+
+    // Skew (3 series): slices must be 3 equal-width vertical strips (W_R / 3, full parent height).
+    let SplitGeometryPlan::Rect {
+        parent_rect: skew_pr,
+        slices: skew_slices,
+        all_guillotine: skew_guil,
+    } = &plan.groups[0].geometry;
+    assert!(*skew_guil);
+    assert_eq!(skew_slices.len(), 3);
+    for s in skew_slices {
+        assert!(
+            (s.start_rect.width() - skew_pr.width() / 3.0).abs() < 0.05,
+            "groupedBars must slice on X into W_R/3 strips (got {} vs {})",
+            s.start_rect.width(),
+            skew_pr.width() / 3.0
+        );
+        assert!((s.start_rect.height() - skew_pr.height()).abs() < 1e-6);
+    }
+
+    // Div (diverging 2 non-zero bars [+60, -40]): must slice strictly on X (W_R / 2), NEVER Y!
+    let SplitGeometryPlan::Rect {
+        parent_rect: div_pr,
+        slices: div_slices,
+        all_guillotine: div_guil,
+    } = &plan.groups[1].geometry;
+    assert!(*div_guil);
+    assert_eq!(div_slices.len(), 2);
+    for s in div_slices {
+        assert!(
+            (s.start_rect.width() - div_pr.width() / 2.0).abs() < 0.05,
+            "diverging 2-series groupedBars must slice strictly on X (got {} vs {})",
+            s.start_rect.width(),
+            div_pr.width() / 2.0
+        );
+        assert!((s.start_rect.height() - div_pr.height()).abs() < 1e-6);
+    }
+
+    // Unmatched parent labels exit 0.0..0.30 (visible at 0.10, absent at 0.50);
+    // unmatched child labels enter 0.70..1.0 tracking moving bar top edges.
+    assert_eq!(plan.tracked_parent_a.len(), 2);
+    assert_eq!(plan.tracked_child_b.len(), 5);
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 2.0 },
+    };
+    let mut sess = comp.raster_session(&opts).unwrap();
+    let f_010 = sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.10))
+        .unwrap();
+    let f_050 = sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.50))
+        .unwrap();
+    let f_085 = sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.85))
+        .unwrap();
+    let f_merge_090 = sess
+        .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(0.90))
+        .unwrap();
+    let f_merge_015 = sess
+        .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(0.15))
+        .unwrap();
+
+    // Parent label "80" sits above Skew bar: visible at Split(0.10) & Merge(0.90), absent at p=0.50.
+    let par_lbl =
+        find_chart_label_bboxes(&comp, 0, "gb", &ChartTarget::Bar { category_index: 0 })[0];
+    let is_neutral_dark = |px: [u8; 4]| {
+        px[0] < 160
+            && px[1] < 160
+            && px[2] < 160
+            && px[0].abs_diff(px[1]) < 30
+            && px[1].abs_diff(px[2]) < 30
+    };
+    let par_010 = count_pixels_in_rect(
+        &f_010,
+        ((par_lbl[0] - 8.0) * 2.0) as u32,
+        ((par_lbl[1] - 10.0) * 2.0) as u32,
+        ((par_lbl[2] + 8.0) * 2.0) as u32,
+        ((par_lbl[3] + 6.0) * 2.0) as u32,
+        is_neutral_dark,
+    );
+    let par_m090 = count_pixels_in_rect(
+        &f_merge_090,
+        ((par_lbl[0] - 8.0) * 2.0) as u32,
+        ((par_lbl[1] - 10.0) * 2.0) as u32,
+        ((par_lbl[2] + 8.0) * 2.0) as u32,
+        ((par_lbl[3] + 6.0) * 2.0) as u32,
+        is_neutral_dark,
+    );
+    assert!(
+        par_010 > 20 && par_m090 > 20,
+        "parent label must be visible at Split(0.10)={par_010} and Merge(0.90)={par_m090}"
+    );
+    // Child S2 ("10") in Skew sits far lower than parent top (80): at p=0.50 invisible, at p=0.85 tracked above resting y.
+    let child_s2_lbl = find_chart_label_bboxes(
+        &comp,
+        1,
+        "gb",
+        &ChartTarget::GroupedBar {
+            category_index: 0,
+            series_index: 1,
+        },
+    )[0];
+    let s2_slice = skew_slices[1];
+    let dy_085 = (s2_slice.start_rect.y0
+        + (s2_slice.target_rect.y0 - s2_slice.start_rect.y0) * 0.85)
+        - s2_slice.target_rect.y0;
+    assert!(
+        dy_085 < -4.0,
+        "S2 bar top must still be well above its resting y at p=0.85 (dy={dy_085})"
+    );
+    let child_050 = count_pixels_in_rect(
+        &f_050,
+        ((child_s2_lbl[0] - 12.0) * 2.0) as u32,
+        ((child_s2_lbl[1] + dy_085 as f32 - 8.0) * 2.0) as u32,
+        ((child_s2_lbl[2] + 12.0) * 2.0) as u32,
+        ((child_s2_lbl[3] + 4.0) * 2.0) as u32,
+        is_neutral_dark,
+    );
+    assert_eq!(
+        child_050, 0,
+        "unmatched child label must be invisible at p=0.50"
+    );
+    let tracked_y0 = ((child_s2_lbl[1] + dy_085 as f32 - 3.0) * 2.0) as u32;
+    let tracked_y1 = ((child_s2_lbl[3] + dy_085 as f32 + 3.0) * 2.0) as u32;
+    let child_tracked_s = count_pixels_in_rect(
+        &f_085,
+        ((child_s2_lbl[0] - 10.0) * 2.0) as u32,
+        tracked_y0,
+        ((child_s2_lbl[2] + 10.0) * 2.0) as u32,
+        tracked_y1,
+        is_neutral_dark,
+    );
+    let child_tracked_m = count_pixels_in_rect(
+        &f_merge_015,
+        ((child_s2_lbl[0] - 10.0) * 2.0) as u32,
+        tracked_y0,
+        ((child_s2_lbl[2] + 10.0) * 2.0) as u32,
+        tracked_y1,
+        is_neutral_dark,
+    );
+    assert!(
+        child_tracked_s > 10 && child_tracked_m > 10,
+        "child S2 label must track its moving bar top edge (split={child_tracked_s}, merge={child_tracked_m})"
+    );
+
+    // (b) Horizontal sibling pair: horizontalBars <-> groupedHorizontalBars slices on Y into H_R / N.
+    let gh_a = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "ghb",
+            "spec": {
+                "type": "horizontalBars",
+                "categories": ["East", "West"],
+                "values": [70.0, 50.0],
+                "xLim": [-50.0, 100.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let gh_b = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "ghb",
+            "spec": {
+                "type": "groupedHorizontalBars",
+                "categories": ["East", "West"],
+                "series": [
+                    { "name": "S1", "values": [80.0, 40.0], "color": "#2563eb" },
+                    { "name": "S2", "values": [-30.0, 60.0], "color": "#dc2626" }
+                ],
+                "xLim": [-50.0, 100.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let gh_comp = compile(
+        &two_page_doc(340.0, 220.0, gh_a, gh_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!gh_comp.has_errors(), "{:?}", gh_comp.diagnostics());
+    let gh_plan = extract_split_plan_for_test(&gh_comp, 0, 1, "ghb", None, None);
+    assert_eq!(gh_plan.groups.len(), 2);
+    assert_plan_slices_sat_disjoint(&gh_plan);
+    for grp in &gh_plan.groups {
+        let SplitGeometryPlan::Rect {
+            parent_rect,
+            slices,
+            all_guillotine,
+        } = &grp.geometry;
+        assert!(*all_guillotine);
+        assert_eq!(slices.len(), 2);
+        for s in slices {
+            assert!(
+                (s.start_rect.height() - parent_rect.height() / 2.0).abs() < 0.05,
+                "groupedHorizontalBars must slice on Y into H_R/2 strips"
+            );
+            assert!((s.start_rect.width() - parent_rect.width()).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn spec8_scenario4_treemap_squarified_columns_cards_headers_and_ambiguity_guards() {
+    use crate::compiler::emit::raster::morph_chart_split::SplitGeometryPlan;
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Flat treemap -> groupedTreemap (Squarified): gapless p=0.005, SAT disjoint,
+    //     TreemapGroup card gliding behind tiles in DataBackdropBody, companion headers.
+    let tm_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "tm",
+            "spec": {
+                "type": "treemap",
+                "tileLabels": "name",
+                "items": [
+                    { "label": "US", "value": 120.0, "color": "#2563eb" },
+                    { "label": "EU", "value": 80.0, "color": "#16a34a" }
+                ]
+            }
+        }
+    });
+    let tm_sq_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "tm",
+            "spec": {
+                "type": "groupedTreemap",
+                "tiling": "squarified",
+                "groupLabels": "name",
+                "tileLabels": "name",
+                "groups": [
+                    {
+                        "label": "US",
+                        "color": "#2563eb",
+                        "items": [
+                            { "label": "Cloud", "value": 60.0, "color": "#2563eb" },
+                            { "label": "OnPrem", "value": 35.0, "color": "#2563eb" },
+                            { "label": "Edge", "value": 25.0, "color": "#2563eb" }
+                        ]
+                    },
+                    {
+                        "label": "EU",
+                        "color": "#16a34a",
+                        "items": [
+                            { "label": "Core", "value": 50.0, "color": "#16a34a" },
+                            { "label": "Services", "value": 30.0, "color": "#16a34a" }
+                        ]
+                    }
+                ]
+            }
+        }
+    });
+    let sq_comp = compile(
+        &two_page_doc(360.0, 220.0, tm_a.clone(), tm_sq_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!sq_comp.has_errors(), "{:?}", sq_comp.diagnostics());
+    let sq_plan = extract_split_plan_for_test(&sq_comp, 0, 1, "tm", None, None);
+    assert_eq!(sq_plan.groups.len(), 2);
+    assert_eq!(
+        sq_plan.treemap_cards.len(),
+        2,
+        "Squarified groupedTreemap must pair 2 TreemapGroup cards"
+    );
+    assert_eq!(
+        sq_plan.matched_companion_labels.len(),
+        2,
+        "flat treemap tile labels must pair with Squarified group headers"
+    );
+    assert_plan_slices_sat_disjoint(&sq_plan);
+
+    let opts = RasterOptions {
+        size: RasterSize::Scale { scale: 1.5 },
+    };
+    let mut sq_sess = sq_comp.raster_session(&opts).unwrap();
+    let sq_ref_a = sq_sess.render_frame(&page_id("p1"), None).unwrap();
+    let sq_005 = sq_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.005))
+        .unwrap();
+    let sq_050 = sq_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let sq_090 = sq_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.9))
+        .unwrap();
+    assert_all_opaque(&sq_005);
+    assert_all_opaque(&sq_050);
+    assert_all_opaque(&sq_090);
+
+    // At p=0.005, tiles cover parent US tile gaplessly (check interior strip away from label text).
+    let us_tile = find_chart_target_rect(
+        &sq_comp,
+        0,
+        "tm",
+        &ChartTarget::Tile {
+            group_index: None,
+            item_index: 0,
+        },
+    );
+    let sx0 = ((us_tile.x().get() + 6.0) * 1.5).ceil() as u32;
+    let sx1 = ((us_tile.x().get() + us_tile.width().get() - 6.0) * 1.5).floor() as u32;
+    let sy0 = ((us_tile.y().get() + us_tile.height().get() * 0.6) * 1.5).ceil() as u32;
+    let sy1 = ((us_tile.y().get() + us_tile.height().get() - 6.0) * 1.5).floor() as u32;
+    let (max_d_sq, qx, qy, qp, qr) =
+        max_channel_diff_in_rect(&sq_005, &sq_ref_a, sx0, sy0, sx1, sy1);
+    assert!(
+        max_d_sq <= 4,
+        "Squarified treemap p=0.005 hairline crack at ({qx},{qy}): {qp:?} vs {qr:?}"
+    );
+
+    // At p=0.5, tiles remain strictly above the light-gray TreemapGroup card (#f3f4f6 fill,
+    // #d1d5db border): verify visible light-gray card header & top border pixels in sq_050
+    // (absent in sq_ref_a), proving render_split_treemap_card renders behind tiles.
+    let SplitGeometryPlan::Rect {
+        slices: us_slices, ..
+    } = &sq_plan.groups[0].geometry;
+    let us_card = sq_plan.treemap_cards[0];
+    let card_mid = crate::compiler::emit::raster::morph_chart_split::RectF64::lerp(
+        us_card.parent_rect,
+        us_card.card_rect,
+        0.5,
+    );
+    let min_tile_y0_mid = us_slices
+        .iter()
+        .map(|s| {
+            crate::compiler::emit::raster::morph_chart_split::RectF64::lerp(
+                s.start_rect,
+                s.target_rect,
+                0.5,
+            )
+            .y0
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        card_mid.y0 + 3.0 < min_tile_y0_mid,
+        "Squarified TreemapGroup card must expose header band above splitting tiles at p=0.5 (card_y0={:.2}, tile_y0={:.2})",
+        card_mid.y0,
+        min_tile_y0_mid
+    );
+    let hdr_x0 = (card_mid.center_x() * 1.5).ceil() as u32;
+    let hdr_x1 = ((card_mid.x1 - 3.0) * 1.5).floor() as u32;
+    let hdr_y0 = ((card_mid.y0 - 1.0).max(0.0) * 1.5).floor() as u32;
+    let hdr_y1 = ((min_tile_y0_mid - 1.0) * 1.5).floor() as u32;
+    let is_light_gray_card = |px: [u8; 4]| {
+        px[0] >= 210
+            && px[0] <= 253
+            && px[1] >= 210
+            && px[1] <= 253
+            && px[2] >= 210
+            && px[2] <= 253
+            && px[0].abs_diff(px[2]) <= 12
+    };
+    let card_px_ref_a = count_pixels_in_rect(
+        &sq_ref_a,
+        hdr_x0,
+        hdr_y0,
+        hdr_x1,
+        hdr_y1,
+        is_light_gray_card,
+    );
+    let card_px_050 =
+        count_pixels_in_rect(&sq_050, hdr_x0, hdr_y0, hdr_x1, hdr_y1, is_light_gray_card);
+    assert_eq!(
+        card_px_ref_a, 0,
+        "sq_ref_a must have zero light-gray TreemapGroup card pixels in US tile header strip"
+    );
+    assert!(
+        card_px_050 > 40,
+        "sq_050 must render visible light-gray TreemapGroup card header/border pixels (got {card_px_050})"
+    );
+    let border_y1 = ((card_mid.y0 + 2.0) * 1.5).ceil() as u32;
+    let is_card_border = |px: [u8; 4]| {
+        px[0] >= 210
+            && px[0] <= 246
+            && px[1] >= 210
+            && px[1] <= 246
+            && px[2] >= 210
+            && px[2] <= 248
+            && px[0].abs_diff(px[2]) <= 12
+    };
+    let border_px_050 =
+        count_pixels_in_rect(&sq_050, hdr_x0, hdr_y0, hdr_x1, border_y1, is_card_border);
+    assert!(
+        border_px_050 > 10,
+        "sq_050 must render visible TreemapGroup top card border pixels (got {border_px_050})"
+    );
+
+    let s0_mid = crate::compiler::emit::raster::morph_chart_split::RectF64::lerp(
+        us_slices[0].start_rect,
+        us_slices[0].target_rect,
+        0.5,
+    );
+    let tile_px = pixel_at(
+        &sq_050,
+        (s0_mid.center_x() * 1.5) as u32,
+        ((s0_mid.y1 - 8.0) * 1.5) as u32,
+    );
+    assert!(
+        tile_px[2] > 180 && tile_px[0] < 90,
+        "splitting US tile must paint ABOVE TreemapGroup card at p=0.5 (got {tile_px:?})"
+    );
+    // Verify Squarified Split(p) == Merge(1-p) symmetry across dyadic progress values.
+    for p in [0.25_f32, 0.5, 0.75] {
+        let fs = sq_sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let fm = sq_sess
+            .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(1.0 - p))
+            .unwrap();
+        assert_eq!(
+            fs.pixels(),
+            fm.pixels(),
+            "Squarified groupedTreemap Split({p}) must equal Merge({}) bit-for-bit",
+            1.0 - p
+        );
+    }
+
+    // (b) Flat treemap -> groupedTreemap (Columns with showGroupTotals: true):
+    //     block 0 (header) pairs with flat tile label, block 1 (bottom total) fades cleanly;
+    //     exact Split(p) == Merge(1-p) symmetry!
+    let tm_col_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "tm",
+            "spec": {
+                "type": "groupedTreemap",
+                "tiling": "columns",
+                "groupLabels": "name",
+                "showGroupTotals": true,
+                "tileLabels": "name",
+                "groups": [
+                    {
+                        "label": "US",
+                        "color": "#2563eb",
+                        "items": [
+                            { "label": "Cloud", "value": 70.0, "color": "#2563eb" },
+                            { "label": "OnPrem", "value": 50.0, "color": "#60a5fa" }
+                        ]
+                    },
+                    {
+                        "label": "EU",
+                        "color": "#16a34a",
+                        "items": [
+                            { "label": "Core", "value": 50.0, "color": "#16a34a" },
+                            { "label": "Services", "value": 30.0, "color": "#4ade80" }
+                        ]
+                    }
+                ]
+            }
+        }
+    });
+    let col_comp = compile(
+        &two_page_doc(360.0, 220.0, tm_a.clone(), tm_col_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!col_comp.has_errors(), "{:?}", col_comp.diagnostics());
+    let col_plan = extract_split_plan_for_test(&col_comp, 0, 1, "tm", None, None);
+    assert_eq!(col_plan.groups.len(), 2);
+    assert!(col_plan.treemap_cards.is_empty());
+    assert_eq!(col_plan.matched_companion_labels.len(), 2);
+    assert_plan_slices_sat_disjoint(&col_plan);
+
+    let mut col_sess = col_comp.raster_session(&opts).unwrap();
+    let col_us_lbls = find_chart_label_bboxes(
+        &col_comp,
+        1,
+        "tm",
+        &ChartTarget::TreemapGroup { group_index: 0 },
+    );
+    assert_eq!(
+        col_us_lbls.len(),
+        2,
+        "Columns groupedTreemap(showGroupTotals: true) must emit [header, bottom_total] blocks"
+    );
+    assert!(
+        col_us_lbls[0][1] < col_us_lbls[1][1],
+        "block 0 header ({:?}) must sit above block 1 bottom total ({:?})",
+        col_us_lbls[0],
+        col_us_lbls[1]
+    );
+    let col_lbl_a = find_chart_label_bboxes(
+        &col_comp,
+        0,
+        "tm",
+        &ChartTarget::Tile {
+            group_index: None,
+            item_index: 0,
+        },
+    )[0];
+    let col_050 = col_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let col_090 = col_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.9))
+        .unwrap();
+    let is_col_text_ink = |px: [u8; 4]| {
+        let is_white = px[0] > 238 && px[1] > 238 && px[2] > 238;
+        let is_us_blue = px[0] < 55 && px[1] > 80 && px[1] < 120 && px[2] > 215;
+        let is_onprem_blue = px[0] > 80 && px[0] < 115 && px[1] > 145 && px[1] < 185 && px[2] > 235;
+        !is_white && !is_us_blue && !is_onprem_blue
+    };
+    let is_dark_label = |px: [u8; 4]| {
+        px[0] < 190
+            && px[1] < 190
+            && px[2] < 190
+            && px[0].abs_diff(px[1]) < 35
+            && px[1].abs_diff(px[2]) < 35
+    };
+    // Paired block 0 (header) glides from col_lbl_a -> col_us_lbls[0]: visible ink at p=0.5 and p=0.9!
+    let hdr_050_ink = count_pixels_in_rect(
+        &col_050,
+        ((0.5 * (col_lbl_a[0] + col_us_lbls[0][0]) - 4.0).max(0.0) * 1.5) as u32,
+        ((0.5 * (col_lbl_a[1] + col_us_lbls[0][1]) - 4.0).max(0.0) * 1.5) as u32,
+        ((0.5 * (col_lbl_a[2] + col_us_lbls[0][2]) + 4.0) * 1.5) as u32,
+        ((0.5 * (col_lbl_a[3] + col_us_lbls[0][3]) + 4.0) * 1.5) as u32,
+        is_col_text_ink,
+    );
+    let hdr_090_ink = count_pixels_in_rect(
+        &col_090,
+        ((col_us_lbls[0][0] - 4.0).max(0.0) * 1.5) as u32,
+        ((col_us_lbls[0][1] - 4.0).max(0.0) * 1.5) as u32,
+        ((col_us_lbls[0][2] + 4.0) * 1.5) as u32,
+        ((col_us_lbls[0][3] + 4.0) * 1.5) as u32,
+        is_dark_label,
+    );
+    assert!(
+        hdr_050_ink > 15 && hdr_090_ink > 15,
+        "Columns block 0 header must render visible ink at p=0.5 ({hdr_050_ink}) and p=0.9 ({hdr_090_ink})"
+    );
+    // Unpaired excess block 1 (bottom-strip total) fades in cleanly via FullAnchored at p=0.5 and p=0.9!
+    let bot_050_ink = count_pixels_in_rect(
+        &col_050,
+        ((col_us_lbls[1][0] - 4.0).max(0.0) * 1.5) as u32,
+        ((col_us_lbls[1][1] - 4.0).max(0.0) * 1.5) as u32,
+        ((col_us_lbls[1][2] + 4.0) * 1.5) as u32,
+        ((col_us_lbls[1][3] + 4.0) * 1.5) as u32,
+        is_col_text_ink,
+    );
+    let bot_090_ink = count_pixels_in_rect(
+        &col_090,
+        ((col_us_lbls[1][0] - 4.0).max(0.0) * 1.5) as u32,
+        ((col_us_lbls[1][1] - 4.0).max(0.0) * 1.5) as u32,
+        ((col_us_lbls[1][2] + 4.0) * 1.5) as u32,
+        ((col_us_lbls[1][3] + 4.0) * 1.5) as u32,
+        is_dark_label,
+    );
+    assert!(
+        bot_050_ink > 15 && bot_090_ink > 20,
+        "Columns block 1 bottom-strip total must fade in with visible ink at p=0.5 ({bot_050_ink}) and p=0.9 ({bot_090_ink})"
+    );
+    // Sanity check: adjacent empty area of the bottom strip stays blank at p=0.9.
+    let bot_blank = count_pixels_in_rect(
+        &col_090,
+        ((col_us_lbls[1][2] + 20.0) * 1.5) as u32,
+        ((col_us_lbls[1][1] - 2.0).max(0.0) * 1.5) as u32,
+        ((col_us_lbls[1][2] + 40.0) * 1.5) as u32,
+        ((col_us_lbls[1][3] + 2.0) * 1.5) as u32,
+        is_dark_label,
+    );
+    assert_eq!(
+        bot_blank, 0,
+        "empty region of Columns bottom strip must have zero spurious ink"
+    );
+
+    for p in [0.25_f32, 0.5, 0.75] {
+        let fs = col_sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let fm = col_sess
+            .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(1.0 - p))
+            .unwrap();
+        assert_eq!(
+            fs.pixels(),
+            fm.pixels(),
+            "Columns groupedTreemap Split({p}) must equal Merge({}) bit-for-bit",
+            1.0 - p
+        );
+    }
+
+    // (c) Ambiguous duplicate group names ["US", "US"] rejected cleanly without guessing;
+    //     intra-group duplicate tile labels ["Other", "Other"] inside unique "EU" STILL split!
+    let tm_dup_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "tm",
+            "spec": {
+                "type": "groupedTreemap",
+                "tiling": "squarified",
+                "groupLabels": "name",
+                "tileLabels": "none",
+                "groups": [
+                    {
+                        "label": "US",
+                        "items": [{ "label": "A", "value": 60.0 }]
+                    },
+                    {
+                        "label": "US",
+                        "items": [{ "label": "B", "value": 60.0 }]
+                    },
+                    {
+                        "label": "EU",
+                        "items": [
+                            { "label": "Other", "value": 40.0 },
+                            { "label": "Other", "value": 40.0 }
+                        ]
+                    }
+                ]
+            }
+        }
+    });
+    let dup_comp = compile(
+        &two_page_doc(360.0, 220.0, tm_a, tm_dup_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!dup_comp.has_errors(), "{:?}", dup_comp.diagnostics());
+    let dup_plan = extract_split_plan_for_test(&dup_comp, 0, 1, "tm", None, None);
+    assert_eq!(
+        dup_plan.groups.len(),
+        1,
+        "duplicate group 'US' must be rejected while unique 'EU' with duplicate child labels splits"
+    );
+    let SplitGeometryPlan::Rect {
+        slices: eu_slices, ..
+    } = &dup_plan.groups[0].geometry;
+    assert_eq!(
+        eu_slices.len(),
+        2,
+        "both duplicate-labeled child tiles inside unique 'EU' must split cleanly"
+    );
+}
+
+#[test]
+fn spec8_scenario5_axis2_series_over_time_fallback_and_axis1_precedence() {
+    use crate::compiler::emit::raster::morph_chart_split::{SplitAxisMode, SplitGeometryPlan};
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Pure Axis 2 series-over-time: timelineBars(["Enterprise", "SMB"]) ->
+    //     stackedTimelineBars(categories: ["Q1".."Q4"], series: ["Enterprise", "SMB"]).
+    let a2_bars_a = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "a2",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Enterprise", "SMB"],
+                "values": [200.0, 120.0],
+                "showValues": true,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let a2_bars_b = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "a2",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "series": [
+                    { "name": "Enterprise", "values": [40.0, 50.0, 55.0, 55.0], "color": "#2563eb" },
+                    { "name": "SMB", "values": [25.0, 30.0, 35.0, 30.0], "color": "#16a34a" }
+                ],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let a2_comp = compile(
+        &two_page_doc(340.0, 220.0, a2_bars_a.clone(), a2_bars_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!a2_comp.has_errors(), "{:?}", a2_comp.diagnostics());
+    let a2_plan = extract_split_plan_for_test(&a2_comp, 0, 1, "a2", None, None);
+    assert_eq!(a2_plan.groups.len(), 2);
+    for grp in &a2_plan.groups {
+        assert_eq!(grp.axis_mode, SplitAxisMode::Axis2SeriesExpansion);
+        let SplitGeometryPlan::Rect {
+            parent_rect,
+            slices,
+            all_guillotine,
+        } = &grp.geometry;
+        assert!(*all_guillotine);
+        assert_eq!(slices.len(), 4);
+        // Must slice along X into 4 vertical strips spanning full parent height!
+        for s in slices {
+            assert!((s.start_rect.height() - parent_rect.height()).abs() < 1e-6);
+            assert!(s.start_rect.width() < parent_rect.width() * 0.5);
+        }
+    }
+    assert_plan_slices_sat_disjoint(&a2_plan);
+    // Verify Axis 2 Split(p) == Merge(1-p) symmetry AND flat treemap -> groupedBars Axis 2!
+    let mut a2_sess = a2_comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.5 },
+        })
+        .unwrap();
+    for p in [0.25_f32, 0.5, 0.75] {
+        let fs = a2_sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let fm = a2_sess
+            .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(1.0 - p))
+            .unwrap();
+        assert_eq!(
+            fs.pixels(),
+            fm.pixels(),
+            "Axis 2 Split({p}) must equal Merge({}) bit-for-bit",
+            1.0 - p
+        );
+    }
+    let a2_tm_comp = compile(
+        &two_page_doc(
+            340.0,
+            220.0,
+            json!({
+                "type": "box",
+                "width": 340.0,
+                "height": 220.0,
+                "child": {
+                    "type": "chart",
+                    "id": "a2tm",
+                    "spec": {
+                        "type": "treemap",
+                        "tileLabels": "none",
+                        "items": [
+                            { "label": "Enterprise", "value": 200.0 },
+                            { "label": "SMB", "value": 120.0 }
+                        ]
+                    }
+                }
+            }),
+            json!({
+                "type": "box",
+                "width": 340.0,
+                "height": 220.0,
+                "child": {
+                    "type": "chart",
+                    "id": "a2tm",
+                    "spec": {
+                        "type": "groupedBars",
+                        "categories": ["Q1", "Q2", "Q3"],
+                        "series": [
+                            { "name": "Enterprise", "values": [60.0, 70.0, 70.0] },
+                            { "name": "SMB", "values": [35.0, 40.0, 45.0] }
+                        ],
+                        "showValues": false,
+                        "gridlines": "hidden",
+                        "legendLoc": "none"
+                    }
+                }
+            }),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let a2_tm_plan = extract_split_plan_for_test(&a2_tm_comp, 0, 1, "a2tm", None, None);
+    assert_eq!(a2_tm_plan.groups.len(), 2);
+    for grp in &a2_tm_plan.groups {
+        assert_eq!(grp.axis_mode, SplitAxisMode::Axis2SeriesExpansion);
+    }
+    assert_plan_slices_sat_disjoint(&a2_tm_plan);
+
+    // Axis 2 horizontal sibling: horizontalBars -> stackedHorizontalBars slices along Y!
+    let a2_h_a = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "a2h",
+            "spec": {
+                "type": "horizontalBars",
+                "categories": ["Enterprise", "SMB"],
+                "values": [200.0, 120.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let a2_h_b = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "a2h",
+            "spec": {
+                "type": "stackedHorizontalBars",
+                "categories": ["Q1", "Q2", "Q3"],
+                "series": [
+                    { "name": "Enterprise", "values": [60.0, 70.0, 70.0], "color": "#2563eb" },
+                    { "name": "SMB", "values": [40.0, 40.0, 40.0], "color": "#16a34a" }
+                ],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let a2_h_comp = compile(
+        &two_page_doc(340.0, 220.0, a2_h_a, a2_h_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let a2_h_plan = extract_split_plan_for_test(&a2_h_comp, 0, 1, "a2h", None, None);
+    assert_eq!(a2_h_plan.groups.len(), 2);
+    for grp in &a2_h_plan.groups {
+        assert_eq!(grp.axis_mode, SplitAxisMode::Axis2SeriesExpansion);
+        let SplitGeometryPlan::Rect {
+            parent_rect,
+            slices,
+            ..
+        } = &grp.geometry;
+        assert_eq!(slices.len(), 3);
+        for s in slices {
+            assert!((s.start_rect.width() - parent_rect.width()).abs() < 1e-6);
+            assert!(s.start_rect.height() < parent_rect.height() * 0.5);
+        }
+    }
+
+    // (b) Duplicate categories on stackedTimelineBars MUST NOT drop segments of unambiguous Axis 2 series!
+    let dup_cat_b = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "a2",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q1", "Q2"],
+                "series": [
+                    { "name": "Enterprise", "values": [50.0, 60.0, 70.0] },
+                    { "name": "SMB", "values": [30.0, 40.0, 50.0] }
+                ],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let dup_cat_comp = compile(
+        &two_page_doc(340.0, 220.0, a2_bars_a.clone(), dup_cat_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let dup_cat_plan = extract_split_plan_for_test(&dup_cat_comp, 0, 1, "a2", None, None);
+    assert_eq!(dup_cat_plan.groups.len(), 2);
+    for grp in &dup_cat_plan.groups {
+        let SplitGeometryPlan::Rect { slices, .. } = &grp.geometry;
+        assert_eq!(
+            slices.len(),
+            3,
+            "unambiguous Axis 2 series must match ALL 3 segments even when categories duplicate"
+        );
+    }
+
+    // (c) Mixed-overlap Axis 1 precedence: "Q1" matches Axis 1 -> "Enterprise" MUST NOT activate Axis 2!
+    let mixed_a = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "mix",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Q1", "Enterprise"],
+                "values": [100.0, 80.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let mixed_b = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "mix",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "Enterprise", "values": [60.0, 50.0] },
+                    { "name": "SMB", "values": [40.0, 30.0] }
+                ],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let mixed_comp = compile(
+        &two_page_doc(340.0, 220.0, mixed_a, mixed_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mixed_plan = extract_split_plan_for_test(&mixed_comp, 0, 1, "mix", None, None);
+    assert_eq!(
+        mixed_plan.groups.len(),
+        1,
+        "mixed-overlap chart must activate ONLY Axis 1 for 'Q1' and strictly skip Axis 2 for 'Enterprise'"
+    );
+    assert_eq!(
+        mixed_plan.groups[0].axis_mode,
+        SplitAxisMode::Axis1ParentGroup
+    );
+
+    // (d) Duplicate authored series names ["Enterprise", "Enterprise"] rejected by collect_ambiguous_axis2_keys.
+    let dup_ser_b = json!({
+        "type": "box",
+        "width": 340.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "a2",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "Enterprise", "values": [40.0, 50.0] },
+                    { "name": "Enterprise", "values": [30.0, 20.0] }
+                ],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let dup_ser_comp = compile(
+        &two_page_doc(340.0, 220.0, a2_bars_a, dup_ser_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let dup_ser_plan = extract_split_plan_for_test(&dup_ser_comp, 0, 1, "a2", None, None);
+    assert!(
+        dup_ser_plan.groups.is_empty(),
+        "duplicate series names must be rejected cleanly on Axis 2"
+    );
+}
+
+#[test]
+fn spec8_scenario6_rounded_corners_outer_strokes_kdtree_scatter_leaders_and_multiblock_labels() {
+    use crate::compiler::emit::raster::morph_chart_split::SplitGeometryPlan;
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Synthetic Rect split scenes testing:
+    //     - Pre-clamped outer corner radius preserved at p=0.005 while interior seam corners stay sharp (0.0)
+    //     - Parent stroke appears strictly on outer edges with intact sharp miter joins (zero interior stroke pop)
+    //     - Dimmed 0.25 hoisted layer with Solid <-> Dashed mismatched stroke styles preserves exact alpha
+    let base_doc = compile(
+        &two_page_doc(
+            240.0,
+            200.0,
+            json!({
+                "type": "box",
+                "width": 240.0,
+                "height": 200.0,
+                "child": {
+                    "type": "chart",
+                    "id": "syn",
+                    "spec": {
+                        "type": "timelineBars",
+                        "categories": ["A"],
+                        "values": [100.0],
+                        "showValues": false,
+                        "legendLoc": "none"
+                    }
+                }
+            }),
+            json!({
+                "type": "box",
+                "width": 240.0,
+                "height": 200.0,
+                "child": {
+                    "type": "chart",
+                    "id": "syn",
+                    "spec": {
+                        "type": "stackedTimelineBars",
+                        "categories": ["A"],
+                        "series": [
+                            { "name": "Top", "values": [50.0] },
+                            { "name": "Bot", "values": [50.0] }
+                        ],
+                        "showTotals": false,
+                        "legendLoc": "none"
+                    }
+                }
+            }),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let node_a = *base_doc.doc().pages[0]
+        .node_by_element_id
+        .get("syn")
+        .unwrap();
+    let node_b = *base_doc.doc().pages[1]
+        .node_by_element_id
+        .get("syn")
+        .unwrap();
+    let crate::compiler::bind::BoundNode::Chart(chart_a) =
+        &base_doc.doc().node(node_a).unwrap().kind
+    else {
+        panic!("expected chart");
+    };
+    let crate::compiler::bind::BoundNode::Chart(chart_b) =
+        &base_doc.doc().node(node_b).unwrap().kind
+    else {
+        panic!("expected chart");
+    };
+
+    let render_synth = |parent_r: f32,
+                        parent_stroke: Option<ChartStroke>,
+                        child_r: f32,
+                        child_stroke: Option<ChartStroke>,
+                        op_parent: f32,
+                        op_child: f32,
+                        progress: f32|
+     -> Pixmap {
+        let vp = ChartViewport::new(
+            Pt::positive("w", 240.0).unwrap(),
+            Pt::positive("h", 200.0).unwrap(),
+        )
+        .unwrap();
+        let parent_rect = Rect::new(
+            Pt::new("x", 40.0).unwrap(),
+            Pt::new("y", 40.0).unwrap(),
+            Pt::non_negative("w", 80.0).unwrap(),
+            Pt::non_negative("h", 100.0).unwrap(),
+        )
+        .unwrap();
+        let child0_rect = Rect::new(
+            Pt::new("x", 40.0).unwrap(),
+            Pt::new("y", 20.0).unwrap(),
+            Pt::non_negative("w", 80.0).unwrap(),
+            Pt::non_negative("h", 50.0).unwrap(),
+        )
+        .unwrap();
+        let child1_rect = Rect::new(
+            Pt::new("x", 40.0).unwrap(),
+            Pt::new("y", 110.0).unwrap(),
+            Pt::non_negative("w", 80.0).unwrap(),
+            Pt::non_negative("h", 50.0).unwrap(),
+        )
+        .unwrap();
+        let scene_a = ChartScene {
+            viewport: vp,
+            plot_box: parent_rect,
+            font_families: vec!["Instrument Sans".to_owned()],
+            primitives: vec![ChartPrimitive::tagged_one(
+                ChartTag::target(
+                    ChartTarget::Bar { category_index: 0 },
+                    ChartPart::Shape,
+                    None,
+                ),
+                ChartPrimitive::Rect {
+                    rect: parent_rect,
+                    radius: Pt::non_negative("r", parent_r).unwrap(),
+                    fill: Some(Rgba {
+                        r: 37,
+                        g: 99,
+                        b: 235,
+                        a: 255,
+                    }),
+                    stroke: parent_stroke,
+                },
+            )],
+            zero_baseline: None,
+            compact_mode: ChartCompactMode::Regular,
+            clip_state: ChartClipState::Unclipped,
+            domains: None,
+            category_ticks: None,
+            legend: None,
+            value_labels: None,
+            segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
+            polar: None,
+            sankey: None,
+            treemap: None,
+        };
+        let scene_b = ChartScene {
+            viewport: vp,
+            plot_box: parent_rect,
+            font_families: vec!["Instrument Sans".to_owned()],
+            primitives: vec![
+                ChartPrimitive::tagged_one(
+                    ChartTag::target(
+                        ChartTarget::StackedSegment {
+                            category_index: 0,
+                            series_index: 0,
+                        },
+                        ChartPart::Shape,
+                        None,
+                    ),
+                    ChartPrimitive::Rect {
+                        rect: child0_rect,
+                        radius: Pt::non_negative("r", child_r).unwrap(),
+                        fill: Some(Rgba {
+                            r: 37,
+                            g: 99,
+                            b: 235,
+                            a: 255,
+                        }),
+                        stroke: child_stroke,
+                    },
+                ),
+                ChartPrimitive::tagged_one(
+                    ChartTag::target(
+                        ChartTarget::StackedSegment {
+                            category_index: 0,
+                            series_index: 1,
+                        },
+                        ChartPart::Shape,
+                        None,
+                    ),
+                    ChartPrimitive::Rect {
+                        rect: child1_rect,
+                        radius: Pt::non_negative("r", child_r).unwrap(),
+                        fill: Some(Rgba {
+                            r: 37,
+                            g: 99,
+                            b: 235,
+                            a: 255,
+                        }),
+                        stroke: child_stroke,
+                    },
+                ),
+            ],
+            zero_baseline: None,
+            compact_mode: ChartCompactMode::Regular,
+            clip_state: ChartClipState::Unclipped,
+            domains: None,
+            category_ticks: None,
+            legend: None,
+            value_labels: None,
+            segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
+            polar: None,
+            sankey: None,
+            treemap: None,
+        };
+
+        let make_ov = |page_idx: usize, op: f32| {
+            if op < 1.0 {
+                let st = FrameState {
+                    overrides: vec![TargetOverride {
+                        target: FrameTarget::ChartRole {
+                            id: "syn".to_owned(),
+                            role: ChartRole::Data,
+                        },
+                        opacity: Some(op),
+                        transform: None,
+                        wipe: None,
+                        stroke_reveal: None,
+                    }],
+                    emphasis_boxes: Vec::new(),
+                    spotlight: None,
+                    camera: None,
+                };
+                Some(validate_chart_ov_for_test(&base_doc, page_idx, "syn", &st))
+            } else {
+                None
+            }
+        };
+        let ov_a = make_ov(0, op_parent);
+        let ov_b = make_ov(1, op_child);
+
+        let mut pm = Pixmap::new(240, 200).unwrap();
+        pm.fill(Color::WHITE);
+        let mut mask_pool = MaskPool::new();
+        let mut glyph_cache = GlyphOutlineCache::new();
+        let mut chart_texts = IndexMap::new();
+        let mut tick_shaper = None;
+        let mut tick_texts = crate::compiler::emit::raster::TickTextCache::new();
+        {
+            let mut rt = RenderTarget::new(&mut pm, &mut mask_pool, 1.0, 0.0, 0.0);
+            render_chart_actor(
+                &mut rt,
+                ChartMorphArgs {
+                    fonts: &fonts,
+                    glyph_cache: &mut glyph_cache,
+                    chart_texts: &mut chart_texts,
+                    tick_shaper: &mut tick_shaper,
+                    tick_texts: &mut tick_texts,
+                    base_scale: 1.0,
+                    from_node: node_a,
+                    to_node: node_b,
+                    chart_a,
+                    chart_b,
+                    scene_a: &scene_a,
+                    scene_b: &scene_b,
+                    origin_a: (0.0, 0.0),
+                    origin_b: (0.0, 0.0),
+                    eff_op_a: 1.0,
+                    eff_op_b: 1.0,
+                    resting_snap_baseline_y: true,
+                    ov_a: ov_a.as_ref(),
+                    ov_b: ov_b.as_ref(),
+                    progress,
+                },
+            )
+            .unwrap();
+            rt.finish();
+        }
+        pm
+    };
+
+    let red_solid = ChartStroke {
+        color: Rgba {
+            r: 220,
+            g: 38,
+            b: 38,
+            a: 255,
+        },
+        width: Pt::positive("w", 4.0).unwrap(),
+        style: StrokeStyle::Solid,
+    };
+    let green_dashed = ChartStroke {
+        color: Rgba {
+            r: 22,
+            g: 163,
+            b: 74,
+            a: 255,
+        },
+        width: Pt::positive("w", 4.0).unwrap(),
+        style: StrokeStyle::Dashed,
+    };
+
+    // 1. Rounded parent (r=12) + red outer stroke at p=0.005:
+    //    - Top-left outer corner (41, 41) stays WHITE (outside radius 12 arc!)
+    //    - Interior seam center (80, 90) stays pure BLUE (zero red interior stroke pop!)
+    //    - Outer top edge midpoint (80, 40) is RED (outer stroke present!)
+    let pm_round = render_synth(
+        12.0,
+        Some(red_solid),
+        6.0,
+        Some(green_dashed),
+        1.0,
+        1.0,
+        0.005,
+    );
+    let px = |pm: &Pixmap, x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * pm.width() + x) * 4) as usize;
+        [
+            pm.data()[i],
+            pm.data()[i + 1],
+            pm.data()[i + 2],
+            pm.data()[i + 3],
+        ]
+    };
+    let outer_corner = px(&pm_round, 41, 41);
+    assert!(
+        outer_corner[0] > 240 && outer_corner[1] > 240 && outer_corner[2] > 240,
+        "outer corner (41,41) must preserve parent r=12 rounding (got {outer_corner:?})"
+    );
+    let seam_mid = px(&pm_round, 80, 90);
+    assert!(
+        seam_mid[0] < 45 && seam_mid[2] > 220,
+        "interior seam (80,90) must stay solid blue with zero interior stroke pop (got {seam_mid:?})"
+    );
+    let top_edge = px(&pm_round, 80, 40);
+    assert!(
+        top_edge[0] > 200 && top_edge[2] < 60,
+        "outer top edge (80,40) must carry parent red stroke (got {top_edge:?})"
+    );
+
+    // 2. Sharp outer corners (r=0) with 4pt red stroke at p=0.005:
+    //    Verify mitered outer corner (39, 39) is RED (proving cyclic-run subpath merging -> miter join,
+    //    zero w/2 x w/2 corner notch!).
+    let pm_sharp = render_synth(0.0, Some(red_solid), 0.0, Some(red_solid), 1.0, 1.0, 0.005);
+    let miter_corner = px(&pm_sharp, 39, 39);
+    assert!(
+        miter_corner[0] > 200 && miter_corner[2] < 60,
+        "sharp outer corner (39,39) must be filled by intact miter join (got {miter_corner:?})"
+    );
+
+    let px_matches_rgb = |got: [u8; 4], exp: [u8; 3]| -> bool {
+        got[0].abs_diff(exp[0]) <= 3 && got[1].abs_diff(exp[1]) <= 3 && got[2].abs_diff(exp[2]) <= 3
+    };
+    let mix_rgb = |w_w: f64, w_r: f64, w_g: f64, w_b: f64| -> [u8; 3] {
+        [
+            (255.0 * w_w + 220.0 * w_r + 22.0 * w_g + 37.0 * w_b).round() as u8,
+            (255.0 * w_w + 38.0 * w_r + 163.0 * w_g + 99.0 * w_b).round() as u8,
+            (255.0 * w_w + 38.0 * w_r + 74.0 * w_g + 235.0 * w_b).round() as u8,
+        ]
+    };
+
+    // 3. Uniform dimmed 0.25 hoisted layer with Solid <-> Dashed stroke crossfade at p=0.5:
+    //    Verify interior fill AND actual outer top-edge stroke pixels at y=29 (over white) and
+    //    y=31 (over blue fill) on BOTH dash and gap pixels!
+    let pm_dim_stroke = render_synth(
+        0.0,
+        Some(red_solid),
+        0.0,
+        Some(green_dashed),
+        0.25,
+        0.25,
+        0.5,
+    );
+    let dim_fill = px(&pm_dim_stroke, 80, 50);
+    let exp_dim_fill = mix_rgb(0.75, 0.0, 0.0, 0.25);
+    assert!(
+        px_matches_rgb(dim_fill, exp_dim_fill),
+        "dimmed 0.25 hoisted Solid<->Dashed fill {dim_fill:?} must match exact 0.25 alpha {exp_dim_fill:?}"
+    );
+    // At p=0.5 with op_parent=0.25, op_child=0.25 -> op_group=0.25, t_sub=0.5:
+    //   dash over white/fill: 0.75 white + 0.125 red + 0.125 green (opaque stroke covers fill atomically!)
+    //   gap over white (y=29): 0.875 white + 0.125 red
+    //   gap over blue fill (y=31): 0.75 white + 0.125 red + 0.125 blue
+    let exp_dim_dash = mix_rgb(0.75, 0.125, 0.125, 0.0);
+    let exp_dim_gap_white = mix_rgb(0.875, 0.125, 0.0, 0.0);
+    let exp_dim_gap_fill = mix_rgb(0.75, 0.125, 0.0, 0.125);
+    let mut dim_dash_white = 0_usize;
+    let mut dim_gap_white = 0_usize;
+    let mut dim_dash_fill = 0_usize;
+    let mut dim_gap_fill = 0_usize;
+    for x in 44..116 {
+        let pw = px(&pm_dim_stroke, x, 29);
+        if px_matches_rgb(pw, exp_dim_dash) {
+            dim_dash_white += 1;
+        } else if px_matches_rgb(pw, exp_dim_gap_white) {
+            dim_gap_white += 1;
+        }
+        let pf = px(&pm_dim_stroke, x, 31);
+        if px_matches_rgb(pf, exp_dim_dash) {
+            dim_dash_fill += 1;
+        } else if px_matches_rgb(pf, exp_dim_gap_fill) {
+            dim_gap_fill += 1;
+        }
+    }
+    assert!(
+        dim_dash_white >= 10 && dim_gap_white >= 10 && dim_dash_fill >= 10 && dim_gap_fill >= 10,
+        "dimmed 0.25 outer stroke must hit exact dash/gap alphas over white ({dim_dash_white} dash, {dim_gap_white} gap) and fill ({dim_dash_fill} dash, {dim_gap_fill} gap); expected dash={exp_dim_dash:?}, gap_w={exp_dim_gap_white:?}, gap_f={exp_dim_gap_fill:?}"
+    );
+
+    // 4. Asymmetric opacity (op_parent=1.0, op_child=0.25) hoisted Solid <-> Dashed at p=0.5:
+    //    op_group = 0.625, t_sub = (0.5 * 0.25) / 0.625 = 0.2.
+    //    Exact stroke contributions: (1 - 0.5) * 1.0 = 0.5 red + 0.5 * 0.25 = 0.125 green!
+    //    (Fails by ~37-40 channels if t_sub hoisting is broken or omitted.)
+    let pm_asym_stroke = render_synth(
+        0.0,
+        Some(red_solid),
+        0.0,
+        Some(green_dashed),
+        1.0,
+        0.25,
+        0.5,
+    );
+    let asym_fill = px(&pm_asym_stroke, 80, 50);
+    let exp_asym_fill = mix_rgb(0.375, 0.0, 0.0, 0.625);
+    assert!(
+        px_matches_rgb(asym_fill, exp_asym_fill),
+        "asymmetric hoisted fill {asym_fill:?} must match exact 0.625 alpha {exp_asym_fill:?}"
+    );
+    let exp_asym_dash = mix_rgb(0.375, 0.5, 0.125, 0.0);
+    let exp_asym_gap_white = mix_rgb(0.5, 0.5, 0.0, 0.0);
+    let exp_asym_gap_fill = mix_rgb(0.375, 0.5, 0.0, 0.125);
+    let mut asym_dash_white = 0_usize;
+    let mut asym_gap_white = 0_usize;
+    let mut asym_dash_fill = 0_usize;
+    let mut asym_gap_fill = 0_usize;
+    for x in 44..116 {
+        let pw = px(&pm_asym_stroke, x, 29);
+        if px_matches_rgb(pw, exp_asym_dash) {
+            asym_dash_white += 1;
+        } else if px_matches_rgb(pw, exp_asym_gap_white) {
+            asym_gap_white += 1;
+        }
+        let pf = px(&pm_asym_stroke, x, 31);
+        if px_matches_rgb(pf, exp_asym_dash) {
+            asym_dash_fill += 1;
+        } else if px_matches_rgb(pf, exp_asym_gap_fill) {
+            asym_gap_fill += 1;
+        }
+    }
+    assert!(
+        asym_dash_white >= 10
+            && asym_gap_white >= 10
+            && asym_dash_fill >= 10
+            && asym_gap_fill >= 10,
+        "asymmetric (1.0 -> 0.25) hoisted Solid<->Dashed stroke must match exact 0.5 red + 0.125 green via t_sub=0.2: white=({asym_dash_white} dash, {asym_gap_white} gap), fill=({asym_dash_fill} dash, {asym_gap_fill} gap); expected dash={exp_asym_dash:?}, gap_w={exp_asym_gap_white:?}, gap_f={exp_asym_gap_fill:?}"
+    );
+
+    // (b) Overlapping multi-series scatter (ChartMarkerShape::Square) triggering KD-tree fallback,
+    //     unlabeled points, Leader-paired perimeter labels, and duplicate series rejection!
+    let sc_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "sc",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Alpha", "Dup"],
+                "values": [80.0, 40.0],
+                "actualColor": "#2563eb",
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let sc_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "sc",
+            "spec": {
+                "type": "scatter",
+                "xLim": [0.0, 100.0],
+                "yLim": [0.0, 100.0],
+                "gridlines": "none",
+                "legendLoc": "none",
+                "series": [
+                    {
+                        "name": "Alpha",
+                        "shape": "square",
+                        "color": "#dc2626",
+                        "points": [
+                            { "x": 50.0, "y": 50.0, "label": "P1" },
+                            { "x": 50.6, "y": 50.4, "label": "P2" },
+                            { "x": 50.3, "y": 50.8, "label": "P3" },
+                            { "x": 50.9, "y": 50.2, "label": "P4" },
+                            { "x": 50.2, "y": 50.1 }
+                        ]
+                    },
+                    {
+                        "name": "Dup",
+                        "shape": "square",
+                        "color": "#16a34a",
+                        "points": [{ "x": 20.0, "y": 20.0 }]
+                    },
+                    {
+                        "name": "Dup",
+                        "shape": "square",
+                        "color": "#f59e0b",
+                        "points": [{ "x": 80.0, "y": 80.0 }]
+                    }
+                ]
+            }
+        }
+    });
+    let sc_comp = compile(
+        &two_page_doc(360.0, 220.0, sc_a, sc_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let sc_plan = extract_split_plan_for_test(&sc_comp, 0, 1, "sc", None, None);
+    assert_eq!(
+        sc_plan.groups.len(),
+        1,
+        "only unique 'Alpha' must split while duplicate scatter series 'Dup' is rejected"
+    );
+    let SplitGeometryPlan::Rect {
+        slices: sc_slices,
+        all_guillotine: sc_guil,
+        ..
+    } = &sc_plan.groups[0].geometry;
+    assert!(
+        !*sc_guil,
+        "tightly overlapping scatter squares must trigger KD-tree centroid fallback (all_guillotine=false)"
+    );
+    assert_eq!(
+        sc_slices.len(),
+        5,
+        "all 5 Alpha points INCLUDING the unlabeled 5th point must be grouped under 'Alpha'"
+    );
+    // Verify slices are sorted in resting child_group_idx order:
+    assert!(
+        sc_slices
+            .windows(2)
+            .all(|w| w[0].child_group_idx < w[1].child_group_idx),
+        "KD-tree slices must be sorted by resting child_group_idx"
+    );
+    // Dense 4-point cluster forces at least one perimeter leader -> verify has_leader == true.
+    let leader_target = sc_plan
+        .tracked_child_b
+        .iter()
+        .find(|(_, tr)| tr.has_leader)
+        .map(|(t, _)| t.clone());
+    assert!(
+        leader_target.is_some(),
+        "dense labeled scatter cluster must trigger at least one has_leader=true tracked child"
+    );
+
+    // Render KD-tree scatter split at p=0.5 (must NOT blow out to white via BlendMode::Plus)
+    // and at p=0.85 (leader-paired label stays pinned at its resting leader endpoint!).
+    let mut sc_sess = sc_comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let f_sc_050 = sc_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let f_sc_085 = sc_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.85))
+        .unwrap();
+    assert_all_opaque(&f_sc_050);
+    assert_all_opaque(&f_sc_085);
+
+    // Check overlap center of the 5 squares at p=0.5: blended blue (#2563eb) -> red (#dc2626)
+    // must be purplish (low green), NEVER white (255,255,255) blowout!
+    let mid_sq = crate::compiler::emit::raster::morph_chart_split::RectF64::lerp(
+        sc_slices[0].start_rect,
+        sc_slices[0].target_rect,
+        0.5,
+    );
+    let ov_px = pixel_at(
+        &f_sc_050,
+        (mid_sq.center_x() * 2.0) as u32,
+        (mid_sq.center_y() * 2.0) as u32,
+    );
+    assert!(
+        ov_px[1] < 160,
+        "overlapping KD-tree scatter squares must use SourceOver without BlendMode::Plus white blowout (got {ov_px:?})"
+    );
+
+    if let Some(lt) = leader_target {
+        let lbl_rect = find_chart_label_bboxes(&sc_comp, 1, "sc", &lt)[0];
+        let is_dark = |px: [u8; 4]| px[0] < 180 && px[1] < 180 && px[2] < 180;
+        let pinned_ink = count_pixels_in_rect(
+            &f_sc_085,
+            ((lbl_rect[0] - 2.0).max(0.0) * 2.0) as u32,
+            ((lbl_rect[1] - 2.0).max(0.0) * 2.0) as u32,
+            ((lbl_rect[2] + 2.0) * 2.0) as u32,
+            ((lbl_rect[3] + 2.0) * 2.0) as u32,
+            is_dark,
+        );
+        assert!(
+            pinned_ink > 8,
+            "Leader-paired scatter label must stay pinned in place at p=0.85 (got {pinned_ink} ink px)"
+        );
+    }
+
+    // (c) Multi-block tracked labels:
+    //     1. footballField (Uniform + Bar, showValues: true -> 2 blocks [low, high]) -> groupedHorizontalBars
+    let ff_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "ffmb",
+            "spec": {
+                "type": "footballField",
+                "style": "bar",
+                "colorMode": "uniform",
+                "ranges": [{ "label": "DCF", "low": 40.0, "high": 80.0 }],
+                "xLim": [0.0, 120.0],
+                "showValues": true,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let ff_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "ffmb",
+            "spec": {
+                "type": "groupedHorizontalBars",
+                "categories": ["DCF"],
+                "series": [
+                    { "name": "Bear", "values": [20.0] },
+                    { "name": "Bull", "values": [100.0] }
+                ],
+                "xLim": [0.0, 120.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let ff_comp = compile(
+        &two_page_doc(360.0, 200.0, ff_a, ff_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!ff_comp.has_errors(), "{:?}", ff_comp.diagnostics());
+    let ff_plan = extract_split_plan_for_test(&ff_comp, 0, 1, "ffmb", None, None);
+    assert_eq!(ff_plan.groups.len(), 1);
+    let ff_tracked = ff_plan
+        .tracked_parent_a
+        .get(&ChartTarget::Range { range_index: 0 })
+        .expect("footballField parent label must be tracked");
+    assert!(
+        ff_tracked.paired_label_group_idx.is_none(),
+        "2-block footballField [low, high] label must track each block independently"
+    );
+    let mut ff_sess = ff_comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let f_ff_015 = ff_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.15))
+        .unwrap();
+    assert_all_opaque(&f_ff_015);
+    // Low label ("40") shifts left toward children_union.x0; high label ("80") shifts right toward children_union.x1!
+    let ff_lbls =
+        find_chart_label_bboxes(&ff_comp, 0, "ffmb", &ChartTarget::Range { range_index: 0 });
+    assert_eq!(
+        ff_lbls.len(),
+        2,
+        "footballField Uniform+Bar must emit [low, high] labels"
+    );
+    let low_dx = (ff_tracked.children_union_rect.x0 - ff_tracked.parent_rect.x0) * 0.15;
+    let high_dx = (ff_tracked.children_union_rect.x1 - ff_tracked.parent_rect.x1) * 0.15;
+    assert!(
+        low_dx < -3.0 && high_dx > 3.0,
+        "low label must shift left ({low_dx:.2}) and high label must shift right ({high_dx:.2})"
+    );
+    let is_neutral_dark = |px: [u8; 4]| {
+        px[0] < 180
+            && px[1] < 180
+            && px[2] < 180
+            && px[0].abs_diff(px[1]) < 30
+            && px[1].abs_diff(px[2]) < 30
+    };
+    let low_ink = count_pixels_in_rect(
+        &f_ff_015,
+        ((ff_lbls[0][0] + low_dx as f32 - 3.0).max(0.0) * 2.0) as u32,
+        ((ff_lbls[0][1] - 3.0).max(0.0) * 2.0) as u32,
+        ((ff_lbls[0][2] + low_dx as f32 + 3.0) * 2.0) as u32,
+        ((ff_lbls[0][3] + 3.0) * 2.0) as u32,
+        is_neutral_dark,
+    );
+    let high_ink = count_pixels_in_rect(
+        &f_ff_015,
+        ((ff_lbls[1][0] + high_dx as f32 - 3.0).max(0.0) * 2.0) as u32,
+        ((ff_lbls[1][1] - 3.0).max(0.0) * 2.0) as u32,
+        ((ff_lbls[1][2] + high_dx as f32 + 3.0) * 2.0) as u32,
+        ((ff_lbls[1][3] + 3.0) * 2.0) as u32,
+        is_neutral_dark,
+    );
+    assert!(
+        low_ink > 10 && high_ink > 10,
+        "both footballField low ({low_ink}) and high ({high_ink}) blocks must track their respective edges"
+    );
+
+    //     2. stackedTimelineBars with BOTH segmentLabels: "fit" AND endLabels: "nameAndValue"
+    //        (emitting 2 label blocks on the last category's segment: center-tracked inside segment
+    //        label AND right-edge-tracked outside end label with distinct horizontal offsets).
+    let sb_a = json!({
+        "type": "box",
+        "width": 200.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "sbmb",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "values": [80.0, 90.0, 100.0, 110.0],
+                "actualColor": "#1d4ed8",
+                "yLim": [0.0, 130.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let sb_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "sbmb",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "series": [
+                    { "name": "Alpha", "values": [50.0, 55.0, 60.0, 70.0], "color": "#1d4ed8" },
+                    { "name": "Beta", "values": [30.0, 35.0, 40.0, 40.0], "color": "#16a34a" }
+                ],
+                "yLim": [0.0, 130.0],
+                "showTotals": false,
+                "segmentLabels": "fit",
+                "endLabels": "nameAndValue",
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let sb_comp = compile(
+        &two_page_doc(360.0, 200.0, sb_a, sb_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!sb_comp.has_errors(), "{:?}", sb_comp.diagnostics());
+    let sb_plan = extract_split_plan_for_test(&sb_comp, 0, 1, "sbmb", None, None);
+    assert_eq!(sb_plan.groups.len(), 4);
+    let seg0 = ChartTarget::StackedSegment {
+        category_index: 3,
+        series_index: 0,
+    };
+    let seg0_tr = sb_plan
+        .tracked_child_b
+        .get(&seg0)
+        .expect("Q4 segment 0 must be tracked");
+    assert!(
+        seg0_tr.paired_label_group_idx.is_none(),
+        "2-block stackedTimelineBars [segment, end] label must track each block independently"
+    );
+    let seg0_lbls = find_chart_label_bboxes(&sb_comp, 1, "sbmb", &seg0);
+    assert_eq!(
+        seg0_lbls.len(),
+        2,
+        "Q4 segment 0 must emit both inside segment label and outside end label"
+    );
+    let (inside_lbl, end_lbl) = if 0.5 * (f64::from(seg0_lbls[0][0]) + f64::from(seg0_lbls[0][2]))
+        <= seg0_tr.target_rect.x1
+    {
+        (seg0_lbls[0], seg0_lbls[1])
+    } else {
+        (seg0_lbls[1], seg0_lbls[0])
+    };
+    let inside_cx = 0.5 * (f64::from(inside_lbl[0]) + f64::from(inside_lbl[2]));
+    let inside_cy = 0.5 * (f64::from(inside_lbl[1]) + f64::from(inside_lbl[3]));
+    let end_cx = 0.5 * (f64::from(end_lbl[0]) + f64::from(end_lbl[2]));
+    let end_cy = 0.5 * (f64::from(end_lbl[1]) + f64::from(end_lbl[3]));
+    assert!(
+        inside_cx >= seg0_tr.target_rect.x0 && inside_cx <= seg0_tr.target_rect.x1,
+        "inside segment label center ({inside_cx:.2}) must lie inside target rect {:?}",
+        seg0_tr.target_rect
+    );
+    assert!(
+        end_cx > seg0_tr.target_rect.x1,
+        "outside end label center ({end_cx:.2}) must lie right of target rect x1 ({:.2})",
+        seg0_tr.target_rect.x1
+    );
+
+    let edge_offset = |base: crate::compiler::emit::raster::morph_chart_split::RectF64,
+                       cur: crate::compiler::emit::raster::morph_chart_split::RectF64,
+                       cx: f64,
+                       cy: f64|
+     -> (f64, f64) {
+        let ux = ((cx - base.x0) / base.width()).clamp(0.0, 1.0);
+        let uy = ((cy - base.y0) / base.height()).clamp(0.0, 1.0);
+        (
+            (cur.x0 + (cur.x1 - cur.x0) * ux) - (base.x0 + (base.x1 - base.x0) * ux),
+            (cur.y0 + (cur.y1 - cur.y0) * uy) - (base.y0 + (base.y1 - base.y0) * uy),
+        )
+    };
+    let cur_085 = crate::compiler::emit::raster::morph_chart_split::RectF64::lerp(
+        seg0_tr.start_rect,
+        seg0_tr.target_rect,
+        0.85,
+    );
+    let (dx_in, dy_in) = edge_offset(seg0_tr.target_rect, cur_085, inside_cx, inside_cy);
+    let (dx_end, dy_end) = edge_offset(seg0_tr.target_rect, cur_085, end_cx, end_cy);
+    assert!(
+        (dx_end - dx_in).abs() > 1.0 && dx_in.abs() > 5.0 && dx_end.abs() > 5.0,
+        "inside segment label (dx={dx_in:.2}) and right-edge end label (dx={dx_end:.2}) must track with distinct substantial horizontal offsets"
+    );
+
+    let mut sb_sess = sb_comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let f_sb_085 = sb_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.85))
+        .unwrap();
+    assert_all_opaque(&f_sb_085);
+    // Inside segment label renders light/white text over dark blue (#1d4ed8 -> [29, 78, 216]) at shifted pos:
+    let is_light_over_blue = |px: [u8; 4]| px[0] > 75 && px[1] > 115;
+    let seg_ink_shifted = count_pixels_in_rect(
+        &f_sb_085,
+        ((inside_lbl[0] + dx_in as f32 - 3.0).max(0.0) * 2.0) as u32,
+        ((inside_lbl[1] + dy_in as f32 - 3.0).max(0.0) * 2.0) as u32,
+        ((inside_lbl[2] + dx_in as f32 + 3.0) * 2.0) as u32,
+        ((inside_lbl[3] + dy_in as f32 + 3.0) * 2.0) as u32,
+        is_light_over_blue,
+    );
+    assert!(
+        seg_ink_shifted > 15,
+        "inside segment label must render unclipped white ink at center-shifted pos dx={dx_in:.2} (got {seg_ink_shifted})"
+    );
+    // Outside end label ("Alpha 70") renders in series blue (#1d4ed8) at u_alpha=0.5 over white
+    // (~ [142, 167, 236]) at right-edge-shifted pos (checking left & right halves for unclipped rendering):
+    let is_blue_end_label = |px: [u8; 4]| px[0] < 215 && px[2] > 220 && px[2] > px[0] + 35;
+    let end_shift_x0 = ((end_lbl[0] + dx_end as f32 - 3.0).max(0.0) * 2.0) as u32;
+    let end_shift_x1 = ((end_lbl[2] + dx_end as f32 + 3.0) * 2.0) as u32;
+    let end_shift_xm = (end_shift_x0 + end_shift_x1) / 2;
+    let end_shift_y0 = ((end_lbl[1] + dy_end as f32 - 3.0).max(0.0) * 2.0) as u32;
+    let end_shift_y1 = ((end_lbl[3] + dy_end as f32 + 3.0) * 2.0) as u32;
+    let end_ink_left = count_pixels_in_rect(
+        &f_sb_085,
+        end_shift_x0,
+        end_shift_y0,
+        end_shift_xm,
+        end_shift_y1,
+        is_blue_end_label,
+    );
+    let end_ink_right = count_pixels_in_rect(
+        &f_sb_085,
+        end_shift_xm,
+        end_shift_y0,
+        end_shift_x1,
+        end_shift_y1,
+        is_blue_end_label,
+    );
+    assert!(
+        end_ink_left > 15 && end_ink_right > 10,
+        "outside end label must render unclipped ink across full shifted bbox dx={dx_end:.2} (left={end_ink_left}, right={end_ink_right})"
+    );
+    // Confirm the end label actually shifted left (not stuck at its resting right tail):
+    let end_resting_tail = count_pixels_in_rect(
+        &f_sb_085,
+        ((end_lbl[2] - 10.0).max(0.0) * 2.0) as u32,
+        ((end_lbl[1] - 2.0).max(0.0) * 2.0) as u32,
+        ((end_lbl[2] + 2.0) * 2.0) as u32,
+        ((end_lbl[3] + 2.0) * 2.0) as u32,
+        is_blue_end_label,
+    );
+    assert_eq!(
+        end_resting_tail, 0,
+        "outside end label must shift with right edge (dx={dx_end:.2}), leaving resting right tail blank"
+    );
+    // Verify Split(0.875) == Merge(0.125) bit-for-bit symmetry on 2-block tracked child labels!
+    let f_sb_s875 = sb_sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.875))
+        .unwrap();
+    let f_sb_m125 = sb_sess
+        .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(0.125))
+        .unwrap();
+    assert_eq!(
+        f_sb_s875.pixels(),
+        f_sb_m125.pixels(),
+        "stackedTimelineBars 2-block [segment, end] Split(0.875) must equal Merge(0.125) bit-for-bit"
+    );
+}
+
+#[test]
+fn spec8_unmatched_edge_tracked_backdrop_pills_zero_drift_and_symmetry() {
+    use crate::compiler::emit::raster::morph_chart_split::RectF64;
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+    let mut bd_themes = chart_themes();
+    bd_themes["light"]["chart"]["calloutFill"] = json!("#fde047");
+
+    // Page A: timelineBars(showValues: true, lineOverlay crossing Q1 "40" label -> unmatched parent Backdrop).
+    // Page B: groupedBars(showValues: true, lineOverlay crossing Q1 S1 "120" label -> unmatched child Backdrop).
+    let root_a = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "utbd",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Q0", "Q1", "Q2"],
+                "values": [90.0, 40.0, 90.0],
+                "yLim": [0.0, 150.0],
+                "actualColor": "#2563eb",
+                "showValues": true,
+                "gridlines": "hidden",
+                "legendLoc": "none",
+                "marks": [{
+                    "type": "lineOverlay",
+                    "values": [47.0, 47.0, 47.0],
+                    "axis": { "type": "primary" },
+                    "marker": "none",
+                    "color": "#dc2626"
+                }]
+            }
+        }
+    });
+    let root_b = json!({
+        "type": "box",
+        "width": 360.0,
+        "height": 220.0,
+        "child": {
+            "type": "chart",
+            "id": "utbd",
+            "spec": {
+                "type": "groupedBars",
+                "categories": ["Q0", "Q1", "Q2"],
+                "series": [
+                    { "name": "S1", "values": [90.0, 120.0, 90.0], "color": "#2563eb" },
+                    { "name": "S2", "values": [40.0, 20.0, 40.0], "color": "#16a34a" }
+                ],
+                "yLim": [0.0, 150.0],
+                "showValues": true,
+                "gridlines": "hidden",
+                "legendLoc": "none",
+                "marks": [{
+                    "type": "lineOverlay",
+                    "values": [127.0, 127.0, 127.0],
+                    "axis": { "type": "primary" },
+                    "marker": "none",
+                    "color": "#dc2626"
+                }]
+            }
+        }
+    });
+    let doc = json!({
+        "defaultPageSize": { "width": 360.0, "height": 220.0 },
+        "themes": bd_themes,
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "p1", "fill": { "type": "solid", "color": "#ffffff" }, "root": root_a },
+            { "type": "page", "id": "p2", "fill": { "type": "solid", "color": "#ffffff" }, "root": root_b }
+        ]
+    });
+    let comp = compile(&doc.to_string(), &fonts, &images).unwrap();
+    assert!(!comp.has_errors(), "{:?}", comp.diagnostics());
+
+    let par_target = ChartTarget::Bar { category_index: 1 };
+    let ch_target = ChartTarget::GroupedBar {
+        category_index: 1,
+        series_index: 0,
+    };
+    let bd_par = find_chart_part_rects(&comp, 0, "utbd", &par_target, ChartPart::Backdrop);
+    let bd_ch = find_chart_part_rects(&comp, 1, "utbd", &ch_target, ChartPart::Backdrop);
+    assert_eq!(
+        bd_par.len(),
+        1,
+        "unmatched parent Q1 label must emit Backdrop pill"
+    );
+    assert_eq!(
+        bd_ch.len(),
+        1,
+        "unmatched child Q1 S1 label must emit Backdrop pill"
+    );
+
+    let plan = extract_split_plan_for_test(&comp, 0, 1, "utbd", None, None);
+    assert_eq!(plan.groups.len(), 3);
+    assert!(
+        plan.matched_companion_backdrops.is_empty(),
+        "groupedBars split must NOT companion-pair backdrops; both must route through unmatched edge tracking"
+    );
+    let par_tr = plan
+        .tracked_parent_a
+        .get(&par_target)
+        .expect("Q1 parent must be tracked in tracked_parent_a");
+    let ch_tr = plan
+        .tracked_child_b
+        .get(&ch_target)
+        .expect("Q1 S1 child must be tracked in tracked_child_b");
+    assert!(
+        par_tr.paired_label_group_idx.is_some(),
+        "parent Backdrop must lock to its paired single-block Label group"
+    );
+    assert!(
+        ch_tr.paired_label_group_idx.is_some(),
+        "child Backdrop must lock to its paired single-block Label group"
+    );
+
+    let par_lbl = find_chart_label_bboxes(&comp, 0, "utbd", &par_target)[0];
+    let ch_lbl = find_chart_label_bboxes(&comp, 1, "utbd", &ch_target)[0];
+    let edge_offset = |base: RectF64, cur: RectF64, lbl: [f32; 4]| -> (f64, f64) {
+        let cx = 0.5 * (f64::from(lbl[0]) + f64::from(lbl[2]));
+        let cy = 0.5 * (f64::from(lbl[1]) + f64::from(lbl[3]));
+        let ux = ((cx - base.x0) / base.width()).clamp(0.0, 1.0);
+        let uy = ((cy - base.y0) / base.height()).clamp(0.0, 1.0);
+        (
+            (cur.x0 + (cur.x1 - cur.x0) * ux) - (base.x0 + (base.x1 - base.x0) * ux),
+            (cur.y0 + (cur.y1 - cur.y0) * uy) - (base.y0 + (base.y1 - base.y0) * uy),
+        )
+    };
+    let (dx_par, dy_par) = edge_offset(
+        par_tr.parent_rect,
+        RectF64::lerp(par_tr.parent_rect, par_tr.children_union_rect, 0.125),
+        par_lbl,
+    );
+    let (dx_ch, dy_ch) = edge_offset(
+        ch_tr.target_rect,
+        RectF64::lerp(ch_tr.start_rect, ch_tr.target_rect, 0.875),
+        ch_lbl,
+    );
+    assert!(
+        dy_par < -4.0 && dy_ch > 4.0,
+        "parent pill must track upward (dy={dy_par:.2}) and child pill must track downward from resting top (dy={dy_ch:.2})"
+    );
+
+    let mut sess = comp
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let f_125 = sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.125))
+        .unwrap();
+    let f_500 = sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.5))
+        .unwrap();
+    let f_875 = sess
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.875))
+        .unwrap();
+
+    // Blended #fde047 at u_alpha=0.583 over white gives ~(254, 237, 151): high R/G, low B.
+    let is_yellow_pill =
+        |px: [u8; 4]| px[0] > 210 && px[1] > 205 && px[2] < 195 && px[1] > px[2] + 35;
+    let is_dark_text = |px: [u8; 4]| {
+        px[0] < 175
+            && px[1] < 175
+            && px[2] < 175
+            && px[0].abs_diff(px[1]) < 35
+            && px[1].abs_diff(px[2]) < 35
+    };
+    let pixel_bbox = |frame: &RasterFrame,
+                      x0: u32,
+                      y0: u32,
+                      x1: u32,
+                      y1: u32,
+                      pred: &dyn Fn([u8; 4]) -> bool|
+     -> Option<[u32; 4]> {
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0_u32;
+        let mut max_y = 0_u32;
+        let x1 = x1.min(frame.width());
+        let y1 = y1.min(frame.height());
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if pred(pixel_at(frame, x, y)) {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        (min_x <= max_x).then_some([min_x, min_y, max_x, max_y])
+    };
+
+    // 1. Unmatched parent Backdrop at p=0.125: tracks moving bar & encloses shifted text with zero drift.
+    let par_sh_x0 = ((bd_par[0][0] + dx_par as f32 - 6.0).max(0.0) * 2.0) as u32;
+    let par_sh_y0 = ((bd_par[0][1] + dy_par as f32 - 6.0).max(0.0) * 2.0) as u32;
+    let par_sh_x1 = ((bd_par[0][2] + dx_par as f32 + 6.0) * 2.0) as u32;
+    let par_sh_y1 = ((bd_par[0][3] + dy_par as f32 + 6.0) * 2.0) as u32;
+    let par_pill_bb = pixel_bbox(
+        &f_125,
+        par_sh_x0,
+        par_sh_y0,
+        par_sh_x1,
+        par_sh_y1,
+        &is_yellow_pill,
+    )
+    .expect("unmatched parent yellow backdrop pill must render at shifted p=0.125 position");
+    let par_text_bb = pixel_bbox(
+        &f_125,
+        par_sh_x0,
+        par_sh_y0,
+        par_sh_x1,
+        par_sh_y1,
+        &is_dark_text,
+    )
+    .expect("unmatched parent label text must render at shifted p=0.125 position");
+    assert!(
+        par_pill_bb[0] <= par_text_bb[0]
+            && par_pill_bb[2] >= par_text_bb[2]
+            && par_pill_bb[1] <= par_text_bb[1]
+            && par_pill_bb[3] >= par_text_bb[3],
+        "unmatched parent backdrop pill {par_pill_bb:?} must fully enclose shifted label text {par_text_bb:?}"
+    );
+    let exp_par_cx = ((0.5 * (bd_par[0][0] + bd_par[0][2]) + dx_par as f32) * 2.0).round() as i32;
+    let exp_par_cy = ((0.5 * (bd_par[0][1] + bd_par[0][3]) + dy_par as f32) * 2.0).round() as i32;
+    let got_par_cx = ((par_pill_bb[0] + par_pill_bb[2]) / 2) as i32;
+    let got_par_cy = ((par_pill_bb[1] + par_pill_bb[3]) / 2) as i32;
+    assert!(
+        (got_par_cx - exp_par_cx).abs() <= 2 && (got_par_cy - exp_par_cy).abs() <= 2,
+        "unmatched parent backdrop pill center ({got_par_cx},{got_par_cy}) drifted from expected ({exp_par_cx},{exp_par_cy})"
+    );
+    // Mid-transition p=0.5: both unmatched parent and child backdrops are invisible (AnnotationFade).
+    assert_eq!(
+        count_pixels_in_rect(
+            &f_500,
+            par_sh_x0,
+            par_sh_y0,
+            par_sh_x1,
+            par_sh_y1,
+            is_yellow_pill
+        ),
+        0,
+        "unmatched parent backdrop must be invisible at p=0.5"
+    );
+
+    // 2. Unmatched child Backdrop at p=0.875: tracks moving bar & encloses shifted text with zero drift.
+    let ch_sh_x0 = ((bd_ch[0][0] + dx_ch as f32 - 6.0).max(0.0) * 2.0) as u32;
+    let ch_sh_y0 = ((bd_ch[0][1] + dy_ch as f32 - 6.0).max(0.0) * 2.0) as u32;
+    let ch_sh_x1 = ((bd_ch[0][2] + dx_ch as f32 + 6.0) * 2.0) as u32;
+    let ch_sh_y1 = ((bd_ch[0][3] + dy_ch as f32 + 6.0) * 2.0) as u32;
+    assert_eq!(
+        count_pixels_in_rect(
+            &f_500,
+            ch_sh_x0,
+            ch_sh_y0,
+            ch_sh_x1,
+            ch_sh_y1,
+            is_yellow_pill
+        ),
+        0,
+        "unmatched child backdrop must be invisible at p=0.5"
+    );
+    let ch_pill_bb = pixel_bbox(
+        &f_875,
+        ch_sh_x0,
+        ch_sh_y0,
+        ch_sh_x1,
+        ch_sh_y1,
+        &is_yellow_pill,
+    )
+    .expect("unmatched child yellow backdrop pill must render at shifted p=0.875 position");
+    let ch_text_bb = pixel_bbox(
+        &f_875,
+        ch_sh_x0,
+        ch_sh_y0,
+        ch_sh_x1,
+        ch_sh_y1,
+        &is_dark_text,
+    )
+    .expect("unmatched child label text must render at shifted p=0.875 position");
+    assert!(
+        ch_pill_bb[0] <= ch_text_bb[0]
+            && ch_pill_bb[2] >= ch_text_bb[2]
+            && ch_pill_bb[1] <= ch_text_bb[1]
+            && ch_pill_bb[3] >= ch_text_bb[3],
+        "unmatched child backdrop pill {ch_pill_bb:?} must fully enclose shifted label text {ch_text_bb:?}"
+    );
+    let exp_ch_cx = ((0.5 * (bd_ch[0][0] + bd_ch[0][2]) + dx_ch as f32) * 2.0).round() as i32;
+    let exp_ch_cy = ((0.5 * (bd_ch[0][1] + bd_ch[0][3]) + dy_ch as f32) * 2.0).round() as i32;
+    let got_ch_cx = ((ch_pill_bb[0] + ch_pill_bb[2]) / 2) as i32;
+    let got_ch_cy = ((ch_pill_bb[1] + ch_pill_bb[3]) / 2) as i32;
+    assert!(
+        (got_ch_cx - exp_ch_cx).abs() <= 2 && (got_ch_cy - exp_ch_cy).abs() <= 2,
+        "unmatched child backdrop pill center ({got_ch_cx},{got_ch_cy}) drifted from expected ({exp_ch_cx},{exp_ch_cy})"
+    );
+
+    // 3. Exact Split(p) == Merge(1 - p) parity across dyadic progress values.
+    for p in [0.125_f32, 0.5, 0.875] {
+        let fs = sess
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let fm = sess
+            .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(1.0 - p))
+            .unwrap();
+        assert_eq!(
+            fs.pixels(),
+            fm.pixels(),
+            "unmatched edge-tracked Backdrop Split({p}) must equal Merge({}) bit-for-bit",
+            1.0 - p
+        );
+    }
+}
+
+#[test]
+fn spec8_scenario7_hidden_subsets_ylim_clipping_symmetry_and_endpoint_exactness() {
+    use crate::compiler::emit::raster::morph_chart_split::SplitGeometryPlan;
+
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) & (b) Partial hidden child subset (N_vis = 2) and all-hidden (N_vis = 0) via to_state.
+    let base_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "hid",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Q1"],
+                "values": [90.0],
+                "actualColor": "#1d4ed8",
+                "yLim": [0.0, 110.0],
+                "showValues": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let base_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "hid",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1"],
+                "series": [
+                    { "name": "S1", "values": [30.0], "color": "#1d4ed8" },
+                    { "name": "S2", "values": [30.0], "color": "#1d4ed8" },
+                    { "name": "S3", "values": [30.0], "color": "#1d4ed8" }
+                ],
+                "yLim": [0.0, 110.0],
+                "showTotals": false,
+                "gridlines": "hidden",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let comp_hid = compile(
+        &two_page_doc(320.0, 200.0, base_a, base_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(!comp_hid.has_errors(), "{:?}", comp_hid.diagnostics());
+
+    // Hide 1 of 3 segments -> N_vis = 2 partitions parent gaplessly with zero hole at p=0.005!
+    let hide_one = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "hid".to_owned(),
+                target: ChartTarget::StackedSegment {
+                    category_index: 0,
+                    series_index: 1,
+                },
+                part: None,
+            },
+            opacity: Some(0.0),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        emphasis_boxes: Vec::new(),
+        spotlight: None,
+        camera: None,
+    };
+    let ov_hide_one = validate_chart_ov_for_test(&comp_hid, 1, "hid", &hide_one);
+    let plan_n2 = extract_split_plan_for_test(&comp_hid, 0, 1, "hid", None, Some(&ov_hide_one));
+    assert_eq!(plan_n2.groups.len(), 1);
+    let SplitGeometryPlan::Rect {
+        parent_rect,
+        slices,
+        ..
+    } = &plan_n2.groups[0].geometry;
+    assert_eq!(slices.len(), 2);
+    let h_sum: f64 = slices.iter().map(|s| s.start_rect.height()).sum();
+    assert!((h_sum - parent_rect.height()).abs() < 1e-6);
+
+    let mut sess_hid = comp_hid
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.5 },
+        })
+        .unwrap();
+    let ref_hid_a = sess_hid.render_frame(&page_id("p1"), None).unwrap();
+    // At p=0.0001 (near 0+), hiding the middle segment still partitions parent R gaplessly with
+    // zero missing middle chunk! (At larger p, S1 and S3 smoothly separate to open the hidden gap.)
+    let f_n2_0001 = sess_hid
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.0001,
+                from_state: None,
+                to_state: Some(hide_one.clone()),
+            },
+        )
+        .unwrap();
+    let bar0 = find_chart_target_rect(&comp_hid, 0, "hid", &ChartTarget::Bar { category_index: 0 });
+    let bx0 = ((bar0.x().get() + 3.0) * 1.5).ceil() as u32;
+    let by0 = ((bar0.y().get() + 3.0) * 1.5).ceil() as u32;
+    let bx1 = ((bar0.x().get() + bar0.width().get() - 3.0) * 1.5).floor() as u32;
+    let by1 = ((bar0.y().get() + bar0.height().get() - 3.0) * 1.5).floor() as u32;
+    let (hole_diff, hx, hy, hp, hr) =
+        max_channel_diff_in_rect(&f_n2_0001, &ref_hid_a, bx0, by0, bx1, by1);
+    assert!(
+        hole_diff <= 2,
+        "N_vis=2 must partition parent gaplessly with zero hole at p->0+ ({hx},{hy}): {hp:?} vs {hr:?}"
+    );
+    // Hiding the top segment leaves 2 touching visible segments whose seam stays crack-free at p=0.005!
+    let hide_top = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::Chart {
+                id: "hid".to_owned(),
+                target: ChartTarget::StackedSegment {
+                    category_index: 0,
+                    series_index: 2,
+                },
+                part: None,
+            },
+            opacity: Some(0.0),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        emphasis_boxes: Vec::new(),
+        spotlight: None,
+        camera: None,
+    };
+    let f_n2_top_005 = sess_hid
+        .render_transition(
+            &page_id("p1"),
+            &page_id("p2"),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.005,
+                from_state: None,
+                to_state: Some(hide_top),
+            },
+        )
+        .unwrap();
+    let (top_diff, tx, ty, tp, tr) =
+        max_channel_diff_in_rect(&f_n2_top_005, &ref_hid_a, bx0, by0, bx1, by1);
+    assert!(
+        top_diff <= 2,
+        "N_vis=2 touching subset must have zero hairline crack at p=0.005 ({tx},{ty}): {tp:?} vs {tr:?}"
+    );
+
+    // Hide ALL 3 segments -> N_vis = 0 skips splitting cleanly!
+    let hide_all = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::ChartRole {
+                id: "hid".to_owned(),
+                role: ChartRole::Data,
+            },
+            opacity: Some(0.0),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        emphasis_boxes: Vec::new(),
+        spotlight: None,
+        camera: None,
+    };
+    let ov_hide_all = validate_chart_ov_for_test(&comp_hid, 1, "hid", &hide_all);
+    let plan_n0 = extract_split_plan_for_test(&comp_hid, 0, 1, "hid", None, Some(&ov_hide_all));
+    assert!(
+        plan_n0.groups.is_empty(),
+        "N_vis=0 must skip splitting and exit parent cleanly"
+    );
+
+    // (c) Explicit y_lim clipping: BOTH-clipped AND ONE-SIDED clipped (including TreemapGroup card!).
+    let clip_bar = json!({
+        "type": "box",
+        "padding": { "top": 24.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+        "child": {
+            "type": "box",
+            "width": 296.0,
+            "height": 164.0,
+            "child": {
+                "type": "chart",
+                "id": "cl",
+                "spec": {
+                    "type": "timelineBars",
+                    "categories": ["US", "EU"],
+                    "values": [140.0, 120.0],
+                    "actualColor": "#dc2626",
+                    "yLim": [0.0, 50.0],
+                    "showValues": false,
+                    "gridlines": "hidden",
+                    "legendLoc": "none"
+                }
+            }
+        }
+    });
+    let clip_stacked = json!({
+        "type": "box",
+        "padding": { "top": 24.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+        "child": {
+            "type": "box",
+            "width": 296.0,
+            "height": 164.0,
+            "child": {
+                "type": "chart",
+                "id": "cl",
+                "spec": {
+                    "type": "stackedTimelineBars",
+                    "categories": ["US", "EU"],
+                    "series": [
+                        { "name": "S1", "values": [70.0, 60.0], "color": "#dc2626" },
+                        { "name": "S2", "values": [70.0, 60.0], "color": "#2563eb" }
+                    ],
+                    "yLim": [0.0, 50.0],
+                    "showTotals": false,
+                    "gridlines": "hidden",
+                    "legendLoc": "none"
+                }
+            }
+        }
+    });
+    let comp_both_clip = compile(
+        &two_page_doc(320.0, 200.0, clip_bar.clone(), clip_stacked.clone()).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_bc = comp_both_clip
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let is_bar_paint = |px: [u8; 4]| px[0] < 245 || px[1] < 245 || px[2] < 245;
+    for p in [0.005_f32, 0.25, 0.5, 0.75, 0.995] {
+        let f = sess_bc
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        // Top margin strip [y=0..18] is strictly above the y_lim plot box -> zero bar leak!
+        let leak = count_pixels_in_rect(&f, 40, 0, 280, 18, is_bar_paint);
+        assert_eq!(
+            leak, 0,
+            "both-clipped y_lim split must not leak bar paint into top margin at p={p}"
+        );
+    }
+
+    // One-sided clip: clipped timelineBars(yLim:[0,50]) -> unclipped groupedTreemap(Squarified)
+    // protects BOTH splitting tiles AND companion TreemapGroup cards at p=0.005!
+    let clip_gtm = json!({
+        "type": "box",
+        "padding": { "top": 24.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+        "child": {
+            "type": "box",
+            "width": 296.0,
+            "height": 164.0,
+            "child": {
+                "type": "chart",
+                "id": "cl",
+                "spec": {
+                    "type": "groupedTreemap",
+                    "tiling": "squarified",
+                    "groupLabels": "none",
+                    "tileLabels": "none",
+                    "groups": [
+                        { "label": "US", "items": [{ "label": "A", "value": 60.0 }, { "label": "B", "value": 40.0 }] },
+                        { "label": "EU", "items": [{ "label": "C", "value": 50.0 }, { "label": "D", "value": 50.0 }] }
+                    ]
+                }
+            }
+        }
+    });
+    let comp_one_clip = compile(
+        &two_page_doc(320.0, 200.0, clip_bar, clip_gtm).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_oc = comp_one_clip
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let f_oc_005 = sess_oc
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.005))
+        .unwrap();
+    let leak_oc = count_pixels_in_rect(&f_oc_005, 40, 0, 280, 16, is_bar_paint);
+    assert_eq!(
+        leak_oc, 0,
+        "one-sided clipped timelineBars(yLim) -> groupedTreemap must not leak above clip at p=0.005"
+    );
+
+    // Reverse one-sided clip (None, Some(r_many)): unclipped treemap -> clipped stackedTimelineBars(yLim:[0,50])!
+    let clip_tm = json!({
+        "type": "box",
+        "padding": { "top": 24.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+        "child": {
+            "type": "box",
+            "width": 296.0,
+            "height": 164.0,
+            "child": {
+                "type": "chart",
+                "id": "cl",
+                "spec": {
+                    "type": "treemap",
+                    "tileLabels": "none",
+                    "items": [
+                        { "label": "US", "value": 140.0, "color": "#dc2626" },
+                        { "label": "EU", "value": 120.0, "color": "#2563eb" }
+                    ]
+                }
+            }
+        }
+    });
+    let comp_rev_clip = compile(
+        &two_page_doc(320.0, 200.0, clip_tm, clip_stacked).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_rc = comp_rev_clip
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let f_rc_995 = sess_rc
+        .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.995))
+        .unwrap();
+    let leak_rc = count_pixels_in_rect(&f_rc_995, 40, 0, 280, 16, is_bar_paint);
+    assert_eq!(
+        leak_rc, 0,
+        "one-sided clipped treemap -> stackedTimelineBars(yLim) must not leak above clip at p=0.995"
+    );
+
+    // (d) & (e) Exact Split(p) == Merge(1-p) for dyadic p in {0.25, 0.5, 0.75} AND byte-exact p=0/1.
+    let sym_a = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "sym",
+            "spec": {
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2"],
+                "values": [100.0, 80.0],
+                "valueFmt": "${:,.0f}M",
+                "yLim": [0.0, 160.0],
+                "showValues": true,
+                "legendLoc": "none"
+            }
+        }
+    });
+    let sym_b = json!({
+        "type": "box",
+        "width": 320.0,
+        "height": 200.0,
+        "child": {
+            "type": "chart",
+            "id": "sym",
+            "spec": {
+                "type": "stackedTimelineBars",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "A", "values": [70.0, 50.0] },
+                    { "name": "B", "values": [50.0, 30.0] }
+                ],
+                "valueFmt": "${:,.0f}M",
+                "yLim": [0.0, 160.0],
+                "showTotals": true,
+                "segmentLabels": "fit",
+                "legendLoc": "none"
+            }
+        }
+    });
+    let comp_sym = compile(
+        &two_page_doc(320.0, 200.0, sym_a, sym_b).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let mut sess_sym = comp_sym
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let end_p1 = sess_sym.render_frame(&page_id("p1"), None).unwrap();
+    let end_p2 = sess_sym.render_frame(&page_id("p2"), None).unwrap();
+    assert_eq!(
+        sess_sym
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(0.0))
+            .unwrap()
+            .pixels(),
+        end_p1.pixels()
+    );
+    assert_eq!(
+        sess_sym
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(1.0))
+            .unwrap()
+            .pixels(),
+        end_p2.pixels()
+    );
+    assert_eq!(
+        sess_sym
+            .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(0.0))
+            .unwrap()
+            .pixels(),
+        end_p2.pixels()
+    );
+    assert_eq!(
+        sess_sym
+            .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(1.0))
+            .unwrap()
+            .pixels(),
+        end_p1.pixels()
+    );
+    for p in [0.25_f32, 0.5, 0.75] {
+        let s = sess_sym
+            .render_transition(&page_id("p1"), &page_id("p2"), &morph_only_spec(p))
+            .unwrap();
+        let m = sess_sym
+            .render_transition(&page_id("p2"), &page_id("p1"), &morph_only_spec(1.0 - p))
+            .unwrap();
+        assert_eq!(
+            s.pixels(),
+            m.pixels(),
+            "Split({p}) must equal Merge({}) byte-for-bit",
+            1.0 - p
+        );
+    }
+}
+
+#[test]
+fn spec8_scenario8_non_heuristic_rejections_football_field_variance_bridge_and_same_node() {
+    let fonts = latin_fonts();
+    let images = ImageAssets::new();
+
+    let wrap = |spec: Value| {
+        json!({
+            "type": "box",
+            "width": 320.0,
+            "height": 200.0,
+            "child": {
+                "type": "chart",
+                "id": "c",
+                "spec": spec
+            }
+        })
+    };
+
+    // (a) Heuristic-free: timelineBars(["Total"]) -> timelineBars(["Q1".."Q4"]) => 0 split groups.
+    let comp_a = compile(
+        &two_page_doc(
+            320.0,
+            200.0,
+            wrap(json!({
+                "type": "timelineBars",
+                "categories": ["Total"],
+                "values": [100.0],
+                "showValues": false,
+                "legendLoc": "none"
+            })),
+            wrap(json!({
+                "type": "timelineBars",
+                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                "values": [20.0, 25.0, 30.0, 25.0],
+                "showValues": false,
+                "legendLoc": "none"
+            })),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        extract_split_plan_for_test(&comp_a, 0, 1, "c", None, None)
+            .groups
+            .is_empty()
+    );
+
+    // (b) multiScenarioLines -> stackedArea => 0 split groups.
+    let comp_b = compile(
+        &two_page_doc(
+            320.0,
+            200.0,
+            wrap(json!({
+                "type": "multiScenarioLines",
+                "categories": ["Q1", "Q2"],
+                "series": [{ "name": "Total", "values": [50.0, 80.0] }],
+                "legendLoc": "none"
+            })),
+            wrap(json!({
+                "type": "stackedArea",
+                "categories": ["Q1", "Q2"],
+                "series": [
+                    { "name": "A", "values": [30.0, 50.0] },
+                    { "name": "B", "values": [20.0, 30.0] }
+                ],
+                "legendLoc": "none"
+            })),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        extract_split_plan_for_test(&comp_b, 0, 1, "c", None, None)
+            .groups
+            .is_empty()
+    );
+
+    // (c) sankey -> sankey => 0 split groups.
+    let sk_spec = json!({
+        "type": "sankey",
+        "stages": [
+            { "nodes": [{ "id": "a", "label": "A" }] },
+            { "nodes": [{ "id": "b", "label": "B" }] }
+        ],
+        "links": [{ "source": "a", "target": "b", "value": 50.0 }]
+    });
+    let comp_c = compile(
+        &two_page_doc(320.0, 200.0, wrap(sk_spec.clone()), wrap(sk_spec)).to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        extract_split_plan_for_test(&comp_c, 0, 1, "c", None, None)
+            .groups
+            .is_empty()
+    );
+
+    // (d) footballField Uniform+Bar (eligible) vs Diverging+Bar (ineligible, EVEN WHEN xLim clips
+    //     one diverging half leaving only 1 Rect!) vs Dumbbell (ineligible), plus varianceBridge (eligible).
+    let gh_target = wrap(json!({
+        "type": "groupedHorizontalBars",
+        "categories": ["DCF"],
+        "series": [
+            { "name": "Low", "values": [40.0] },
+            { "name": "High", "values": [80.0] }
+        ],
+        "xLim": [0.0, 100.0],
+        "showValues": false,
+        "legendLoc": "none"
+    }));
+    let comp_ff_uniform = compile(
+        &two_page_doc(
+            320.0,
+            200.0,
+            wrap(json!({
+                "type": "footballField",
+                "style": "bar",
+                "colorMode": "uniform",
+                "ranges": [{ "label": "DCF", "low": 40.0, "high": 80.0 }],
+                "xLim": [0.0, 100.0],
+                "showValues": false,
+                "legendLoc": "none"
+            })),
+            gh_target.clone(),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert_eq!(
+        extract_split_plan_for_test(&comp_ff_uniform, 0, 1, "c", None, None)
+            .groups
+            .len(),
+        1,
+        "footballField Uniform+Bar must be eligible"
+    );
+
+    // Diverging with xLim clipping the low half away -> still NonSplit!
+    let comp_ff_div_clipped = compile(
+        &two_page_doc(
+            320.0,
+            200.0,
+            wrap(json!({
+                "type": "footballField",
+                "style": "bar",
+                "colorMode": "diverging",
+                "ranges": [{ "label": "DCF", "low": -20.0, "midpoint": 0.0, "high": 80.0 }],
+                "xLim": [0.0, 100.0],
+                "showValues": false,
+                "legendLoc": "none"
+            })),
+            gh_target.clone(),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        extract_split_plan_for_test(&comp_ff_div_clipped, 0, 1, "c", None, None)
+            .groups
+            .is_empty(),
+        "footballField Diverging must remain NonSplit even when xLim clips one half down to 1 Rect"
+    );
+
+    let comp_ff_dumbbell = compile(
+        &two_page_doc(
+            320.0,
+            200.0,
+            wrap(json!({
+                "type": "footballField",
+                "style": "dumbbell",
+                "colorMode": "uniform",
+                "ranges": [{ "label": "DCF", "low": 40.0, "high": 80.0 }],
+                "xLim": [0.0, 100.0],
+                "showValues": false,
+                "legendLoc": "none"
+            })),
+            gh_target,
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert!(
+        extract_split_plan_for_test(&comp_ff_dumbbell, 0, 1, "c", None, None)
+            .groups
+            .is_empty(),
+        "footballField Dumbbell must remain NonSplit"
+    );
+
+    // varianceBridge BridgeStep -> stackedTimelineBars is eligible!
+    let comp_bridge = compile(
+        &two_page_doc(
+            320.0,
+            200.0,
+            wrap(json!({
+                "type": "varianceBridge",
+                "steps": [
+                    { "label": "Start", "kind": "total", "value": 80.0 },
+                    { "label": "End", "kind": "total", "value": 100.0 }
+                ],
+                "showValues": false,
+                "legendLoc": "none"
+            })),
+            wrap(json!({
+                "type": "stackedTimelineBars",
+                "categories": ["Start", "End"],
+                "series": [
+                    { "name": "S1", "values": [50.0, 60.0] },
+                    { "name": "S2", "values": [30.0, 40.0] }
+                ],
+                "showTotals": false,
+                "legendLoc": "none"
+            })),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    assert_eq!(
+        extract_split_plan_for_test(&comp_bridge, 0, 1, "c", None, None)
+            .groups
+            .len(),
+        2,
+        "varianceBridge BridgeStep must participate in Spec 8 Rect splitting"
+    );
+
+    // (e) Non-rect shapes deferred to Spec 9: pie, donut, lollipop, circle scatter -> 0 split groups.
+    let stacked_target = wrap(json!({
+        "type": "stackedTimelineBars",
+        "categories": ["A", "B"],
+        "series": [
+            { "name": "S1", "values": [30.0, 40.0] },
+            { "name": "S2", "values": [20.0, 10.0] }
+        ],
+        "showTotals": false,
+        "legendLoc": "none"
+    }));
+    for non_rect_spec in [
+        json!({
+            "type": "pie",
+            "slices": [{ "label": "A", "value": 50.0 }, { "label": "B", "value": 50.0 }],
+            "sliceLabels": "none",
+            "legendLoc": "none"
+        }),
+        json!({
+            "type": "donut",
+            "slices": [{ "label": "A", "value": 50.0 }, { "label": "B", "value": 50.0 }],
+            "sliceLabels": "none",
+            "legendLoc": "none"
+        }),
+        json!({
+            "type": "timelineBars",
+            "style": "lollipop",
+            "categories": ["A", "B"],
+            "values": [50.0, 50.0],
+            "showValues": false,
+            "legendLoc": "none"
+        }),
+    ] {
+        let comp_nr = compile(
+            &two_page_doc(320.0, 200.0, wrap(non_rect_spec), stacked_target.clone()).to_string(),
+            &fonts,
+            &images,
+        )
+        .unwrap();
+        assert!(
+            extract_split_plan_for_test(&comp_nr, 0, 1, "c", None, None)
+                .groups
+                .is_empty(),
+            "non-rect parent must be rejected by single_rect_prim gate (deferred to Spec 9)"
+        );
+    }
+
+    // All-or-nothing gate on children: bar -> multi-series scatter with Circle markers rejected!
+    let comp_circ_sc = compile(
+        &two_page_doc(
+            320.0,
+            200.0,
+            wrap(json!({
+                "type": "timelineBars",
+                "categories": ["Alpha", "Beta"],
+                "values": [50.0, 50.0],
+                "showValues": false,
+                "legendLoc": "none"
+            })),
+            wrap(json!({
+                "type": "scatter",
+                "legendLoc": "none",
+                "series": [
+                    { "name": "Alpha", "shape": "circle", "points": [{ "x": 1.0, "y": 2.0 }, { "x": 3.0, "y": 4.0 }] },
+                    { "name": "Beta", "shape": "square", "points": [{ "x": 2.0, "y": 3.0 }, { "x": 4.0, "y": 5.0 }] }
+                ]
+            })),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let plan_circ = extract_split_plan_for_test(&comp_circ_sc, 0, 1, "c", None, None);
+    assert_eq!(
+        plan_circ.groups.len(),
+        1,
+        "Circle series 'Alpha' must be rejected while Square series 'Beta' passes Spec 8 rect gate"
+    );
+
+    // Axis 2 mixed Square + Circle children under one parent: P1 has one Square child (S1) and
+    // one Circle child (S2) -> P1 must be rejected all-or-nothing with ZERO partial child claims,
+    // while pure-Square P2 (S1 + S3) splits cleanly!
+    let comp_mixed_sc = compile(
+        &two_page_doc(
+            320.0,
+            200.0,
+            wrap(json!({
+                "type": "timelineBars",
+                "categories": ["P1", "P2"],
+                "values": [50.0, 50.0],
+                "showValues": false,
+                "legendLoc": "none"
+            })),
+            wrap(json!({
+                "type": "scatter",
+                "legendLoc": "none",
+                "series": [
+                    {
+                        "name": "S1",
+                        "shape": "square",
+                        "points": [
+                            { "x": 1.0, "y": 2.0, "label": "P1" },
+                            { "x": 2.0, "y": 3.0, "label": "P2" }
+                        ]
+                    },
+                    {
+                        "name": "S2",
+                        "shape": "circle",
+                        "points": [
+                            { "x": 3.0, "y": 4.0, "label": "P1" }
+                        ]
+                    },
+                    {
+                        "name": "S3",
+                        "shape": "square",
+                        "points": [
+                            { "x": 4.0, "y": 5.0, "label": "P2" }
+                        ]
+                    }
+                ]
+            })),
+        )
+        .to_string(),
+        &fonts,
+        &images,
+    )
+    .unwrap();
+    let plan_mixed = extract_split_plan_for_test(&comp_mixed_sc, 0, 1, "c", None, None);
+    assert_eq!(
+        plan_mixed.groups.len(),
+        1,
+        "mixed Square+Circle parent 'P1' must be rejected while pure-Square 'P2' splits"
+    );
+    assert_eq!(
+        plan_mixed.groups[0].axis_mode,
+        crate::compiler::emit::raster::morph_chart_split::SplitAxisMode::Axis2SeriesExpansion
+    );
+    let crate::compiler::emit::raster::morph_chart_split::SplitGeometryPlan::Rect {
+        slices: p2_slices,
+        ..
+    } = &plan_mixed.groups[0].geometry;
+    assert_eq!(
+        p2_slices.len(),
+        2,
+        "P2 must split into both Square children"
+    );
+    assert_eq!(
+        plan_mixed.claimed_a.len(),
+        1,
+        "only pure-Square P2 parent bar may be claimed"
+    );
+    assert_eq!(
+        plan_mixed.claimed_b.len(),
+        2,
+        "zero partial child claims allowed from rejected mixed parent P1"
+    );
+    assert!(
+        !plan_mixed
+            .tracked_parent_a
+            .contains_key(&ChartTarget::Bar { category_index: 0 }),
+        "rejected mixed parent P1 must not appear in tracked_parent_a"
+    );
+    assert!(
+        plan_mixed
+            .tracked_parent_a
+            .contains_key(&ChartTarget::Bar { category_index: 1 }),
+        "accepted pure-Square parent P2 must appear in tracked_parent_a"
+    );
+    assert!(
+        !plan_mixed
+            .tracked_child_b
+            .contains_key(&ChartTarget::XyPoint {
+                series_index: 0,
+                point_index: 0,
+            }),
+        "P1's Square child (S1, pt 0) must NOT be partially claimed"
+    );
+    assert!(
+        plan_mixed
+            .tracked_child_b
+            .contains_key(&ChartTarget::XyPoint {
+                series_index: 0,
+                point_index: 1,
+            })
+            && plan_mixed
+                .tracked_child_b
+                .contains_key(&ChartTarget::XyPoint {
+                    series_index: 2,
+                    point_index: 0,
+                }),
+        "both P2 Square children (S1 pt 1 & S3 pt 0) must be tracked"
+    );
+
+    // (f) same_node == true skips Pass 2 completely and renders byte-exact resting output.
+    assert!(
+        extract_split_plan_for_test(&comp_bridge, 0, 0, "c", None, None)
+            .groups
+            .is_empty()
+    );
+    let mut sess_same = comp_bridge
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let rest = sess_same.render_frame(&page_id("p1"), None).unwrap();
+    let mid_same = sess_same
+        .render_transition(&page_id("p1"), &page_id("p1"), &morph_only_spec(0.5))
+        .unwrap();
+    assert_eq!(rest.pixels(), mid_same.pixels());
+}

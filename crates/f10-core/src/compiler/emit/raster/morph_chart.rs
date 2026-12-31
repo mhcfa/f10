@@ -42,6 +42,11 @@ use crate::compiler::emit::raster::morph::{
     lerp_premul_rgba_weighted, lerp_rect_edges_f64, scale_pixmap_by_weight_u32,
     scale_pixmap_premultiplied, union_bbox,
 };
+use crate::compiler::emit::raster::morph_chart_split::{
+    SplitDirection, SplitGeometryPlan, SplitMergePlan, SplitRenderCtx, TrackedLabelCtx,
+    paint_tracked_child_group, paint_tracked_parent_group, plan_chart_split_merge,
+    render_split_merge_group, render_split_treemap_card,
+};
 use crate::compiler::emit::raster::paint::{
     RenderTarget, circle_path, rounded_rect_path, solid_paint, transform_bbox_corners,
 };
@@ -65,8 +70,8 @@ const SEAM_EXIT_END: f64 = 0.08;
 const SEAM_ENTER_START: f64 = 0.92;
 const SEAM_TRACKED_EXIT_END: f64 = 0.14;
 const SEAM_TRACKED_ENTER_START: f64 = 0.86;
-const ANNOTATION_EXIT_END: f64 = 0.30;
-const ANNOTATION_ENTER_START: f64 = 0.70;
+pub(super) const ANNOTATION_EXIT_END: f64 = 0.30;
+pub(super) const ANNOTATION_ENTER_START: f64 = 0.70;
 const SEAM_EDGE_MATCH_EPS_PT: f64 = 1.0;
 
 /// Unmatched entering/exiting choreography mode for a `ChartGroup`.
@@ -83,15 +88,15 @@ enum UnmatchedGroupMode {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct MatchedSegmentRectPair {
-    cat_a: Option<usize>,
-    cat_b: Option<usize>,
-    paint_order_a: usize,
-    paint_order_b: usize,
+pub(super) struct MatchedSegmentRectPair {
+    pub(super) cat_a: Option<usize>,
+    pub(super) cat_b: Option<usize>,
+    pub(super) paint_order_a: usize,
+    pub(super) paint_order_b: usize,
     /// Page-space `[x0, y0, x1, y1]` on chart A.
-    edges_a: [f64; 4],
+    pub(super) edges_a: [f64; 4],
     /// Page-space `[x0, y0, x1, y1]` on chart B.
-    edges_b: [f64; 4],
+    pub(super) edges_b: [f64; 4],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -655,7 +660,7 @@ fn walk_partial_visible_override(
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum SemanticChartKey {
+pub(super) enum SemanticChartKey {
     ExactTarget(ChartTarget),
     SingleItem(String),
     SeriesItem(String, String),
@@ -672,7 +677,7 @@ enum SemanticChartKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum NormalizedChartPart {
+pub(super) enum NormalizedChartPart {
     PrimaryBody,
     LollipopStem,
     Stroke,
@@ -685,7 +690,7 @@ enum NormalizedChartPart {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ZOrderTier {
+pub(super) enum ZOrderTier {
     BandPrimaryBody,
     BandStroke,
     DataBackdropBody,
@@ -1779,10 +1784,10 @@ fn intersect_clip_rects(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     }
 }
 
-struct ExtractedTextLeaf<'a> {
-    text: &'a ChartText,
-    origin: ChartOrigin,
-    text_slot: usize,
+pub(super) struct ExtractedTextLeaf<'a> {
+    pub(super) text: &'a ChartText,
+    pub(super) origin: ChartOrigin,
+    pub(super) text_slot: usize,
 }
 
 enum ChromeLeafKind<'a> {
@@ -1806,37 +1811,37 @@ struct ExtractedChromeBlock<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct ExtractedGeomPrim<'a> {
-    prim: &'a ChartPrimitive,
-    origin: ChartOrigin,
+pub(super) struct ExtractedGeomPrim<'a> {
+    pub(super) prim: &'a ChartPrimitive,
+    pub(super) origin: ChartOrigin,
     anchor: Option<PageAnchor>,
 }
 
-struct LabelBlock<'a> {
-    leaves: Vec<ExtractedTextLeaf<'a>>,
+pub(super) struct LabelBlock<'a> {
+    pub(super) leaves: Vec<ExtractedTextLeaf<'a>>,
     anchor: Option<PageAnchor>,
-    opacity: f64,
+    pub(super) opacity: f64,
 }
 
-struct ChartGroup<'a> {
-    target: ChartTarget,
-    norm_part: NormalizedChartPart,
+pub(super) struct ChartGroup<'a> {
+    pub(super) target: ChartTarget,
+    pub(super) norm_part: NormalizedChartPart,
     unmatched_mode: UnmatchedGroupMode,
-    match_key: Option<(SemanticChartKey, NormalizedChartPart)>,
+    pub(super) match_key: Option<(SemanticChartKey, NormalizedChartPart)>,
     z_tier: ZOrderTier,
-    paint_order: usize,
-    clip_rect: Option<[f32; 4]>,
-    opacity: f64,
-    geoms: Vec<ExtractedGeomPrim<'a>>,
-    label_blocks: Vec<LabelBlock<'a>>,
+    pub(super) paint_order: usize,
+    pub(super) clip_rect: Option<[f32; 4]>,
+    pub(super) opacity: f64,
+    pub(super) geoms: Vec<ExtractedGeomPrim<'a>>,
+    pub(super) label_blocks: Vec<LabelBlock<'a>>,
 }
 
-struct ExtractedChartScene<'a> {
+pub(super) struct ExtractedChartScene<'a> {
     bg_chrome: Vec<ExtractedChromeBlock<'a>>,
     fg_chrome: Vec<ExtractedChromeBlock<'a>>,
-    groups: Vec<ChartGroup<'a>>,
-    matchable_index: IndexMap<(SemanticChartKey, NormalizedChartPart), usize>,
-    viewport_bbox: [f32; 4],
+    pub(super) groups: Vec<ChartGroup<'a>>,
+    pub(super) matchable_index: IndexMap<(SemanticChartKey, NormalizedChartPart), usize>,
+    pub(super) viewport_bbox: [f32; 4],
 }
 
 struct ExtractCtx<'a> {
@@ -2240,7 +2245,7 @@ fn extract_primitives<'a>(
 // Bounds & clip helpers
 // ============================================================================
 
-fn geom_prim_page_bbox(g: &ExtractedGeomPrim<'_>) -> Option<[f32; 4]> {
+pub(super) fn geom_prim_page_bbox(g: &ExtractedGeomPrim<'_>) -> Option<[f32; 4]> {
     let ox = g.origin.ox as f32;
     let oy = g.origin.oy as f32;
     let mut acc = BboxAccum::new();
@@ -2362,7 +2367,7 @@ fn include_text_leaf_bounds(
     }
 }
 
-fn label_block_bounds(
+pub(super) fn label_block_bounds(
     block: &LabelBlock<'_>,
     pre_shaped: &[Option<PreShapedChartText>],
 ) -> Option<([f32; 4], [f32; 4])> {
@@ -2374,7 +2379,7 @@ fn label_block_bounds(
     Some((tight.finish()?, paint.finish()?))
 }
 
-fn group_page_bbox(
+pub(super) fn group_page_bbox(
     group: &ChartGroup<'_>,
     pre_shaped: &[Option<PreShapedChartText>],
     include_anchors: bool,
@@ -2462,7 +2467,7 @@ fn chrome_layer_bbox(
     acc.finish()
 }
 
-fn with_optional_clip_rect<F>(
+pub(super) fn with_optional_clip_rect<F>(
     target: &mut RenderTarget<'_>,
     clip_rect: Option<[f32; 4]>,
     draw: F,
@@ -2485,7 +2490,7 @@ where
 }
 
 #[derive(Debug, Clone, Copy)]
-enum ResolvedGroupClip {
+pub(super) enum ResolvedGroupClip {
     Unclipped,
     ClippedOut,
     Rect([f32; 4]),
@@ -2576,7 +2581,7 @@ fn resolve_matched_group_clip(
 // Primitive leaf painting & Chrome cross-fade
 // ============================================================================
 
-fn paint_geom_with_origin(
+pub(super) fn paint_geom_with_origin(
     target: &mut RenderTarget<'_>,
     prim: &ChartPrimitive,
     origin: ChartOrigin,
@@ -2863,18 +2868,18 @@ fn paint_chrome_layer(
 // Unified path surface painter (fill + stroke + StrokeStyle cross-fade)
 // ============================================================================
 
-struct PathSurfaceStyle {
-    fill_a: Option<Rgba>,
-    stroke_a: Option<ChartStroke>,
-    op_a: f64,
-    fill_b: Option<Rgba>,
-    stroke_b: Option<ChartStroke>,
-    op_b: f64,
-    p_geom: f64,
-    p_color: f64,
+pub(super) struct PathSurfaceStyle {
+    pub(super) fill_a: Option<Rgba>,
+    pub(super) stroke_a: Option<ChartStroke>,
+    pub(super) op_a: f64,
+    pub(super) fill_b: Option<Rgba>,
+    pub(super) stroke_b: Option<ChartStroke>,
+    pub(super) op_b: f64,
+    pub(super) p_geom: f64,
+    pub(super) p_color: f64,
 }
 
-fn paint_morphed_path_surface(
+pub(super) fn paint_morphed_path_surface(
     target: &mut RenderTarget<'_>,
     base_scale: f32,
     path: &Path,
@@ -3280,7 +3285,7 @@ fn try_build_exact_verb_morphed_path(
 // Tier 1 primitive morphers + Spec 4 cross-kind centroid cross-fade fallback
 // ============================================================================
 
-fn shift_bbox(bbox: [f32; 4], dx: f64, dy: f64) -> [f32; 4] {
+pub(super) fn shift_bbox(bbox: [f32; 4], dx: f64, dy: f64) -> [f32; 4] {
     [
         (f64::from(bbox[0]) + dx) as f32,
         (f64::from(bbox[1]) + dy) as f32,
@@ -3289,14 +3294,14 @@ fn shift_bbox(bbox: [f32; 4], dx: f64, dy: f64) -> [f32; 4] {
     ]
 }
 
-struct PrimPairArgs<'a> {
-    base_scale: f32,
-    ga: ExtractedGeomPrim<'a>,
-    op_a: f64,
-    gb: ExtractedGeomPrim<'a>,
-    op_b: f64,
-    p_geom: f64,
-    p_color: f64,
+pub(super) struct PrimPairArgs<'a> {
+    pub(super) base_scale: f32,
+    pub(super) ga: ExtractedGeomPrim<'a>,
+    pub(super) op_a: f64,
+    pub(super) gb: ExtractedGeomPrim<'a>,
+    pub(super) op_b: f64,
+    pub(super) p_geom: f64,
+    pub(super) p_color: f64,
 }
 
 /// Cross-kind primitive fallback (`Rect <-> Circle`, `Rect <-> Path`, `Circle <-> Path`,
@@ -3516,7 +3521,7 @@ fn morph_closed_contour_pair(
     )
 }
 
-fn morph_rect_pair_with_horiz_override(
+pub(super) fn morph_rect_pair_with_horiz_override(
     target: &mut RenderTarget<'_>,
     args: &PrimPairArgs<'_>,
     horiz_override: Option<(f64, f64)>,
@@ -5571,6 +5576,8 @@ enum RenderItemKind {
     Exiting { idx_a: usize },
     Matched { idx_a: usize, idx_b: usize },
     Entering { idx_b: usize },
+    SplitMerge { split_idx: usize },
+    SplitTreemapCard { card_idx: usize },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -5665,15 +5672,18 @@ pub(super) fn render_chart_actor(
         &ambiguous_b,
     );
 
+    let mut matched_a: IndexSet<usize> = IndexSet::new();
     let mut matched_b: IndexSet<usize> = IndexSet::new();
     let mut render_items: Vec<RenderItem> =
         Vec::with_capacity(ext_a.groups.len() + ext_b.groups.len());
 
+    // Pass 1: exact 1:1 semantic key matching.
     for (idx_a, grp_a) in ext_a.groups.iter().enumerate() {
         if let Some(mk) = &grp_a.match_key
             && let Some(&idx_b) = ext_b.matchable_index.get(mk)
             && let Some(grp_b) = ext_b.groups.get(idx_b)
         {
+            matched_a.insert(idx_a);
             matched_b.insert(idx_b);
             render_items.push(RenderItem {
                 z_tier: grp_b.z_tier,
@@ -5681,7 +5691,94 @@ pub(super) fn render_chart_actor(
                 paint_order: grp_b.paint_order,
                 kind: RenderItemKind::Matched { idx_a, idx_b },
             });
-        } else {
+        }
+    }
+
+    // Pass 2: rectangular 1-to-N split & N-to-1 merge (skipped on same_node).
+    let split_plan = if same_node {
+        SplitMergePlan::empty()
+    } else {
+        plan_chart_split_merge(
+            &args.chart_a.spec,
+            &args.chart_b.spec,
+            &ext_a,
+            &ext_b,
+            &matched_a,
+            &matched_b,
+        )
+    };
+
+    for (split_idx, split_grp) in split_plan.groups.iter().enumerate() {
+        let parent_paint_order = match split_grp.direction {
+            SplitDirection::Split => ext_a
+                .groups
+                .get(split_grp.parent_group_idx)
+                .map_or(split_idx, |g| g.paint_order),
+            SplitDirection::Merge => ext_b
+                .groups
+                .get(split_grp.parent_group_idx)
+                .map_or(split_idx, |g| g.paint_order),
+        };
+        render_items.push(RenderItem {
+            z_tier: ZOrderTier::DataPrimaryBody,
+            phase: 1,
+            paint_order: parent_paint_order,
+            kind: RenderItemKind::SplitMerge { split_idx },
+        });
+    }
+
+    for (card_idx, card) in split_plan.treemap_cards.iter().enumerate() {
+        let card_paint_order = match card.direction {
+            SplitDirection::Split => ext_b
+                .groups
+                .get(card.card_group_idx)
+                .map_or(card_idx, |g| g.paint_order),
+            SplitDirection::Merge => ext_a
+                .groups
+                .get(card.card_group_idx)
+                .map_or(card_idx, |g| g.paint_order),
+        };
+        render_items.push(RenderItem {
+            z_tier: ZOrderTier::DataBackdropBody,
+            phase: 1,
+            paint_order: card_paint_order,
+            kind: RenderItemKind::SplitTreemapCard { card_idx },
+        });
+    }
+
+    let split_dir = split_plan.direction();
+    for &(idx_a, idx_b) in &split_plan.matched_companion_labels {
+        if let (Some(grp_a), Some(grp_b)) = (ext_a.groups.get(idx_a), ext_b.groups.get(idx_b)) {
+            let paint_order = match split_dir {
+                Some(SplitDirection::Split) => grp_a.paint_order,
+                Some(SplitDirection::Merge) | None => grp_b.paint_order,
+            };
+            render_items.push(RenderItem {
+                z_tier: ZOrderTier::DataLabel,
+                phase: 1,
+                paint_order,
+                kind: RenderItemKind::Matched { idx_a, idx_b },
+            });
+        }
+    }
+
+    for &(idx_a, idx_b) in &split_plan.matched_companion_backdrops {
+        if let (Some(grp_a), Some(grp_b)) = (ext_a.groups.get(idx_a), ext_b.groups.get(idx_b)) {
+            let paint_order = match split_dir {
+                Some(SplitDirection::Split) => grp_a.paint_order,
+                Some(SplitDirection::Merge) | None => grp_b.paint_order,
+            };
+            render_items.push(RenderItem {
+                z_tier: ZOrderTier::DataBackdrop,
+                phase: 1,
+                paint_order,
+                kind: RenderItemKind::Matched { idx_a, idx_b },
+            });
+        }
+    }
+
+    for (idx_a, grp_a) in ext_a.groups.iter().enumerate() {
+        if !matched_a.contains(&idx_a) && !split_plan.claimed_a.contains(&idx_a) {
             render_items.push(RenderItem {
                 z_tier: grp_a.z_tier,
                 phase: 0,
@@ -5692,7 +5789,7 @@ pub(super) fn render_chart_actor(
     }
 
     for (idx_b, grp_b) in ext_b.groups.iter().enumerate() {
-        if !matched_b.contains(&idx_b) {
+        if !matched_b.contains(&idx_b) && !split_plan.claimed_b.contains(&idx_b) {
             render_items.push(RenderItem {
                 z_tier: grp_b.z_tier,
                 phase: 1,
@@ -5706,8 +5803,12 @@ pub(super) fn render_chart_actor(
 
     let mut matched_segments: Vec<MatchedSegmentRectPair> = Vec::new();
     for item in &render_items {
-        let RenderItemKind::Matched { idx_a, idx_b } = item.kind else {
-            continue;
+        let (idx_a, idx_b) = match item.kind {
+            RenderItemKind::Matched { idx_a, idx_b } => (idx_a, idx_b),
+            RenderItemKind::Exiting { .. }
+            | RenderItemKind::Entering { .. }
+            | RenderItemKind::SplitMerge { .. }
+            | RenderItemKind::SplitTreemapCard { .. } => continue,
         };
         let (Some(grp_a), Some(grp_b)) = (ext_a.groups.get(idx_a), ext_b.groups.get(idx_b)) else {
             continue;
@@ -5771,13 +5872,83 @@ pub(super) fn render_chart_actor(
         }
     }
 
+    // Register Pass 2 split/merge StackedSegment slices into `matched_segments` for moving-seam
+    // StackCategory separator tracking (`0.86..1.0` Split / `0.0..0.14` Merge).
+    for split_grp in &split_plan.groups {
+        let SplitGeometryPlan::Rect { slices, .. } = &split_grp.geometry;
+        let (ext_one, ext_many) = match split_grp.direction {
+            SplitDirection::Split => (&ext_a, &ext_b),
+            SplitDirection::Merge => (&ext_b, &ext_a),
+        };
+        let Some(parent_grp) = ext_one.groups.get(split_grp.parent_group_idx) else {
+            continue;
+        };
+        for slice in slices {
+            let Some(child_grp) = ext_many.groups.get(slice.child_group_idx) else {
+                continue;
+            };
+            let category_index = match child_grp.target {
+                ChartTarget::StackedSegment { category_index, .. } => category_index,
+                ChartTarget::Bar { .. }
+                | ChartTarget::GroupedBar { .. }
+                | ChartTarget::StackCategory { .. }
+                | ChartTarget::BridgeStep { .. }
+                | ChartTarget::Series { .. }
+                | ChartTarget::Range { .. }
+                | ChartTarget::XyPoint { .. }
+                | ChartTarget::Slice { .. }
+                | ChartTarget::DonutCenter {}
+                | ChartTarget::Tile { .. }
+                | ChartTarget::TreemapGroup { .. }
+                | ChartTarget::SankeyStage { .. }
+                | ChartTarget::SankeyNode { .. }
+                | ChartTarget::SankeyLink { .. }
+                | ChartTarget::Mark { .. } => continue,
+            };
+            let s_edges = [
+                slice.start_rect.x0,
+                slice.start_rect.y0,
+                slice.start_rect.x1,
+                slice.start_rect.y1,
+            ];
+            let t_edges = [
+                slice.target_rect.x0,
+                slice.target_rect.y0,
+                slice.target_rect.x1,
+                slice.target_rect.y1,
+            ];
+            match split_grp.direction {
+                SplitDirection::Split => matched_segments.push(MatchedSegmentRectPair {
+                    cat_a: None,
+                    cat_b: Some(category_index),
+                    paint_order_a: parent_grp.paint_order,
+                    paint_order_b: child_grp.paint_order,
+                    edges_a: s_edges,
+                    edges_b: t_edges,
+                }),
+                SplitDirection::Merge => matched_segments.push(MatchedSegmentRectPair {
+                    cat_a: Some(category_index),
+                    cat_b: None,
+                    paint_order_a: child_grp.paint_order,
+                    paint_order_b: parent_grp.paint_order,
+                    edges_a: t_edges,
+                    edges_b: s_edges,
+                }),
+            }
+        }
+    }
+
     // Pre-plan 1:1 matched `(Backdrop, Label)` pairs sharing a `SemanticChartKey` before the tier
     // loop so `DataBackdrop`/`InlineMarkBackdrop` expand horizontally around live ticked labels
     // and reuse the `PlannedTickLabelBlock` during label rendering with zero duplicate work.
     let mut matched_label_by_key: IndexMap<&SemanticChartKey, (usize, usize)> = IndexMap::new();
     for item in &render_items {
-        let RenderItemKind::Matched { idx_a, idx_b } = item.kind else {
-            continue;
+        let (idx_a, idx_b) = match item.kind {
+            RenderItemKind::Matched { idx_a, idx_b } => (idx_a, idx_b),
+            RenderItemKind::Exiting { .. }
+            | RenderItemKind::Entering { .. }
+            | RenderItemKind::SplitMerge { .. }
+            | RenderItemKind::SplitTreemapCard { .. } => continue,
         };
         let (Some(grp_a), Some(grp_b)) = (ext_a.groups.get(idx_a), ext_b.groups.get(idx_b)) else {
             continue;
@@ -5796,12 +5967,15 @@ pub(super) fn render_chart_actor(
     let mut preplanned_labels: IndexMap<(usize, usize), LabelBlockPlan> = IndexMap::new();
 
     for item in &render_items {
-        let RenderItemKind::Matched {
-            idx_a: bd_idx_a,
-            idx_b: bd_idx_b,
-        } = item.kind
-        else {
-            continue;
+        let (bd_idx_a, bd_idx_b) = match item.kind {
+            RenderItemKind::Matched {
+                idx_a: bd_idx_a,
+                idx_b: bd_idx_b,
+            } => (bd_idx_a, bd_idx_b),
+            RenderItemKind::Exiting { .. }
+            | RenderItemKind::Entering { .. }
+            | RenderItemKind::SplitMerge { .. }
+            | RenderItemKind::SplitTreemapCard { .. } => continue,
         };
         let (Some(bd_a), Some(bd_b)) = (ext_a.groups.get(bd_idx_a), ext_b.groups.get(bd_idx_b))
         else {
@@ -5913,39 +6087,122 @@ pub(super) fn render_chart_actor(
 
         // Tiers 2..=9: Semantic data & mark layers in deterministic z-order with unsnapped
         // vertical motion for smooth gliding chart labels.
+        let split_ctx = SplitRenderCtx {
+            base_scale,
+            ext_a: &ext_a,
+            ext_b: &ext_b,
+            pre_a,
+            pre_b,
+            p_geom: p,
+            p_color: t_eff,
+        };
         t.with_page_transform(Transform::identity(), true, |ut| {
             for item in &render_items {
                 match item.kind {
                     RenderItemKind::Exiting { idx_a } => {
-                        if let Some(grp_a) = ext_a.groups.get(idx_a)
-                            && !paint_tracked_stack_separators(
+                        if let Some(grp_a) = ext_a.groups.get(idx_a) {
+                            let mut handled = paint_tracked_stack_separators(
                                 ut,
                                 grp_a,
                                 false,
                                 p,
                                 t_eff,
                                 &matched_segments,
-                            )?
-                        {
-                            let factors =
-                                resolve_unmatched_fade(grp_a.unmatched_mode, false, p, t_eff);
-                            paint_unmatched_group(ut, fonts, glyph_cache, grp_a, pre_a, factors)?;
+                            )?;
+                            if !handled {
+                                let mut tctx = TrackedLabelCtx {
+                                    fonts,
+                                    glyph_cache,
+                                    scene: &ext_a,
+                                    pre_shaped: pre_a,
+                                    p_geom: p,
+                                    p_color: t_eff,
+                                };
+                                handled = paint_tracked_child_group(
+                                    ut,
+                                    &mut tctx,
+                                    grp_a,
+                                    &split_plan.tracked_child_a,
+                                )?;
+                                if !handled {
+                                    handled = paint_tracked_parent_group(
+                                        ut,
+                                        &mut tctx,
+                                        grp_a,
+                                        &split_plan.tracked_parent_a,
+                                    )?;
+                                }
+                            }
+                            if !handled {
+                                let factors =
+                                    resolve_unmatched_fade(grp_a.unmatched_mode, false, p, t_eff);
+                                paint_unmatched_group(
+                                    ut,
+                                    fonts,
+                                    glyph_cache,
+                                    grp_a,
+                                    pre_a,
+                                    factors,
+                                )?;
+                            }
                         }
                     }
                     RenderItemKind::Entering { idx_b } => {
-                        if let Some(grp_b) = ext_b.groups.get(idx_b)
-                            && !paint_tracked_stack_separators(
+                        if let Some(grp_b) = ext_b.groups.get(idx_b) {
+                            let mut handled = paint_tracked_stack_separators(
                                 ut,
                                 grp_b,
                                 true,
                                 p,
                                 t_eff,
                                 &matched_segments,
-                            )?
-                        {
-                            let factors =
-                                resolve_unmatched_fade(grp_b.unmatched_mode, true, p, t_eff);
-                            paint_unmatched_group(ut, fonts, glyph_cache, grp_b, pre_b, factors)?;
+                            )?;
+                            if !handled {
+                                let mut tctx = TrackedLabelCtx {
+                                    fonts,
+                                    glyph_cache,
+                                    scene: &ext_b,
+                                    pre_shaped: pre_b,
+                                    p_geom: p,
+                                    p_color: t_eff,
+                                };
+                                handled = paint_tracked_child_group(
+                                    ut,
+                                    &mut tctx,
+                                    grp_b,
+                                    &split_plan.tracked_child_b,
+                                )?;
+                                if !handled {
+                                    handled = paint_tracked_parent_group(
+                                        ut,
+                                        &mut tctx,
+                                        grp_b,
+                                        &split_plan.tracked_parent_b,
+                                    )?;
+                                }
+                            }
+                            if !handled {
+                                let factors =
+                                    resolve_unmatched_fade(grp_b.unmatched_mode, true, p, t_eff);
+                                paint_unmatched_group(
+                                    ut,
+                                    fonts,
+                                    glyph_cache,
+                                    grp_b,
+                                    pre_b,
+                                    factors,
+                                )?;
+                            }
+                        }
+                    }
+                    RenderItemKind::SplitMerge { split_idx } => {
+                        if let Some(split_grp) = split_plan.groups.get(split_idx) {
+                            render_split_merge_group(ut, &split_ctx, split_grp)?;
+                        }
+                    }
+                    RenderItemKind::SplitTreemapCard { card_idx } => {
+                        if let Some(card) = split_plan.treemap_cards.get(card_idx) {
+                            render_split_treemap_card(ut, &split_ctx, card)?;
                         }
                     }
                     RenderItemKind::Matched { idx_a, idx_b } => {

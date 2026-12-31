@@ -118,6 +118,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     write_morph_pair_overrides_fixture(&fixtures_dir.join("morph_pair_overrides"), &fonts)?;
     #[cfg(feature = "raster")]
     write_morph_chart_ticking_fixture(&fixtures_dir.join("morph_chart_ticking"), &fonts)?;
+    #[cfg(feature = "raster")]
+    write_morph_chart_split_rect_fixture(&fixtures_dir.join("morph_chart_split_rect"), &fonts)?;
     write_failing_fixture(&fixtures_dir.join("failing"), &fonts)?;
     write_hero_overwrite_fixture(&fixtures_dir, &fonts, &photo_jpeg_exif6)?;
 
@@ -3050,6 +3052,498 @@ fn write_morph_chart_ticking_fixture(dir: &Path, fonts: &FontSet) -> Result<(), 
             from_state: None,
             to_state: None,
         };
+        let trans_json = serde_json::to_string(&trans_spec)?;
+        let frame = session.render_transition(&pa, &pb, &trans_spec)?;
+        let png = session.render_transition_png(&pa, &pb, &trans_spec)?;
+        fs::write(dir.join(format!("{name}.json")), &trans_json)?;
+        fs::write(dir.join(format!("{name}.rgba")), frame.pixels())?;
+        fs::write(dir.join(format!("{name}.png")), &png)?;
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "raster")]
+fn write_morph_chart_split_rect_fixture(dir: &Path, fonts: &FontSet) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(dir)?;
+    let mut themes = standard_themes();
+    let chart_theme = json!({
+        "fontRole": "sans",
+        "series": ["#2563eb", "#16a34a", "#f59e0b", "#dc2626"],
+        "actualColor": "#2563eb",
+        "forecastColor": "#93c5fd",
+        "positiveColor": "#16a34a",
+        "negativeColor": "#dc2626",
+        "mutedBarColor": "#94a3b8",
+        "axisColor": "#111827",
+        "gridColor": "#d1d5db",
+        "labelColor": "#111827",
+        "mutedLabelColor": "#6b7280",
+        "forecastZoneFill": "#f3f4f6",
+        "legendCardFill": "#ffffff",
+        "legendCardBorder": "#111827",
+        "calloutFill": "#f8fafc",
+        "referenceLineColor": "#dc2626",
+        "markerHaloColor": "#ffffff",
+        "compactThresholds": { "narrowWidth": 280.0, "shortHeight": 155.0 },
+        "minPlotSize": { "width": 50.0, "height": 30.0 },
+        "typography": {
+            "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+            "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+        }
+    });
+    if let Some(light) = themes.get_mut("light").and_then(Value::as_object_mut) {
+        light.insert("chart".to_owned(), chart_theme);
+    }
+
+    let split_a = json!({
+        "type": "page",
+        "id": "split-a",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "stacked-split",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "values": [100.0, 120.0, 90.0],
+                                "valueFmt": "${:,.0f}M",
+                                "yLim": [0.0, 180.0],
+                                "showValues": true,
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "grouped-div",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["A", "B"],
+                                "values": [60.0, 50.0],
+                                "yLim": [-60.0, 100.0],
+                                "showValues": true,
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tm-squarified",
+                            "spec": {
+                                "type": "treemap",
+                                "tileLabels": "name",
+                                "items": [
+                                    { "label": "US", "value": 120.0, "color": "#2563eb" },
+                                    { "label": "EU", "value": 80.0, "color": "#16a34a" }
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tm-columns",
+                            "spec": {
+                                "type": "treemap",
+                                "tileLabels": "name",
+                                "items": [
+                                    { "label": "North", "value": 110.0, "color": "#2563eb" },
+                                    { "label": "South", "value": 90.0, "color": "#f59e0b" }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let split_b = json!({
+        "type": "page",
+        "id": "split-b",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "stacked-split",
+                            "spec": {
+                                "type": "stackedTimelineBars",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "series": [
+                                    { "name": "Core", "values": [70.0, 60.0, 50.0], "color": "#2563eb" },
+                                    { "name": "Cloud", "values": [40.0, 35.0, 35.0], "color": "#16a34a" },
+                                    { "name": "Edge", "values": [30.0, 25.0, 25.0], "color": "#f59e0b" }
+                                ],
+                                "valueFmt": "${:,.0f}M",
+                                "yLim": [0.0, 180.0],
+                                "showTotals": true,
+                                "segmentLabels": "fit",
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "grouped-div",
+                            "spec": {
+                                "type": "groupedBars",
+                                "categories": ["A", "B"],
+                                "series": [
+                                    { "name": "Upside", "values": [60.0, 55.0], "color": "#2563eb" },
+                                    { "name": "Drag", "values": [-40.0, 25.0], "color": "#dc2626" }
+                                ],
+                                "yLim": [-60.0, 100.0],
+                                "showValues": true,
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tm-squarified",
+                            "spec": {
+                                "type": "groupedTreemap",
+                                "tiling": "squarified",
+                                "groupLabels": "name",
+                                "tileLabels": "name",
+                                "groups": [
+                                    {
+                                        "label": "US",
+                                        "color": "#2563eb",
+                                        "items": [
+                                            { "label": "SaaS", "value": 60.0 },
+                                            { "label": "Infra", "value": 35.0 },
+                                            { "label": "Ops", "value": 25.0 }
+                                        ]
+                                    },
+                                    {
+                                        "label": "EU",
+                                        "color": "#16a34a",
+                                        "items": [
+                                            { "label": "Core", "value": 50.0 },
+                                            { "label": "Pro", "value": 30.0 }
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 186.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 162.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "tm-columns",
+                            "spec": {
+                                "type": "groupedTreemap",
+                                "tiling": "columns",
+                                "groupLabels": "name",
+                                "showGroupTotals": true,
+                                "tileLabels": "name",
+                                "groups": [
+                                    {
+                                        "label": "North",
+                                        "color": "#2563eb",
+                                        "items": [
+                                            { "label": "A", "value": 65.0 },
+                                            { "label": "B", "value": 45.0 }
+                                        ]
+                                    },
+                                    {
+                                        "label": "South",
+                                        "color": "#f59e0b",
+                                        "items": [
+                                            { "label": "C", "value": 55.0 },
+                                            { "label": "D", "value": 35.0 }
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let axis2_a = json!({
+        "type": "page",
+        "id": "axis2-a",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 24.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 312.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "axis2-bars",
+                            "spec": {
+                                "type": "timelineBars",
+                                "categories": ["Enterprise", "SMB"],
+                                "values": [180.0, 120.0],
+                                "showValues": true,
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 24.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 312.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "axis2-tm",
+                            "spec": {
+                                "type": "treemap",
+                                "tileLabels": "name",
+                                "items": [
+                                    { "label": "Enterprise", "value": 180.0, "color": "#2563eb" },
+                                    { "label": "SMB", "value": 120.0, "color": "#16a34a" }
+                                ]
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let axis2_b = json!({
+        "type": "page",
+        "id": "axis2-b",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                {
+                    "inset": { "top": 24.0, "right": 0.0, "bottom": 0.0, "left": 12.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 312.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "axis2-bars",
+                            "spec": {
+                                "type": "stackedTimelineBars",
+                                "categories": ["Q1", "Q2", "Q3", "Q4"],
+                                "series": [
+                                    { "name": "Enterprise", "values": [40.0, 45.0, 45.0, 50.0], "color": "#2563eb" },
+                                    { "name": "SMB", "values": [25.0, 30.0, 30.0, 35.0], "color": "#16a34a" }
+                                ],
+                                "showTotals": false,
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 24.0, "right": 0.0, "bottom": 0.0, "left": 328.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 300.0,
+                        "height": 312.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "axis2-tm",
+                            "spec": {
+                                "type": "groupedBars",
+                                "categories": ["Q1", "Q2", "Q3"],
+                                "series": [
+                                    { "name": "Enterprise", "values": [55.0, 60.0, 65.0], "color": "#2563eb" },
+                                    { "name": "SMB", "values": [35.0, 40.0, 45.0], "color": "#16a34a" }
+                                ],
+                                "showValues": false,
+                                "legendLoc": "none"
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [split_a, split_b, axis2_a, axis2_b]
+    });
+    let spec_json = serde_json::to_string(&spec)?;
+    let empty_images = ImageAssets::new();
+    let compiled = compile(&spec_json, fonts, &empty_images)?;
+    if compiled.has_errors() {
+        return Err(format!(
+            "morph_chart_split_rect fixture produced hard diagnostics: {:?}",
+            compiled.diagnostics()
+        )
+        .into());
+    }
+    fs::write(dir.join("spec.json"), &spec_json)?;
+
+    let mut session = compiled.raster_session(&RasterOptions {
+        size: RasterSize::Canvas {
+            width: 640,
+            height: 360,
+        },
+    })?;
+
+    let dim_stacked = FrameState {
+        overrides: vec![TargetOverride {
+            target: FrameTarget::ChartRole {
+                id: "stacked-split".to_owned(),
+                role: ChartRole::Data,
+            },
+            opacity: Some(0.25),
+            transform: None,
+            wipe: None,
+            stroke_reveal: None,
+        }],
+        emphasis_boxes: Vec::new(),
+        spotlight: None,
+        camera: None,
+    };
+
+    let cases: [(&str, &str, &str, TransitionSpec); 5] = [
+        (
+            "split_axis1_mid",
+            "split-a",
+            "split-b",
+            TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        ),
+        (
+            "split_axis1_dimmed",
+            "split-a",
+            "split-b",
+            TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.25,
+                from_state: Some(dim_stacked.clone()),
+                to_state: Some(dim_stacked),
+            },
+        ),
+        (
+            "merge_axis1_rev",
+            "split-b",
+            "split-a",
+            TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        ),
+        (
+            "split_axis2_mid",
+            "axis2-a",
+            "axis2-b",
+            TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        ),
+        (
+            "merge_axis2_rev",
+            "axis2-b",
+            "axis2-a",
+            TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.5,
+                from_state: None,
+                to_state: None,
+            },
+        ),
+    ];
+
+    for (name, from_id, to_id, trans_spec) in cases {
+        let pa = PageSelector::Id(from_id.to_owned());
+        let pb = PageSelector::Id(to_id.to_owned());
         let trans_json = serde_json::to_string(&trans_spec)?;
         let frame = session.render_transition(&pa, &pb, &trans_spec)?;
         let png = session.render_transition_png(&pa, &pb, &trans_spec)?;
