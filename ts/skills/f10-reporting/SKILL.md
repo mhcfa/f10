@@ -20,8 +20,8 @@ Inspect full TypeScript signatures in `node_modules/f10-engine/dist/*.d.ts` and 
 - **Single ownership:** Put sizing, surfaces (`padding`, `fill`, `stroke`, `radius`, `clip`, `opacity`), `anchor`, and scoped `theme` on `box`. Put slot sizing and placement on parent containers; container `align`/`valign` align children inside that container, never itself inside its parent.
 - **Hermetic assets:** Supply fonts and images as raw `Uint8Array` buffers or Node-hydrated file/directory paths (`FontSet`, `ImageAssets`, or `BuiltDocument`), never base64 in `DocumentSpec` JSON. WASM performs zero OS font discovery or filesystem I/O.
 - **Two-stage errors:**
-  - Fail-fast `F10Error` (47 `ErrorCode`s = 43 core + 4 runtime, optional 0-based `astPath`) throws on lifecycle, builder/input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures. Node video operational failures throw `VideoError` (`7` codes, `references/video-and-storyboards.md`).
-  - Pass 3 collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`) across all pages on `CompiledDocument`. `emitPdf()`, `emitPptx()`, `emitPng()`, and `emitFrame()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders.
+  - Fail-fast `F10Error` (47 `ErrorCode`s = 43 core + 4 runtime, optional 0-based `astPath`; `references/diagnostics-and-cli.md`) throws on lifecycle, builder/input validation, Pass 1–2 ingest/binding, fatal Pass 3 `INVALID_CHART`, and Pass 4 audit/emit failures. Node video operational failures throw `VideoError` (`7` codes, `references/video-and-storyboards.md`).
+  - Pass 3 collects `Diagnostic` entries (8 `DiagnosticCode`s: 7 hard `error` codes plus advisory `warning` `CONNECTOR_COLLISION`, 1-based `page`; `references/diagnostics-and-cli.md`) across all pages on `CompiledDocument`. `emitPdf()`, `emitPptx()`, `emitPng()`, and `emitFrame()` reject hard errors (`EMIT_BLOCKED`) while allowing warnings; `emitDebugPdf()` always renders.
 
 ## Workflow
 
@@ -44,15 +44,15 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`/`.mjs`/`.cjs`/`.ts`/`.m
 - `f10 video check <slides> <storyboard> [-f text|json] [--font <path>...]`
 - `f10 video render <slides> <storyboard> -o <path> [--draft] [--srt <path>] [--vtt <path>] [--font <path>...]`
 - `f10 guide [--list] [topic]` (`layout`, `charts`, `themes`, `diagnostics`, `video`, `all`) and `f10 agent init [--dest <dir>] [-f|--force]`
-- Exit codes: `0` clean, warning-only, `--debug`, help/guide/init; `1` Pass 3 or video hard errors (`EMIT_BLOCKED`, `VIDEO_RENDER_BLOCKED`); `2` fail-fast `F10Error`, operational `VideoError`, CLI, input, or I/O error.
+- Exit codes: `0` clean, warning-only, `--debug`, help/version/guide/init; `1` Pass 3 or video hard errors (`EMIT_BLOCKED`, `VIDEO_RENDER_BLOCKED`); `2` fail-fast `F10Error`, operational `VideoError`, CLI, input, or I/O error.
 
 ## Core Contracts & Pitfalls
 
 - **Bound `row` children for wrapping:** In `row`, `auto` children measure unwrapped and emit `OVERFLOW` if wider than available space. Wrap fluid or multi-line children in `flex(weight, node)`, `box({ width })`, `box({ maxWidth })`, or `box({ height, aspect })`.
 - **Respect axis boundedness:** Passing an unbounded axis to size-requiring primitives (`chart`, `layer`, `rule`, `flex`, non-`start` `justify`, `fr` tracks, or doubly unbounded `image` / `aspect`-only `box`) emits `UNBOUNDED_SIZE` (`references/primitives-and-layout.md`).
-- **Distinguish `stretch` from explicit sizing:** `stretch` tightens unsized axes only. Explicit `width`/`height` receives loose bounds and emits `OVERFLOW` if oversized; `aspect`-only `box` fits without `OVERFLOW`; `maxWidth` caps `Tight` bounds while keeping them `Tight`.
+- **Distinguish `stretch` from explicit sizing:** `stretch` tightens unsized axes only, whereas explicit `width`/`height` receives loose bounds and emits `OVERFLOW` if oversized (`references/primitives-and-layout.md`).
 - **Treat `box.clip` as paint-time masking only:** `clip: true` masks rendering and PDF link rects without suppressing `OVERFLOW`. Only `image` `fit: "cover"` and explicit chart `yLim`/`xLim` clip without `OVERFLOW`.
-- **Put `diagram` corridor gutters inside `diagram.child`:** `diagram` reserves no extra space and checks connector/label `OVERFLOW` against `child` bounds. Put corridor `padding`, `gap`, `colGap`, or `vSpacer` inside `diagram.child`, not on an outer wrapper `box`.
+- **Put `diagram` corridor gutters inside `diagram.child`:** `diagram` reserves no extra space and checks connector/label `OVERFLOW` against `child` bounds, so place gutters inside `diagram.child` rather than on an outer wrapper `box` (`references/primitives-and-layout.md`).
 - **Know `diagram` vs SVG PPTX behavior:** `diagram` shapes text natively and exports editable PPTX vectors/text, whereas SVGs containing `<text>` rasterize to PNG in PPTX (`references/diagnostics-and-cli.md`).
 - **Rely on WYSIWYG text and strict JSON:** Core preserves casing and non-breaking spaces verbatim, rejects unknown JSON fields (`INVALID_JSON`), and rejects control characters everywhere except `\n` in inline text runs and multi-line chart display text (`references/tables-and-charts.md`).
 - **Track 1-based vs 0-based indices:** Page APIs (`Diagnostic.page`, `PageSummary.page`, `PageTargets.page`, `PageSelector`, `--page`) are 1-based. `astPath`, `nodeId`, `grid` `col`/`row`, `connectorLabel.segment`, `TABLE_FILL_CONFLICT`, and all chart/mark indices are 0-based.
@@ -65,4 +65,4 @@ Load only the references needed for the current task:
 - `references/tables-and-charts.md`: `table` styling and column solver, all 18 chart presets, categorical/XY marks, `ValueFormatSpec`, and `exhibit`.
 - `references/themes-assets-and-runtime.md`: `ThemeSpec` and helpers, bundled fonts, `FontSet`, `ImageAssets`, `BuiltDocument`, browser vs Node runtimes, and builder guards.
 - `references/diagnostics-and-cli.md`: `CompiledDocument` API (`targets()`, `emitPng()`, `emitFrame()`), layout maps, `DiagnosticCode`/`ErrorCode` catalogs, CLI flags, and PPTX export.
-- `references/video-and-storyboards.md`: `"f10-engine/video"` storyboards, canvas presets, `target` selectors, 7 motion actions, local WAV audio/music mastering, `.srt`/`.vtt` sidecars, diagnostics, `VideoError`, and `f10 video` CLI.
+- `references/video-and-storyboards.md`: `"f10-engine/video"` storyboards, canvas presets, `target` selectors, 7 motion actions, transitions (`fade`/`slide`/`morph`), local WAV audio/music mastering, `.srt`/`.vtt` sidecars, diagnostics, `VideoError`, and `f10 video` CLI.

@@ -11,7 +11,8 @@ Dispose every handle via `using compiled = compile(doc)` or `.dispose()` (callin
   - For PPTX readiness, check `summary.errorCount === 0` and uniform page sizes in `72..=4032pt` (`canEmitPdf` does not check PPTX limits).
 - **`targets(): DocumentTargets`:** Returns a cached, deep-frozen AST pre-order inventory across all pages, succeeding even when Pass 3 errors exist:
   - Each `PageTargets` lists 1-based `page`, `pageId?`, `size`, named `nodes`, and named inline `spans` (`SpanTargetInfo` with `ownerNodeId?`, `text`, and post-shaping per-line `rects`; `rects: []` for empty/whitespace-only spans).
-  - Composite `detail` on `chart`, `table`, and `list`: `chart` includes authored-order 16-variant `targets` with `hasShape`/`hasLabel`, treemap `layoutOrder`, and optional positive-area page-space `rect` (enclosing child rects on container targets; omitted on zero-primitive or `CHART_TOO_SMALL` entries); `table` includes header/body rows, columns, and physical `cells` (`colStart`/`colSpan`/`rect`); `list` lists DFS items.
+  - Composite `detail` on `chart`: authored-order 16-variant `targets` with `hasShape`/`hasLabel`, treemap `layoutOrder`, and optional positive-area page-space `rect` (enclosing child rects on containers; omitted on zero-primitive or `CHART_TOO_SMALL` entries).
+  - Composite `detail` on `table` and `list`: `table` includes header/body rows, columns, and physical `cells` (`colStart`/`colSpan`/`rect`); `list` lists DFS items.
   - Composite `detail` on `diagram` and `image`: `diagram` lists lexical `anchors`, `edge`/`bus` connectors, and labels; `image` reports `format`, and SVGs also emit pre-order unique `svgElements` (viewport-clipped `rect`) plus optional `duplicateSvgIds`.
 - **`toMarkdown(view = "layout", options?)`:** Accepts `{ pages?: PageSelector[], wrappers?: "collapsed" | "expanded" }`. Unknown keys or invalid `wrappers` throw `INVALID_JSON`; unsupported `view` throws `INVALID_VALUE`.
   - `PageSelector` accepts 1-based `u32` (`1..=4294967295`) or `Page.id` (deduplicated ascending). Malformed numbers (`0`, `-1`, `1.5`, `NaN`/`Infinity`, `> 4294967295`, `null`, objects) throw `INVALID_JSON`; out-of-range positive `u32`, `""`, or unknown IDs throw `INVALID_PAGE_SELECTOR`. `pages: []` returns only the 2-line document header.
@@ -22,7 +23,9 @@ Dispose every handle via `using compiled = compile(doc)` or `.dispose()` (callin
   - Preconditions check in order: `!hasPptxSupport()` -> `PPTX_EMIT_FAILED`; invalid `fontMap` (blank key/target, control char, `U+FFFE`/`U+FFFF`, case-insensitive duplicate keys) -> `INVALID_PPTX_OPTIONS`; `errorCount > 0` -> `EMIT_BLOCKED`; mixed page sizes or dimensions outside `72..=4032pt` -> `PPTX_EMIT_FAILED`.
 - **`emitPng(page: PageSelector, options?: RasterOptions)` / `emitFrame(page: PageSelector, options?: RasterOptions)`:** Stateless single-page rasterizers returning deterministic PNG bytes or opaque `#FFFFFF`-backed straight RGBA8 `RasterFrame` (`alpha === 255`).
   - `options.size` defaults to `{ type: "scale", scale: 2.0 }` (144 DPI); `{ type: "canvas", width, height }` uniformly `contain`-fits with `Page.fill`-matched mattes. Unknown keys or malformed/non-finite options or malformed `page` selectors throw `INVALID_JSON`.
-  - Preconditions check in order: `!hasRasterSupport()` -> `RASTER_EMIT_FAILED`; invalid `RasterOptions` (`scale <= 0` or `> 64`, edge `0` or `> 16384`, canvas `> 256 MiB`) -> `INVALID_RASTER_OPTIONS`; `errorCount > 0` -> `EMIT_BLOCKED`; out-of-range positive `u32`, `""`, or unknown `Page.id` -> `INVALID_PAGE_SELECTOR`; resolved frame `> 16384px` or `> 256 MiB` -> `RASTER_EMIT_FAILED`.
+  - Preconditions check in order:
+    1. `!hasRasterSupport()` -> `RASTER_EMIT_FAILED`, then invalid `RasterOptions` (`scale <= 0` or `> 64`, edge `0` or `> 16384`, canvas `> 256 MiB`) -> `INVALID_RASTER_OPTIONS`.
+    2. `errorCount > 0` -> `EMIT_BLOCKED`, then out-of-range `u32`, `""`, or unknown `Page.id` -> `INVALID_PAGE_SELECTOR`, then resolved frame `> 16384px` or `> 256 MiB` -> `RASTER_EMIT_FAILED`.
 
 ### Interpreting `toMarkdown("layout")` & `emitDebugPdf()`
 
@@ -31,7 +34,8 @@ Dispose every handle via `using compiled = compile(doc)` or `.dispose()` (callin
 - **`| overflow`:** Reports extents exceeding bounds by `>= 0.05pt` (non-geometric diagnostics such as `list` marker-gutter, `layer` inset, `rule` cross-axis, or `< 0.05pt` appear in `## Diagnostics` without `| overflow`).
 - **Key chart audit cues:**
   - Frame & scales: `plotBox` margins `(L T R B)` (omitted on `UNBOUNDED_SIZE` or `0x0` viewport), solved raw domains (`x`/`y`/`y2`, tagged `x(log10)`/`y(log10)` on log axes), `xTicks: <rendered>/<total>` (when `categoryTickStep` thins ticks), `compact(...)`, and `clipped`. Under `CHART_TOO_SMALL`, only `plotBox` margins, domains, and `compact(...)` emit.
-  - Preset details: `legend` (external row counts or corner `(overlaps series)`), `valLabels: <in>in/<out>out` (when inside-bar placement renders labels), `segLabels`, `endLabels` (`displaced`), `minBand`, `pie`/`donut` `r` & `sliceLabels`, `sankey` (`minLabelGap < 0` flags interior label overlap; `skipOcclusions` counts skip-stage ribbons behind intermediate bars), and `treemap` (`tiling: columns`, `groupTotals: <fitted>/<total>`, `<drawn>/<total> drawn`, `name-only` degradation, top-3 omitted labels).
+  - Cartesian & XY details: `legend` (external row counts or corner `(overlaps series)`), `valLabels: <in>in/<out>out` (when inside-bar placement renders labels), `segLabels`, `endLabels` (`displaced`), and `minBand`.
+  - Non-Cartesian details: `pie`/`donut` `r` & `sliceLabels`, `sankey` (`minLabelGap < 0` flags interior overlap; `skipOcclusions` counts ribbons behind intermediate bars), and `treemap` (`tiling: columns`, `groupTotals`, `<drawn>/<total> drawn`, `name-only`, top-3 omitted labels).
 - **Debug X-ray (`emitDebugPdf`):**
   - Marks slack (cyan hatch), containers/padding/tracks/chart `plotBox` guides, `diagram` scope frames/ports/`#<anchor>` pills, and diagnostic overlays (vector highlights mark colliding diagram segments/obstacles/labels/overlaps, while amber `!CONNECTOR_COLLISION` pills attach to diagnostic-bearing `diagram` or colliding label nodes).
   - If no single registered font covers ASCII `0x20..=0x7E`, status text and pills omit while vector overlays remain.
@@ -55,7 +59,7 @@ Use `isDiagnosticCode(value)`. Compiler diagnostics never set both `label` and `
   - **Sankey (`sankey`):** Checks node label AABBs against other node labels, bars, stage headers, and viewport bounds, plus stage header pairs, header-vs-bar hits, and header viewport exits.
   - Fix by enlarging the slot, setting `categoryTickStep`, adjusting `yLim`/`xLim`/`legendLoc`/`sizeLegendLoc`/`innerRadiusRatio`, shortening/disabling labels, or lowering chart typography.
 - **`CONNECTOR_COLLISION` (`warning`):** Post-routing `diagram` audit (`1e-3pt` tolerance) for segment-vs-obstacle, label-vs-obstacle, and label-vs-label hits (non-blocking for strict emit and CLI exit `0`).
-  - Excludes only proper enclosing ancestors, checks sibling connectors' labels, uses visible-line ink bounds for `text`, stops descending into painted cards, and appends an additive minimum corridor-clearance hint when a connector crosses an obstacle. Fix by widening gutters inside `diagram.child` or adjusting `port`, `bend`, `corridorRoute`, or label offsets.
+  - Excludes only proper enclosing ancestors, checks sibling connectors' labels, uses visible-line ink bounds for `text`, stops descending into painted cards, and appends a total minimum `corridorRoute(clearance)` threshold (`increase corridor clearance above <X>pt to clear`) when a `corridor` edge's outer lane crosses obstacles. Fix by widening gutters inside `diagram.child` or adjusting `port`, `bend`, `corridorRoute`, or label offsets.
 
 ## 3. Fail-Fast Errors (`F10Error` & 47 `ERROR_CODES`)
 
@@ -78,16 +82,15 @@ Runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`, `f10 video`
 ### Unwritten CLI Semantics
 
 - **Flag parsing:** Long `--flag=value` works; short flags attach values without stripping `=` (`-fjson`, `-oout.pdf`, `-p1` work; `-o=out.pdf` writes `=out.pdf`, `-p=1` looks up `"=1"`, `-f=json` fails). `--` ends options; duplicate single-value flags use last-one-wins. `-V`/`--version` is top-level only (rejects `-v`).
-- **Accepted `<input>` forms:**
-  - `-`: UTF-8 JSON stdin; relative paths resolve from `cwd` (`f10 video` allows `-` on at most one input).
-  - Files (relative paths resolve from `dirname(input)`): `.json` (case-insensitive) or `.js`/`.mjs`/`.cjs`/`.ts`/`.mts` (case-sensitive; `.cts`/`.jsx`/`.tsx` rejected) default-exporting a plain `DocumentSpec`/`BuiltDocument` (or storyboard) object or zero-arg sync/async factory.
-- **`--font <path>` (repeatable on `check`, `render`, `video check`, `video render`):** Resolves from `cwd` and auto-detects regular file vs directory (directories load top-level `.ttf`/`.otf`/`.ttc`/`.otc` regular files in non-recursive UTF-16 order).
-  - Empty directories throw `INVALID_FONT` and 0-byte regular files throw `EMPTY_FONT_DATA` (both exit `2`). Composes additively: `BuiltDocument.bundledLatin ?? true`, then `BuiltDocument.fonts`, then CLI `--font` in flag order.
+- **Input resolution & module case-sensitivity:**
+  - `-` reads UTF-8 JSON from stdin resolving relative paths from `cwd` (`f10 video` allows `-` on at most one input); file inputs resolve relative paths from `dirname(input)`.
+  - `.json` matches case-insensitively, whereas `.js`/`.mjs`/`.cjs`/`.ts`/`.mts` match case-sensitively (`.cts`/`.jsx`/`.tsx` rejected) and default-export a spec object or zero-arg sync/async factory.
+- **`--font <path>` composition & edge errors:** Resolves from `cwd` and auto-detects regular files vs directories (non-recursive UTF-16 order). Empty directories throw `INVALID_FONT` and 0-byte regular files throw `EMPTY_FONT_DATA` (both exit `2`), composing additively as `BuiltDocument.bundledLatin ?? true`, then `BuiltDocument.fonts`, then CLI `--font` in flag order.
 - **`--page <selector>` (`check -f layout` and `render --debug` only):** Leading `#` strips only the first `#` to force `Page.id` lookup (required for all-digit IDs like `#1`; bare `#` fails with `INVALID_PAGE_SELECTOR`). Bare ASCII digits parse as 1-based `u32`; other strings pass verbatim as `Page.id` without trimming or comma splitting.
-- **`f10 render` specifics:** `-f` defaults to `"pptx"` when `-o` ends with `.pptx` (case-insensitive), else `"pdf"`. `-o -` streams raw bytes to stdout and moves status to stderr. Buffers full output before creating missing parent directories. `--font-map <from=to>` (PPTX only) splits on the first `=`.
-- **`f10 video check` & `f10 video render`:** Run FFmpeg-free storyboard audits or FFmpeg-backed `.mp4` + `.srt`/`.vtt` renders; see `references/video-and-storyboards.md` for video CLI flags, env vars, and `VideoError` details.
-- **`f10 guide`:** Streams `SKILL.md`, `--list`, one topic (`layout`, `charts`, `themes`, `diagnostics`, `video`), or `all` (all 6 concatenated with `\n\n---\n\n`).
-- **`f10 agent init`:** Copies into `<dest>/.agents/skills/f10-reporting`, requires `--force` on non-empty/file/symlink targets, and refuses overlaps with the package root or packaged skill directory even under `--force` (exit `2`).
+- **`f10 render` specifics:** `-o -` streams raw bytes to stdout and moves status to stderr. Output buffers fully in memory before creating missing parent directories, and `--font-map <from=to>` (PPTX only) splits on the first `=`.
+- **`f10 video check` / `render`, `f10 guide` & `f10 agent init`:**
+  - See `references/video-and-storyboards.md` for `f10 video check`/`render` flags, `F10_FFMPEG_PATH`, and `VideoError`.
+  - `f10 guide all` emits all 6 concatenated skill files joined by `\n\n---\n\n`; `f10 agent init` refuses target overlaps with the package root or packaged skill directory even under `--force` (exit `2`).
 - **Exit codes:**
   - `0`: Help/version, `guide`, `agent init`, clean or warning-only `check`/`render`/`video check`/`video render`, or `--debug`.
   - `1`: Pass 3 hard `error` diagnostics (`check` across whole document even with `-p`, strict `render`), or video hard errors / `VIDEO_RENDER_BLOCKED`. `check` and `video check` still write the full report to `stdout` on exit `1`.

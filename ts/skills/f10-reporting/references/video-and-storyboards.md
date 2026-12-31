@@ -15,29 +15,32 @@ Author audio-driven narrated MP4 videos and `.srt`/`.vtt` sidecars from `f10` do
 
 - Assign a unique `PageSpec.id` to every animated page and match each `scene.pageId` to that ID (`UNKNOWN_PAGE_ID` if missing).
 - Attach page-unique `NodeSpec.id` and inline `span({ id })` values (`references/primitives-and-layout.md`) to targetable elements. Adding `id` values does not alter PDF or PPTX output bytes.
-- Unused named nodes on referenced pages populate `videoReport.unreferencedTargets`; advisory `UNREFERENCED_TARGET` warnings stay off unless `thresholds: { warnUnreferencedTargets: true }` is set. Named nodes matched by a non-final `transition: "morph"` (auto-matched, explicit `pairs` endpoints, or valid `exclude` IDs on whichever page(s) contain them) are counted as referenced (omitted from `unreferencedTargets`), while preempted shared IDs on the non-paired side stay unreferenced unless targeted elsewhere.
-- When targeting a `chart()` or `image()` leaf by `id`, pass `{ id }` alone and wrap externally (`box({ height }, chart(spec, { id }))`). Never combine `BoxWrapperOptions` with `id` on `chart()` or `image()`, because that places `id` on the outer `box` and hides leaf sub-targets.
+- Unused named nodes on referenced pages populate `videoReport.unreferencedTargets`; advisory `UNREFERENCED_TARGET` stays off unless `thresholds: { warnUnreferencedTargets: true }` is set.
+  - Non-final `morph` transitions count auto-matched IDs, explicit `pairs` endpoints, and valid `exclude` IDs as referenced; preempted shared IDs on the unpaired side remain unreferenced unless targeted elsewhere (see `### Morph Transitions`).
+- When targeting a `chart()` or `image()` leaf by `id`, pass leaf options only (`{ id, fit?, label? }`, without `BoxWrapperOptions`) and wrap externally (`box({ height }, chart(spec, { id }))`), because adding `BoxWrapperOptions` moves `id` onto the outer `box` and hides leaf sub-targets (`references/primitives-and-layout.md` Section 1).
 
 ## 2. Storyboard DSL, Canvas & Defaults
 
 Builders `storyboard(input)`, `scene(input)`, and `beat(input)` validate plain objects, allowed own keys, and finite numbers upfront, throwing `F10Error("INVALID_VALUE", ..., { astPath? })` and returning deep-frozen specs.
 
-- **Scene & beat fields:** `scene` accepts `{ id?, pageId, transition?, beats }`; `beat` accepts `{ id?, caption?, audioFile?, durationSec?, pauseAfter?, actions? }`. `audioFile` and `durationSec` are mutually exclusive (`F10Error("INVALID_VALUE")` upfront in both `beat()` and raw specs). `SceneTransitionInput` accepts `"cut"`, `"fade"`, `"morph"`, `{ type: "cut" }`, `{ type: "fade", durationSec? }`, `{ type: "slide", direction: "left" | "right" | "up" | "down", durationSec? }`, or `{ type: "morph", durationSec?, exclude?: readonly string[], pairs?: readonly { from: string; to: string }[] }`.
+- **Scene & beat fields:**
+  - `scene` accepts `{ id?, pageId, transition?, beats }`; `beat` accepts `{ id?, caption?, audioFile?, durationSec?, pauseAfter?, actions? }`. `audioFile` and `durationSec` are mutually exclusive (`F10Error("INVALID_VALUE")` upfront in both `beat()` and raw specs).
+  - `SceneTransitionInput` accepts `"cut"`, `"fade"`, `"morph"`, `{ type: "cut" }`, `{ type: "fade", durationSec? }`, `{ type: "slide", direction: "left" | "right" | "up" | "down", durationSec? }`, or `{ type: "morph", durationSec?, exclude?, pairs? }`.
 - **Beat timing & `activeDurationSec`:** Each beat's active window (`activeDurationSec`) comes from either its local `.wav` duration (`beat.audioFile`, resolved relative to `baseDir`) or explicit `beat.durationSec` (silent/music-backed beats). A pure pause beat (no `audioFile`, no `durationSec`, no non-empty `caption`, `pauseAfter > 0`) resolves to `activeDurationSec: 0`; a beat with non-empty `caption` lacking both `audioFile` and `durationSec` emits `MISSING_BEAT_DURATION`. Total beat duration (`activeDurationSec + pauseAfterSec`) must be `> 0` (`INVALID_BEAT_TIMING`).
 - **Duplicate `beat.id` & `beatKey`:** Duplicate `beat.id` and implicit-vs-explicit computed `beatKey` collisions (`scene-<si>.beat-<bi>`) throw `F10Error("INVALID_VALUE")` in `storyboard()` and emit `INVALID_BEAT_TIMING` on raw unbuilt specs in `checkVideo()` and `renderVideo()` before external audio I/O.
 - **Whole-video budget:** Optional `targetDurationSec` emits advisory `DURATION_BUDGET_EXCEEDED` when total duration exceeds it.
 
 ### `StoryboardDefaultsSpec` Defaults
 
-| Field                   | Default       |
-| :---------------------- | :------------ |
-| `beatPauseSec`          | `0.35`        |
-| `sceneEndPauseSec`      | `0.6`         |
-| `transitionDurationSec` | `0.35`        |
-| `dimOpacity`            | `0.25`        |
-| `releaseDurationSec`    | `0.25`        |
-| `emphasisColor`         | `"#0F766E"`   |
-| `emphasisWashColor`     | `"#F5C54259"` |
+| Field                   | Default                                  |
+| :---------------------- | :--------------------------------------- |
+| `beatPauseSec`          | `0.35`                                   |
+| `sceneEndPauseSec`      | `0.6`                                    |
+| `transitionDurationSec` | `0.35` (`fade`/`slide`), `0.6` (`morph`) |
+| `dimOpacity`            | `0.25`                                   |
+| `releaseDurationSec`    | `0.25`                                   |
+| `emphasisColor`         | `"#0F766E"`                              |
+| `emphasisWashColor`     | `"#F5C54259"`                            |
 
 ### Canvas Resolution, Page-Aspect Default & `VIDEO_PRESETS`
 
@@ -140,7 +143,8 @@ Call `compiled.targets()` (`references/diagnostics-and-cli.md`) to inspect exact
   - Same-beat node reuse, partial-`part` overlap, direct `sankeyNode`/`sankeyStage` re-entry, or zero unentered items emit `DUPLICATE_ENTRANCE`.
 - **Target exclusivity:** Passing `0` or `2+` of `target`, `targets`, or `rect` throws `F10Error("INVALID_VALUE")` for both built and raw specs. Empty `targets: []` is accepted by builders and emits `INCOMPATIBLE_ACTION_TARGET` in the resolver for both built and raw specs.
 - **`until` & release:** On `highlight`, `emphasisBox`, and `zoom`, `until: "nextBeat"` (default) releases over `defaults.releaseDurationSec` (`0.25s`) at the next beat start; `until: "sceneEnd"` holds until scene end.
-- **Fractional `at` / `untilAt`:** Supported on `highlight`, `emphasisBox`, and `zoom` (`at` in `[0, 1)`, `untilAt` in `(0, 1]`, `at < untilAt`), anchored to active beat duration (`activeDurationSec`—either `beat.audioFile` WAV duration or explicit `beat.durationSec > 0`). Rejects `0s` active duration (`INVALID_BEAT_TIMING`), and forbids combining `at`/`untilAt` with `delaySec`, or `untilAt` with `until` (`INVALID_VALUE`).
+- **Fractional `at` / `untilAt`:** Supported on `highlight`, `emphasisBox`, and `zoom` (`at` in `[0, 1)`, `untilAt` in `(0, 1]`, `at < untilAt`), anchored to active beat duration (`beat.audioFile` WAV length or explicit `beat.durationSec > 0`).
+  - Rejects `0s` active duration (`INVALID_BEAT_TIMING`) and forbids combining `at`/`untilAt` with `delaySec`, or `untilAt` with `until` (`INVALID_VALUE`).
 - **Conflicts & advisory timing warnings:** Same-beat `CONFLICTING_ACTION` is window-overlap-aware, allowing disjoint fractional windows (`A -> B -> A`). Attention starting before its target's entrance emits advisory `ATTENTION_BEFORE_ENTRANCE`; actions running past beat end or transition start emit advisory `ACTION_EXCEEDS_BEAT`.
 
 ### Entrances (4)
@@ -151,7 +155,8 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 - **`revealRows`:** Staggers `table`/`list` nodes, table rows, or `listItem` targets (`includeHeader: false`, `staggerSec: 0.06`, `durationSec: 0.35`, `8pt` travel, flat DFS order on `list`), advancing one stagger slot across `targets[]`.
 - **`revealChart`:** Animates chart `node`, any of the 15 data sub-targets (with `part` omitted), or `sankeyPath`, keeping `chrome` (axes, gridlines, legends, Sankey headers) visible from frame 0; rejects `chartRole`, `mark`, explicit `part`, and non-chart nodes (`INCOMPATIBLE_ACTION_TARGET`).
   - `order?: RevealChartOrder` (`"category" | "series"`): Valid only on whole-chart `groupedBars`, `groupedHorizontalBars`, `stackedTimelineBars`, and `stackedHorizontalBars` (every element in `targets[]` must qualify; `INCOMPATIBLE_ACTION_TARGET` otherwise).
-  - Multi-target `targets[]`: Staggers targets by `staggerSec` (defaulting to the first target's preset stagger; `0` concurrent), while each target retains its own preset defaults and auto-mark late-fade window. Explicit `staggerSec` and `durationSec` apply to both inter-target offsets and each target's internal items (except `sankeyPath` hops); use `targets[]` for atomic sub-targets, `sankeyPath` fan-outs, or parallel/same-preset charts, and use separate `revealChart` actions with `delaySec` when staggering heterogeneous whole charts.
+  - Multi-target `targets[]`: Staggers targets by `staggerSec` (defaulting to the first target's preset stagger; `0` concurrent) while each target keeps its own preset defaults and auto-mark late-fade window.
+  - Explicit `staggerSec` and `durationSec` apply to both inter-target offsets and each target's internal items (except `sankeyPath` hops); use `targets[]` for atomic sub-targets, `sankeyPath` fan-outs, or same-preset charts, and separate `revealChart` actions with `delaySec` for heterogeneous whole charts.
   - Auto-mark late-fade: Whole-chart `revealChart` hides and late-fades unowned `mark` overlays in the final 40% of its last item duration without extending beat length; marks with explicit entrances (`draw`/`reveal`) yield without `DUPLICATE_ENTRANCE`. Sub-target `revealChart` never owns marks.
   - `sankeyPath` hop cadence: Each unentered hop runs sequentially over `durationSec`, decoupled from `staggerSec`, so `targets: [pathA, pathB]` with `staggerSec: 0` fans out concurrently without collapsing link wipes to `0s`.
   - Per-preset defaults `(durationSec, staggerSec)` and choreography:
@@ -196,8 +201,9 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 ### Camera (`zoom`)
 
 - **Options & targets:** Pass mutually exclusive `target`, `targets[]` (union rect), or in-page `rect` (`x >= 0`, `y >= 0`, inside page bounds). Defaults to `paddingPt: 24` (`0` for exact framing), `maxZoom: 3.5` (range `(1, 64]`), and `durationSec: 0.6` (`>= 0`).
-  - Valid targets: `node`, `span`, `svgElement`, all 16 chart sub-targets (with `part` omitted), `sankeyPath`, `diagramAnchor`, `table*`, `listItem`, and `diagramConnectorLabel` with positive area. Explicit `ChartPart`, `chartRole`, `diagramConnector`, `diagramBusBranch`, missing/zero-area target rects (including `sankeyPath`s with no positive-area member rects), and out-of-page rects emit `INCOMPATIBLE_ACTION_TARGET`.
-- **Pre-framing & hard cuts (`durationSec: 0`):** On beat 0 (`delaySec: 0` or `at: 0`), pre-frames the incoming `slide`/`fade` transition at the target pose; later in a scene, performs an instant camera cut (including short final beats where release starts immediately).
+  - Valid targets: `node`, `span`, `svgElement`, all 16 chart sub-targets (with `part` omitted), `sankeyPath`, `diagramAnchor`, `table*`, `listItem`, and `diagramConnectorLabel` with positive area.
+  - Rejected targets (`INCOMPATIBLE_ACTION_TARGET`): explicit `ChartPart`, `chartRole`, `diagramConnector`, `diagramBusBranch`, missing or zero-area target rects (including `sankeyPath`s with no positive-area members), and out-of-page rects.
+- **Pre-framing & hard cuts (`durationSec: 0`):** On beat 0 (`delaySec: 0` or `at: 0`), pre-frames the incoming `slide`/`fade`/`morph` transition at the target pose (driving optical dolly interpolation on same-size `morph`); later in a scene, performs an instant camera cut (including short final beats where release starts immediately).
 - **Same-beat camera conflicts:** On the single camera track, disjoint fractional windows (`at`/`untilAt`) are valid in any array order. Overlapping windows, omitted `untilAt` before a later `at`, or `delaySec` alongside another `zoom` emit `CONFLICTING_ACTION`.
 - **Framing & continuity:** Framing expands to canvas aspect ratio (e.g., zoomed portrait pages fill widescreen width) and composes with `highlight` spotlights and `emphasisBox`.
   - Abutting cross-beat (`until: "nextBeat"` + `delaySec: 0`, `untilAt: 1` + `pauseAfter: 0` + `at: 0`, or `until: "sceneEnd"` -> next `zoom`) and intra-beat (`untilAt === at`) handoffs pan directly `A -> B` without bounce; gapped `untilAt` releases to full page mid-beat.
@@ -206,11 +212,31 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 
 - `fade`, `slide`, and `morph` consume the final beat's `pauseAfter`; `pauseAfter < transitionDurationSec` fails with `INVALID_TRANSITION_DURATION`.
 - **Duration defaults:** When `transition.durationSec` is omitted, `fade` and `slide` resolve to `defaults.transitionDurationSec ?? 0.35s`, while `morph` resolves to `defaults.transitionDurationSec ?? 0.6s` (aligned with `defaults.sceneEndPauseSec: 0.6s` so `transition: "morph"` shorthand works out of the box).
-- **`morph` matching, `exclude`/`pairs` overrides & audit semantics:** Matches 1:1 page-unique `NodeSpec.id` targets across consecutive slides under strict 3-step precedence (`explicit pairs > automatic same-ID > diagram-scoped anchor/label`), animating `box`, `image`, `text`, `rule`, `chart`, and `diagram` directly in page-point space with View-Transition fallback on remaining shapes, and falling back to `fade` when zero painted matched nodes are active.
-  - **`exclude?: readonly string[]`:** Opts specific `NodeSpec.id`s out of automatic same-ID and diagram-scoped matching (node-only: excluding a `box` or `diagram` container does not exclude independently matched descendants, though excluding a `diagram` skips unnamed anchor/label pairing). Each ID must be non-empty, unique, disjoint from `pairs`, and exist on the outgoing or incoming page (`UNKNOWN_TARGET` if missing on both; one-sided named diagram anchors/labels are allowed).
-  - **`pairs?: readonly { from: string; to: string }[]`:** Explicitly pairs `from` (on the outgoing page) to `to` (on the incoming page), preempting automatic same-ID matching on both endpoints without requiring `exclude`. Duplicate `from` or duplicate `to` IDs, empty/whitespace/control-char IDs, and `exclude ∩ pairs` conflicts fail fast with `F10Error("INVALID_VALUE")` (self-pairs, symmetric swaps, chains, and cycles are valid); missing endpoints emit `UNKNOWN_TARGET`. Empty `exclude: []`/`pairs: []` canonicalize away cleanly.
-  - **Static audit:** Emits advisory `MORPH_NO_MATCHED_TARGETS` when zero effective matches remain (suppressed when `pairs` already failed `UNKNOWN_TARGET`) and advisory `MORPH_TARGET_HIDDEN_ON_ENTRY` in `to_page` AST pre-order when the destination slide places an entrance on a matched target, ancestor/subtree, or composite sub-targets (skipped for excluded/preempted nodes; cross-ID messages format `"fromId" -> "toId"`). Attention-only actions (`highlight`, `emphasisBox`, `zoom`) remain warning-free.
-- The final scene always resolves to `cut` (so a final-scene `morph` produces zero transition frames and does not suppress `UNREFERENCED_TARGET`). `until: "sceneEnd"` states (`zoom`, `highlight`, `emphasisBox`) persist across outgoing `fade`/`slide`/`morph` transitions, while `until: "nextBeat"` and `untilAt` releases finish before transition start.
+- The final scene always resolves to `cut` (so a final-scene `morph` produces zero transition frames and does not suppress `UNREFERENCED_TARGET`).
+- `until: "sceneEnd"` states (`zoom`, `highlight`, `emphasisBox`) persist across outgoing `fade`/`slide`/`morph` transitions, while `until: "nextBeat"` and `untilAt` releases finish before transition start.
+
+### Morph Transitions
+
+`transition: "morph"` or `{ type: "morph", durationSec?, exclude?, pairs? }` animates matched actors directly in page-point space across consecutive slides, falling back to `fade` when zero painted matched nodes are active.
+
+- **Matching precedence & `exclude`/`pairs` overrides:**
+  - Steps 1–2 match 1:1 page-unique `NodeSpec.id` targets (`explicit pairs > automatic same-ID`); Step 3 runs only on same-size matched `diagram` pairs to auto-pair unclaimed `box.anchor` and matched connector-label nodes (unnamed or cross-ID named).
+  - `exclude?: readonly string[]` opts specific `NodeSpec.id`s out of automatic same-ID and diagram-scoped matching. Exclusion is node-only (excluding a `box` or `diagram` container does not exclude independently matched descendants, though excluding a `diagram` skips all Step 3 diagram-scoped anchor/label pairing). Each ID must be non-empty, unique, disjoint from `pairs`, and present on at least one side (`UNKNOWN_TARGET` if missing on both).
+  - `pairs?: readonly { from: string; to: string }[]` pairs outgoing `from` to incoming `to`, preempting automatic same-ID matching on both endpoints without needing `exclude` (self-pairs, swaps, chains, and cycles are valid). Duplicate `from`/`to`, invalid IDs, or `exclude ∩ pairs` conflicts fail fast with `F10Error("INVALID_VALUE")`; missing endpoints emit `UNKNOWN_TARGET`; empty arrays canonicalize away.
+- **Semantic chart morphing (all 18 presets & 11 marks):**
+  - Cross-page chart items match by unique authored semantic key (category/label/series/`nodeId`/mark `(kind, label)`) rather than positional index; duplicate keys on either slide and unlabeled `scatter`/`bubble` points exit and enter instead of morphing.
+  - Closed-contour morphing interpolates single-subpath closed shapes (`Rect`, `Circle`, `Polygon`, closed `Path`) across chart families; 2-subpath hollow donut rings cross-fade in 1:1 morphs.
+  - 1-to-N split and N-to-1 merge activates between `OneLevel` (`timelineBars`, `horizontalBars`, `varianceBridge`, `treemap`, `pie`, `donut`, uniform-bar `footballField`, 1-series `scatter`/`bubble`) and `TwoLevel` (`stacked*Bars`, `grouped*Bars`, `groupedTreemap`, multi-series `scatter`/`bubble`) presets; `multiScenarioLines`, `stackedArea`, `xyLines`, `sankey`, and diverging/dumbbell `footballField` never split or merge.
+  - Split/merge pairs first on unique parent group key (category, treemap group, or multi-series XY series), falling back chart-wide to series/item keys only when parent-group matching yields zero groups; hollow donut rings split into `N >= 2` annular sub-wedges and keep a hole-preserving fallback at `N == 1`.
+  - Live numeric data-label ticking interpolates computed chart value labels when `prefix`, `suffix`, `separator`, `ValueFormatSpec`, and sign mode match (capping decimals at `max(decA, decB)`), silently falling back to cross-fade on incompatible formats or missing font glyphs.
+- **Semantic diagram morphing:**
+  - Cross-page `edge` connectors pair on unique ordered `(from.anchor, to.anchor)`, `bus` connectors on unique `from.anchor`, and `bus` branches on unique `branch.to.anchor`; duplicate connector keys exit and enter.
+- **Optical dolly & silent View-Transition fallbacks:**
+  - Same-size `morph` smoothly interpolates `zoom` camera poses using optical dolly interpolation (including beat-0 `durationSec: 0` pre-framing).
+  - Matched actors fall back silently from page-point vector morphing to View-Transition compositing on differing page sizes, non-pure-translation endpoint scales, partial `draw`/stroke reveals, mismatched node kinds, `image` asset swaps / `fill <-> cover|contain` fit changes / active `svgElement` overrides, `chart` partial visible non-opacity overrides (pure opacity/`highlight` overrides stay vector), and `stack`/`row`/`grid`/`layer`/`list`/`table` nodes (unless elided as unpainted layout wrappers).
+- **Static audit:**
+  - Emits advisory `MORPH_NO_MATCHED_TARGETS` when zero effective matches remain after `pairs`/`exclude` (suppressed when `pairs` already failed `UNKNOWN_TARGET`).
+  - Emits advisory `MORPH_TARGET_HIDDEN_ON_ENTRY` in `to_page` AST pre-order when the destination slide puts an entrance on a matched target, ancestor/subtree, or composite sub-targets (skipped for excluded/preempted nodes; cross-ID messages format `"fromId" -> "toId"`). Attention-only actions (`highlight`, `emphasisBox`, `zoom`) remain warning-free.
 
 ## 5. Beat Audio, External WAV Prep & Mastering
 
@@ -218,7 +244,7 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 
 - **Per-beat `.wav` loading (`beat.audioFile`):**
   - Paths resolve relative to `baseDir` (`dirname(storyboard)` in CLI, `process.cwd()` for stdin/default). Missing paths, directories, and non-regular files throw `VideoError("AUDIO_FILE_NOT_FOUND")` carrying `beatKey`.
-  - Validated strictly via pure-TS RIFF/WAVE parsing (PCM 16/24/32-bit or IEEE float32, 1 or 2 channels, `8_000..=192_000 Hz`; rejects corrupt headers, streaming sentinels, and non-finite float32 samples with `VideoError("INVALID_WAV")` carrying `beatKey`). Repeated `audioFile` paths within one storyboard deduplicate disk reads and parses deterministically.
+  - Validated via pure-TS RIFF/WAVE parsing (PCM 16/24/32-bit or IEEE float32, 1 or 2 channels, `8_000..=192_000 Hz`; rejects corrupt headers, streaming sentinels, and non-finite float32 samples with `VideoError("INVALID_WAV")` carrying `beatKey`). Repeated `audioFile` paths within one storyboard deduplicate disk reads and parses deterministically.
   - Beat WAV bytes pass through WYSIWYG without silence trimming, per-clip RMS leveling, or intermediate PCM16 re-encoding.
 - **Preparing external TTS or recorded clips:**
   - Convert `.mp3`/`.m4a` or wrap raw headerless PCM (such as Gemini `24 kHz` mono `s16le`) into `.wav` before passing to `beat.audioFile`, and optionally trim dead air if your external TTS provider pads leading/trailing silence:
@@ -247,12 +273,14 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 - **Shared `BuiltDocument` & symmetric preflight gating:**
   - Both `checkVideo()` and `renderVideo()` hydrate `BuiltDocument` (`assets`, `fonts`, `bundledLatin`) relative to `baseDir ?? process.cwd()`, rejecting non-empty `assets` + `options.images` or non-empty `fonts`/explicit `bundledLatin` + `options.fonts` (`INVALID_VALUE`).
   - Both run spatial and static storyboard validation before any external audio file I/O (`storyboard.music` readability and `beat.audioFile` loading). When spatial or static errors exist, external audio I/O is skipped, both `audio` and `musicPath` are omitted from `VideoCheckResult`, and unloaded `audioFile` beats never emit false `MISSING_BEAT_DURATION`.
-- **`checkVideo(docOrCompiled, storyboard, options?)`:** Runs FFmpeg-free, network-free spatial, beat-WAV/music readability, and CFR timeline audits. Accepts `DocumentInput | CompiledDocument` (reusing caller-owned `CompiledDocument` without disposing; rejects `fonts`/`images` options with it) and returns `captionCues`, optional `audio` (`clips`, `beatDurations`, `stats`), optional `musicPath`, and `videoReport` (`formatVideoAuditText()`, labeling audio beats as `audio` and timed beats as `duration`).
+- **`checkVideo(docOrCompiled, storyboard, options?)`:**
+  - Runs FFmpeg-free, network-free spatial, beat-WAV/music readability, and CFR timeline audits; accepts `DocumentInput | CompiledDocument` (reusing caller-owned `CompiledDocument` without disposing; rejects `fonts`/`images` options with it).
+  - Returns `hasErrors`, `spatialSummary`, `spatialDiagnostics`, `videoReport` (`formatVideoAuditText()`, labeling audio beats as `audio` and timed beats as `duration`), and optional `captionCues` (omitted when spatial, static, or timing errors block timeline resolution), `audio` (`clips`, `beatDurations`, `stats`), and `musicPath`.
 - **`renderVideo(documentInput, storyboard, options)`:**
   - Requires raw `DocumentSpec` or `BuiltDocument` (rejects `CompiledDocument` with `INVALID_VALUE`), rejects colliding or directory `outputPath`/`srtPath`/`vttPath`, and throws `VideoError("VIDEO_RENDER_BLOCKED")` before external audio I/O on spatial or static storyboard errors and before FFmpeg on timing errors.
   - Rasterizes across worker threads (`workers: 4`, `maxInFlight: 8`) and emits BT.709 H.264/AAC CFR `.mp4` (`+faststart`; `quality: "draft"` uses ultrafast CRF 23).
 - **`f10 video check` & `f10 video render` CLI:**
-  - Accept `.json`, `-` (stdin on at most one input), or `.js`/`.mjs`/`.cjs`/`.ts`/`.mts` modules; repeatable `--font <path>` composes additively after `BuiltDocument.fonts`.
+  - Shares input resolution (`-` on at most one input) and repeatable `--font <path>` composition with `f10 check`/`render` (`references/diagnostics-and-cli.md` Section 4).
   - `render` rejects `-` on `-o`/`--srt`/`--vtt` and colliding output paths, resolves `F10_FFMPEG_PATH` from `cwd` when containing `/` or `\` (else `PATH`), and writes status to `stdout` with throttled progress (`200ms` TTY / `2000ms` non-TTY) to `stderr`.
 
 ### 20 `VIDEO_AUDIT_DIAGNOSTIC_CODES` (`isVideoAuditDiagnosticCode`)
@@ -264,7 +292,7 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 - **Advisory warnings (8, non-blocking, CLI exit `0`):**
   - `UNREFERENCED_TARGET` (opt-in via `thresholds: { warnUnreferencedTargets: true }`; `report.unreferencedTargets` is always populated).
   - `HIGH_SPEECH_PACE` (measures `captionText` against `activeDurationSec`; default `> 190` WPM / `> 320` CJK CPM), `LONG_STATIC_HOLD` (default `> 8.0s`), `DURATION_BUDGET_EXCEEDED`, `ACTION_EXCEEDS_BEAT`, `ATTENTION_BEFORE_ENTRANCE`.
-  - `MORPH_NO_MATCHED_TARGETS` (non-final `morph` transition shares zero `NodeSpec.id` targets and falls back to `fade`), `MORPH_TARGET_HIDDEN_ON_ENTRY` (destination slide owns an entrance on a morph-matched node, ancestor/subtree, or composite sub-targets).
+  - `MORPH_NO_MATCHED_TARGETS` (non-final `morph` has zero effective matched targets after `pairs`/`exclude` and falls back to `fade`; suppressed when `pairs` failed `UNKNOWN_TARGET`), `MORPH_TARGET_HIDDEN_ON_ENTRY` (destination slide owns an entrance on a morph-matched node, ancestor/subtree, or composite sub-targets).
 
 ### 7 `VIDEO_ERROR_CODES` (`VideoError`, `isVideoError`, `isVideoErrorCode`)
 

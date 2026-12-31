@@ -6,10 +6,16 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 
 ### `Maybe<T>` Compaction & Canonical Unions
 
-- **`Maybe<T> = T | null | undefined | false`:** Structural builder arrays (`document.pages`, container `children`, `diagram.connectors`, `bus.branches`, array-form connector `labels`, `list`/`table` arrays, inline `runs`, chart builder item/series/mark arrays) and optional single-node slots (`page.root`, `box.child`, `exhibit.{title,subtitle,source}`) drop falsy placeholders while keeping `""` in inline runs.
-- **Non-compacted inputs:** Required single-node slots (`diagram.child`, `connectorLabel.node`), single-item `labels` (`labels: null | false` throws `INVALID_VALUE`), track/gradient/metadata/theme arrays, raw canonical `ChartSpec` arrays passed to `chart(spec)`, and chart data arrays (`null` in sparse line arrays marks a data gap) do not compact.
+- **`Maybe<T> = T | null | undefined | false`:**
+  - Structural builder arrays (`document.pages`, container `children`, `diagram.connectors`, `bus.branches`, array-form connector `labels`, `list`/`table` arrays, inline `runs`, chart item/series/mark arrays) drop falsy placeholders.
+  - Optional single-node slots (`page.root`, `box.child`, `exhibit.{title,subtitle,source}`) also drop falsy placeholders, while `""` stays preserved inside inline runs.
+- **Non-compacted inputs:**
+  - Required single-node slots (`diagram.child`, `connectorLabel.node`) and single-item `labels` (`labels: null | false` throws `INVALID_VALUE`) do not compact.
+  - Track, gradient, metadata, and theme arrays, raw canonical `ChartSpec` arrays passed to `chart(spec)`, and chart data arrays (`null` marks a line gap) do not compact.
 - **Tagged unions:** All 20 tagged unions use `{ type: "<camelCase>", ... }` with zero extra keys on empty tags (`deny_unknown_fields`).
-- **Omitted defaults:** Spacing/radius/inset default to `0pt`, fill/stroke to absent, `clip: false`, `opacity: 1.0`, alignment/justify to `"start"`, stroke style to `"solid"`, slot size to `"auto"`, `colSpan`/`rowSpan: 1`, arrows to `"none"`, edge route to `"straight"`, bend to `ratioBend(0.5)`, and `at: 0.5`. Both `connectorLabel()` and object-form labels lower `offset?: Partial<OffsetSpec>` to `{ x, y }` (`0` defaults).
+- **Omitted defaults:**
+  - Layout surfaces: spacing, `radius`, and `inset` default to `0pt`, `fill`/`stroke` omit, `clip: false`, `opacity: 1.0`, `align`/`valign`/`justify` default to `"start"`, stroke `style` defaults to `"solid"`, slot size defaults to `"auto"`, and `colSpan`/`rowSpan` default to `1`.
+  - Connectors: arrows default to `"none"`, edge `route` defaults to `"straight"`, `bend` defaults to `ratioBend(0.5)`, `at` defaults to `0.5`, and `connectorLabel()` or object-form labels lower `offset?: Partial<OffsetSpec>` with `0` defaults.
 
 ### Shorthands & Constructors
 
@@ -22,7 +28,9 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 | `AxisLimitsInput` | `[min, max]` \| `{ min, max }`                                    | `{ min, max }` (`f64`-finite)                 |
 
 - **`CellFillInput`:** Never pass `"none"` for a transparent fill (`"none"` resolves as a color token). Pass `null` or `noFill()` in TS builders, or `{ type: "none" }` in raw JSON. `noFill()` is valid only on `table` cells, never for `FillSpec`.
-- **`BoxStrokeInput`:** Accepts `{ weight, color, style: undefined }` (omitting `style`) and omits `stroke` for `{}` or all-`undefined` per-side keys. Rejects mixed uniform/per-side keys, unknown own keys, or missing/`undefined` uniform `weight`/`color` with `F10Error("INVALID_BOX_STROKE")`; non-finite `weight` throws `INVALID_VALUE`.
+- **`BoxStrokeInput`:** Accepts `{ weight, color, style: undefined }` (omitting `style`) and omits `stroke` for `{}` or all-`undefined` per-side keys.
+  - Rejects non-plain inputs, mixed uniform/per-side keys, unknown own keys, invalid `style`, or missing/wrong-type `weight`/`color` on uniform or per-side strokes with `F10Error("INVALID_BOX_STROKE")`; non-finite `weight` throws `INVALID_VALUE`.
+  - Connector `StrokeSideSpec` on `edge({ stroke })` and `bus({ stroke })` throws `INVALID_VALUE` rather than `INVALID_BOX_STROKE`.
 - **Fill & edge helpers:** `edges(input)` normalizes `EdgesInput`; `solidFill(color)` builds a solid fill; `linearGradient({ start, end, stops })` requires `{ x, y }` in `[0, 1] x [0, 1]` (`start != end`) and `>= 2` non-decreasing stops in `0..=1`.
 - **Track helpers:** `pt(value >= 0)`, `fr(weight > 0)`, and `autoTrack()` (valid for `grid` rows and `table` columns, not `grid` columns).
 
@@ -49,7 +57,7 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 
 Every layout call passes independent horizontal and vertical bounds: `Tight(pt)`, `Loose(pt)`, or `Unbounded`. Violating a requirement emits Pass 3 `UNBOUNDED_SIZE` and recovers so other diagnostics still collect:
 
-- **Both axes bounded:** `chart` (recovers at `0pt` and skips body rendering/chart diagnostics) and `layer` (resolves unbounded axes to `0pt` and forwards `Unbounded` only on those axes).
+- **Both axes bounded:** `chart` (resolves unbounded axes to `0pt` and skips body rendering/chart diagnostics) and `layer` (resolves unbounded axes to `0pt` and forwards `Unbounded` only on those axes).
 - **Main or track axis bounded:**
   - `rule` (except direct cross-axis `rule` under single-pass cross-axis stretch; recovers main axis to `0pt`).
   - `stack`/`row` with any `flex` child or `justify != "start"` (recovers as `auto` + `justify: "start"`).
@@ -105,9 +113,10 @@ Every layout call passes independent horizontal and vertical bounds: `Tight(pt)`
 
 ### `diagram` & Connectors (`edge`, `bus`)
 
-- **Builders & options:** `diagram(options, child?)` (rejects `child !== undefined` in both `options` and arg 2 with `INVALID_VALUE`), `port(anchor, side, at?)`, `edge(EdgeOptions)`, `bus(BusOptions)`, `busBranch(to, labels?)`, `elbowRoute(bend?)`, `corridorRoute(clearance)`, `ratioBend(value)`, `offsetBend(value)`, and `connectorLabel({ at?, segment?, offset? }, node)`.
+- **Builders & options:** Inspect full `diagram`, `port`, `edge`, `bus`, `busBranch`, route, bend, and `connectorLabel` signatures in `dist/builders.d.ts`.
+  - Passing `child !== undefined` in both `diagram(options)` and arg 2 throws `INVALID_VALUE`.
   - Unlike `hRule`/`vRule`, `EdgeOptions` and `BusOptions` require nested `stroke: { weight > 0, color, style? }`.
-  - `BusOptions.branches` accepts `busBranch(...)`, `{ to, labels? }`, or a bare `PortSpec`. `labels` accepts a bare `NodeSpec`, `connectorLabel(...)`, `{ node, at?, segment?, offset? }`, or a `Maybe`-compacted array.
+  - `BusOptions.branches` accepts `busBranch(...)`, `{ to, labels? }`, or a bare `PortSpec`; `labels` accepts a bare `NodeSpec`, `connectorLabel(...)`, `{ node, at?, segment?, offset? }`, or a `Maybe`-compacted array.
 - **Pass-through geometry & paint order:** `diagram` inherits `child` bounds and boundedness without adding corridor space and checks connector/label `OVERFLOW` against `child` bounds. Put corridor `padding`/`gap`/`colGap`/`vSpacer` inside `diagram.child`, not on an outer `box`. Paint z-order is `child -> connectors -> labels`.
 - **Lexical anchor scope:** `box.anchor` (also settable via `BoxWrapperOptions` on `image`/`chart`/`exhibit`) registers in the nearest enclosing `diagram`. Nested `diagram`s isolate scopes; neither `box.anchor` nor nested `diagram` may appear inside connector label subtrees.
 - **`port.at` & `edge` routing:** `port.at` (`0..=1`, default `0.5`) runs left-to-right on `top`/`bottom` and top-to-bottom on `left`/`right`.
@@ -117,9 +126,12 @@ Every layout call passes independent horizontal and vertical bounds: `Tight(pt)`
   - Connects `from` to one or more opposite-side `branches` via a shared crossbar (`ratioBend` interpolates from `from` to the nearest branch; `offsetBend` measures outward from `from.side`), emitting `1 + 1 + N` non-overlapping segments.
   - `startArrow` draws once on the trunk at `from`; `endArrow` draws on every branch drop at `branch.to`.
 - **Composable labels:** Labels measure `Unbounded x Unbounded` (wrap in `box({ width | maxWidth })` for wrapping) and center on `(anchorPoint + offset)`.
-  - `at` (`0..=1`, default `0.5`) interpolates along 0-based `segment` (`< logicalSegments`: `1` for `straight` or `bus` trunk/drops, `2` for perpendicular `elbow`, `3` for opposite `elbow` or `corridor`). On `bus`, trunk runs `from (0) -> crossbar (1)` and drops run `crossbar (0) -> branch.to (1)`.
+  - `at` (`0..=1`, default `0.5`) interpolates along 0-based `segment` (`< logicalSegments`: `1` for `straight` or `bus` trunk/drops, `2` for perpendicular `elbow`, `3` for opposite `elbow` or `corridor`).
+  - On `bus`, trunk runs `from (0) -> crossbar (1)` and drops run `crossbar (0) -> branch.to (1)`.
   - Omitting `segment` on multi-segment `edge` routes interpolates by total polyline arc length; pass `segment: 1` to target the middle bar explicitly.
-- **Pass 1 errors:** `DUPLICATE_ANCHOR` (duplicate anchor in one scope), `UNKNOWN_ANCHOR` (missing port anchor), and `INVALID_DIAGRAM` (self-loop ports, invalid route/side pair, perpendicular `elbow.bend`, empty/wrong-side/duplicate-target `bus.branches`, `segment >= logicalSegments`, or `box.anchor`/nested `diagram` inside label subtrees).
+- **Pass 1 errors:**
+  - `DUPLICATE_ANCHOR` fires on duplicate `box.anchor` in one scope; `UNKNOWN_ANCHOR` fires on missing port anchors.
+  - `INVALID_DIAGRAM` fires on self-loop ports, invalid route/side pairs, perpendicular `elbow.bend`, empty/wrong-side/duplicate-target `bus.branches`, `segment >= logicalSegments`, or `box.anchor`/nested `diagram` inside label subtrees.
 
 ```ts
 diagram(
@@ -174,7 +186,7 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 
 ### `list(options, items?)`
 
-- **Required options:** `list({ textStyle, marker, indent, subIndent, color?, markerColor?, markerTextStyle?, itemGap?, id?, label?, items? }, items?)`. Setting `items !== undefined` in both `options` and arg 2 throws `INVALID_VALUE`.
+- **Options & duplicate-arg guard:** Inspect full `ListOptions` in `dist/builders.d.ts`; setting `items !== undefined` in both `options` and arg 2 throws `INVALID_VALUE`.
 - **`subIndent` on flat lists:** `subIndent` (`>= 0`) is required in both TS `ListOptions` and canonical JSON even when `items` has no nested `children` (pass `subIndent: 0` or a nesting step).
 - **Markers:** `discMarker(size > 0)`, `squareMarker(size > 0)`, `dashMarker(w > 0, t > 0)`, and `numberMarker({ start?, suffix? }?)` (defaults `start: 1`, `suffix: "."`; `start >= 1`, `suffix` may be `""`, restarts per sibling group).
 - **Marker color & validation:** Precedence is `markerColor > markerTextStyle.color > color > textStyle.color`. Pass 1 validates `markerTextStyle` eagerly even for vector markers.
@@ -192,10 +204,11 @@ See `references/tables-and-charts.md` for `table`, `chart`, and `exhibit`.
 
 ### `rule` / `hRule` / `vRule`
 
-- `rule(direction, options)`, `hRule(options)`, `vRule(options)` require `weight > 0`, optional `style` (`"solid"` default), and optional `startArrow`/`endArrow` (`"none"` default | `"triangle"`). `horizontal` runs left -> right; `vertical` runs top -> bottom.
+- `rule(direction, options)`, `hRule(options)`, and `vRule(options)` require `weight > 0` and `color` (`style` defaults `"solid"`; `startArrow`/`endArrow` default `"none"` | `"triangle"`). `horizontal` runs left -> right; `vertical` runs top -> bottom.
 - Active `"triangle"` caps scale from `base = max(weight, 2.0)` (`length = 3.0 * base`, `width = 2.8 * base`, i.e., `6.0 x 5.6pt` for `weight <= 2.0pt`).
 - Fills its bounded main axis (`UNBOUNDED_SIZE` if unbounded, except when placed as a direct cross-axis child under single-pass cross-axis stretch) and takes `max(weight, arrowWidth)` on the cross axis (emitting cross-axis `OVERFLOW` if exceeding bounds).
-- Wrap in `box({ width })` or `box({ height })` for fixed-length rules. Never wrap a stretching `vRule` or `hRule` in an unsized `box` inside an `Unbounded` cross-axis container (`row({ valign: "stretch" })` inside `stack`, or a `grid` `auto` row), because that emits `UNBOUNDED_SIZE`; keep the `rule` as a direct child spaced with `gap`/`hSpacer()`/`vSpacer()`, or use a direct child `box` with `fill` or a side `stroke` when padding is needed.
+- Wrap in `box({ width })` or `box({ height })` for fixed-length rules.
+- Never wrap a stretching `vRule` or `hRule` in an unsized `box` inside an `Unbounded` cross-axis container (`row({ valign: "stretch" })` inside `stack`, or a `grid` `auto` row), because that emits `UNBOUNDED_SIZE`. Keep the `rule` as a direct child spaced with `gap`/`hSpacer()`/`vSpacer()`, or use a direct child `box` with `fill` or a side `stroke` when padding is needed.
 
 ## 6. Pass 1 Numeric & Hygiene Rules
 
@@ -215,7 +228,7 @@ All numbers must be finite (`-0` normalizes to `+0`):
 
 - **`INVALID_VALUE` layout & style bounds:**
   - `>= 0`: `padding`, `cellPadding`, `headerPadding`, `gap`, `colGap`, `rowGap`, `radius`, `inset`, `pt`, `indent`, `subIndent`, `itemGap`, double-border `gap`, `width`, `height`, `maxWidth`, `offsetBend.value`.
-  - `> 0`: Page `width`/`height`, `flex`/`fr` weight, `aspect`, stroke/border/rule `weight`, `corridorRoute.clearance`, font `size`/`leading`, vector list marker dimensions, chart theme `compactThresholds`/`minPlotSize`/`typography` sizes.
+  - `> 0`: Page `width`/`height`, `flex`/`fr` weight, `aspect`, stroke/border/rule `weight`, `corridorRoute.clearance`, font `size`/`leading`, vector list marker dimensions, chart theme `compactThresholds`/`minPlotSize`/`typography`/`lineWidths` sizes.
   - `0..=1`: `box.opacity`, `port.at`, `ratioBend.value`, `connectorLabel.at`, chart `opacity`/`fillOpacity`, gradient coordinates/offsets.
 - **Chart-specific bounds:** See `references/tables-and-charts.md` for `INVALID_CHART` chart data bounds and `donut.innerRadiusRatio` (`0.25..=0.85`, `INVALID_VALUE`).
 
@@ -227,5 +240,6 @@ All numbers must be finite (`-0` normalizes to `+0`):
   - `INVALID_CHART`: Chart format strings (`valueFmt`, `xValueFmt`, `yValueFmt`, `sizeFmt`, `percentFmt`).
   - `INVALID_COLOR`: `theme.colors[*]` hex values.
   - `INVALID_LINK_URL`: `link.href`.
-  - `INVALID_IDENTIFIER`: `page.id`, `page.pageNumber`, `node.id`, `span.id`, `node.label`, `box.anchor`, `port.anchor`, `image.key`, font family names, theme/token/style IDs and refs, and `pageRef.targetId` (`page.id`, `node.id`, `span.id`, `box.anchor`, `port.anchor`, and `pageRef.targetId` also forbid `#` and whitespace).
+  - `INVALID_IDENTIFIER` (non-blank, no `#` or whitespace): `page.id`, `node.id`, `span.id`, `box.anchor`, `port.anchor`, `pageRef.targetId`.
+  - `INVALID_IDENTIFIER` (non-blank): `page.pageNumber`, `node.label`, `image.key`, font family names, theme/token/style IDs and refs.
   - Allowed: `metadata.*` (normalized to absent/dropped), `list` `marker.suffix`, and inline text runs.
