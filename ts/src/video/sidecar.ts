@@ -9,6 +9,7 @@ import { DEFAULT_SIDECAR_MAX_CHARS_PER_LINE, DEFAULT_SIDECAR_MIN_CHARS_PER_LINE 
 import type { CaptionCue, SidecarFormatOptions, SolvedScene } from "./spec.js";
 
 const SIDECAR_OPTIONS_KEYS = keysOf<SidecarFormatOptions>({ maxCharsPerLine: true });
+const WEBVTT_RESERVED_ID_PREFIX_RE = /^(?:NOTE|STYLE|REGION|WEBVTT)/;
 
 const CJK_CLOSING_PUNCT = new Set([
   "。",
@@ -70,7 +71,8 @@ function stringDisplayWidth(text: string): number {
   return width;
 }
 
-function validateSidecarOptions(options: SidecarFormatOptions | undefined): number {
+/** @internal */
+export function validateSidecarOptions(options: unknown): number {
   if (options === undefined) {
     return DEFAULT_SIDECAR_MAX_CHARS_PER_LINE;
   }
@@ -93,6 +95,18 @@ function validateSidecarOptions(options: SidecarFormatOptions | undefined): numb
     );
   }
   return rawMax;
+}
+
+function isSafeVttCueId(id: string): boolean {
+  const trimmedId = id.trim();
+  return (
+    trimmedId.length > 0 &&
+    !id.includes("-->") &&
+    !id.includes("\n") &&
+    !id.includes("\r") &&
+    !id.includes("\0") &&
+    !WEBVTT_RESERVED_ID_PREFIX_RE.test(trimmedId)
+  );
 }
 
 interface WrapToken {
@@ -399,14 +413,7 @@ export function formatVtt(cues: readonly CaptionCue[], options?: SidecarFormatOp
     prevEndMs = endMs;
 
     const timing = `${formatTimestampMs(startMs, ".")} --> ${formatTimestampMs(endMs, ".")}`;
-    const safeId =
-      cue.id !== undefined &&
-      cue.id.length > 0 &&
-      !cue.id.includes("-->") &&
-      !cue.id.includes("\n") &&
-      !cue.id.includes("\r")
-        ? cue.id
-        : undefined;
+    const safeId = cue.id !== undefined && isSafeVttCueId(cue.id) ? cue.id : undefined;
 
     blocks.push(
       safeId !== undefined

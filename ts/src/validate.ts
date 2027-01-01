@@ -389,7 +389,8 @@ export function assertNeverTag(variant: never, astPath: string): never {
   );
 }
 
-function isControlCodePoint(cp: number): boolean {
+/** @internal */
+export function isControlCodePoint(cp: number): boolean {
   return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f);
 }
 

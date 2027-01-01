@@ -2,6 +2,38 @@ import { describe, expect, it } from "vitest";
 
 import type { DocumentTargets, NodeTargetInfo, PageTargets } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
+import {
+  barSeries,
+  box,
+  bridgeDelta,
+  bridgeTotal,
+  callout,
+  chart,
+  document,
+  donut,
+  footballField,
+  footballFieldRange,
+  fr,
+  grid,
+  gridItem,
+  groupedBars,
+  page as docPage,
+  pie,
+  pieSlice,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
+  scatter,
+  scatterSeries,
+  stackedTimelineBars,
+  theme,
+  timelineBars,
+  treemap,
+  treemapItem,
+  varianceBridge,
+} from "../../src/index.js";
+import { compile, initNode } from "../../src/node/index.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import { scene, storyboard, target } from "../../src/video/builders.js";
 import {
@@ -4950,5 +4982,1015 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       VIDEO_PRESETS["1080p"],
     );
     expect(unknownPageRes.diagnostics.map((d) => d.code)).toEqual(["UNKNOWN_PAGE_ID"]);
+  });
+
+  it("mirrors Rust Step 3 diagram-scoped morph pairing (lexical anchors, unique edge/bus/branch labels, one-sided named/unnamed, preemption, sameNode, AST order, and page-size guard)", () => {
+    const step3Targets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "d1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "pages[0].root.children[0].node",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "same-id", rect: RECT, elementId: "shared-anc" },
+                  { name: "hub", rect: RECT, elementId: "hub-p1" },
+                  { name: "one-side-to", rect: RECT },
+                  { name: "one-side-from", rect: RECT, elementId: "named-from-only" },
+                  { name: "swap-a", rect: RECT, elementId: "swap-a" },
+                  { name: "swap-b", rect: RECT, elementId: "swap-b" },
+                  { name: "stolen", rect: RECT, elementId: "stolen-id" },
+                  { name: "ex-from", rect: RECT, elementId: "ex-from-anc" },
+                  { name: "ex-to", rect: RECT, elementId: "ex-to-anc-from" },
+                  { name: "ex-one-side", rect: RECT },
+                  { name: "a->b", rect: RECT },
+                  { name: "c", rect: RECT },
+                  { name: "a", rect: RECT },
+                  { name: "b->c", rect: RECT },
+                  { name: "br-uniq", rect: RECT },
+                  { name: "br-dup", rect: RECT },
+                ],
+                connectors: [
+                  // Unique edge with 2 labels (tests positional zipping: 2 vs 3, plus named-from -> unnamed-to)
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "a->b",
+                    toAnchor: "c",
+                    labels: [
+                      { index: 0, elementId: "e-lbl-p1", rect: RECT },
+                      { index: 1, elementId: "e-lbl-from-only", rect: RECT },
+                    ],
+                  },
+                  // Collision-trap distinct edge ("a" -> "b->c") with unnamed-from -> named-to label
+                  {
+                    kind: "edge",
+                    index: 1,
+                    fromAnchor: "a",
+                    toAnchor: "b->c",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                  // Reversed edge ("c" -> "a->b") that must NOT match ("a->b" -> "c")
+                  {
+                    kind: "edge",
+                    index: 2,
+                    fromAnchor: "c",
+                    toAnchor: "a->b",
+                    labels: [{ index: 0, elementId: "rev-p1", rect: RECT }],
+                  },
+                  // Duplicate edges ("hub" -> "c") -> must be skipped
+                  {
+                    kind: "edge",
+                    index: 3,
+                    fromAnchor: "hub",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "dup-e1-p1", rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 4,
+                    fromAnchor: "hub",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "dup-e2-p1", rect: RECT }],
+                  },
+                  // Unique bus sharing fromAnchor "a->b" with edge 0 (disjoint namespace!),
+                  // with 1 unique branch + 2 duplicate branches
+                  {
+                    kind: "bus",
+                    index: 5,
+                    fromAnchor: "a->b",
+                    labels: [{ index: 0, elementId: "bus-trunk-p1", rect: RECT }],
+                    branches: [
+                      {
+                        index: 0,
+                        toAnchor: "br-uniq",
+                        labels: [{ index: 0, elementId: "br-uniq-p1", rect: RECT }],
+                      },
+                      {
+                        index: 1,
+                        toAnchor: "br-dup",
+                        labels: [{ index: 0, elementId: "br-dup1-p1", rect: RECT }],
+                      },
+                      {
+                        index: 2,
+                        toAnchor: "br-dup",
+                        labels: [{ index: 0, elementId: "br-dup2-p1", rect: RECT }],
+                      },
+                    ],
+                  },
+                  // Duplicate buses on fromAnchor "hub" -> skipped completely
+                  {
+                    kind: "bus",
+                    index: 6,
+                    fromAnchor: "hub",
+                    labels: [{ index: 0, elementId: "dup-bus1-p1", rect: RECT }],
+                    branches: [
+                      {
+                        index: 0,
+                        toAnchor: "br-uniq",
+                        labels: [{ index: 0, elementId: "dup-bus1-br-p1", rect: RECT }],
+                      },
+                    ],
+                  },
+                  {
+                    kind: "bus",
+                    index: 7,
+                    fromAnchor: "hub",
+                    labels: [{ index: 0, elementId: "dup-bus2-p1", rect: RECT }],
+                    branches: [],
+                  },
+                ],
+              },
+            },
+            { id: "shared-anc", kind: "box", astPath: "pages[0].root.c1", rect: RECT },
+            { id: "hub-p1", kind: "box", astPath: "pages[0].root.c2", rect: RECT },
+            { id: "named-from-only", kind: "box", astPath: "pages[0].root.c3", rect: RECT },
+            { id: "swap-a", kind: "box", astPath: "pages[0].root.c4", rect: RECT },
+            { id: "swap-b", kind: "box", astPath: "pages[0].root.c5", rect: RECT },
+            { id: "stolen-id", kind: "box", astPath: "pages[0].root.c6", rect: RECT },
+            { id: "ex-from-anc", kind: "box", astPath: "pages[0].root.c7", rect: RECT },
+            { id: "ex-to-anc-from", kind: "box", astPath: "pages[0].root.c8", rect: RECT },
+            { id: "e-lbl-p1", kind: "text", astPath: "pages[0].root.c9", rect: RECT },
+            { id: "e-lbl-from-only", kind: "text", astPath: "pages[0].root.c10", rect: RECT },
+            { id: "rev-p1", kind: "text", astPath: "pages[0].root.c11", rect: RECT },
+            { id: "dup-e1-p1", kind: "text", astPath: "pages[0].root.c12", rect: RECT },
+            { id: "dup-e2-p1", kind: "text", astPath: "pages[0].root.c13", rect: RECT },
+            { id: "bus-trunk-p1", kind: "text", astPath: "pages[0].root.c14", rect: RECT },
+            { id: "br-uniq-p1", kind: "text", astPath: "pages[0].root.c15", rect: RECT },
+            { id: "br-dup1-p1", kind: "text", astPath: "pages[0].root.c16", rect: RECT },
+            { id: "br-dup2-p1", kind: "text", astPath: "pages[0].root.c17", rect: RECT },
+            { id: "dup-bus1-p1", kind: "text", astPath: "pages[0].root.c18", rect: RECT },
+            { id: "dup-bus1-br-p1", kind: "text", astPath: "pages[0].root.c19", rect: RECT },
+            { id: "dup-bus2-p1", kind: "text", astPath: "pages[0].root.c20", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "d2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            // Outside node that steals `stolen-id` in Step 2 before Step 3 runs!
+            { id: "stolen-id", kind: "box", astPath: "pages[1].root.c0", rect: RECT },
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "pages[1].root.c1",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "same-id", rect: RECT, elementId: "shared-anc" },
+                  { name: "hub", rect: RECT, elementId: "hub-p2" },
+                  { name: "one-side-to", rect: RECT, elementId: "named-to-only" },
+                  { name: "one-side-from", rect: RECT },
+                  { name: "swap-a", rect: RECT, elementId: "swap-a" },
+                  { name: "swap-b", rect: RECT, elementId: "swap-b" },
+                  { name: "stolen", rect: RECT, elementId: "victim-id" },
+                  { name: "ex-from", rect: RECT, elementId: "ex-from-anc-to" },
+                  { name: "ex-to", rect: RECT, elementId: "ex-to-anc" },
+                  { name: "ex-one-side", rect: RECT, elementId: "ex-one-side-to" },
+                  { name: "a->b", rect: RECT },
+                  { name: "c", rect: RECT },
+                  { name: "a", rect: RECT },
+                  { name: "b->c", rect: RECT },
+                  { name: "br-uniq", rect: RECT },
+                  { name: "br-dup", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "a->b",
+                    toAnchor: "c",
+                    labels: [
+                      { index: 0, elementId: "e-lbl-p2", rect: RECT },
+                      { index: 1, rect: RECT },
+                      { index: 2, elementId: "e-lbl-extra-p2", rect: RECT },
+                    ],
+                  },
+                  {
+                    kind: "edge",
+                    index: 1,
+                    fromAnchor: "a",
+                    toAnchor: "b->c",
+                    labels: [{ index: 0, elementId: "e-lbl-to-only", rect: RECT }],
+                  },
+                  // Duplicate edges ("hub" -> "c")
+                  {
+                    kind: "edge",
+                    index: 2,
+                    fromAnchor: "hub",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "dup-e1-p2", rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 3,
+                    fromAnchor: "hub",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "dup-e2-p2", rect: RECT }],
+                  },
+                  // Unique bus on "a->b"
+                  {
+                    kind: "bus",
+                    index: 4,
+                    fromAnchor: "a->b",
+                    labels: [{ index: 0, elementId: "bus-trunk-p2", rect: RECT }],
+                    branches: [
+                      {
+                        index: 0,
+                        toAnchor: "br-uniq",
+                        labels: [{ index: 0, elementId: "br-uniq-p2", rect: RECT }],
+                      },
+                      {
+                        index: 1,
+                        toAnchor: "br-dup",
+                        labels: [{ index: 0, elementId: "br-dup1-p2", rect: RECT }],
+                      },
+                      {
+                        index: 2,
+                        toAnchor: "br-dup",
+                        labels: [{ index: 0, elementId: "br-dup2-p2", rect: RECT }],
+                      },
+                    ],
+                  },
+                  // Duplicate buses on "hub"
+                  {
+                    kind: "bus",
+                    index: 5,
+                    fromAnchor: "hub",
+                    labels: [{ index: 0, elementId: "dup-bus1-p2", rect: RECT }],
+                    branches: [
+                      {
+                        index: 0,
+                        toAnchor: "br-uniq",
+                        labels: [{ index: 0, elementId: "dup-bus1-br-p2", rect: RECT }],
+                      },
+                    ],
+                  },
+                  {
+                    kind: "bus",
+                    index: 6,
+                    fromAnchor: "hub",
+                    labels: [{ index: 0, elementId: "dup-bus2-p2", rect: RECT }],
+                    branches: [],
+                  },
+                ],
+              },
+            },
+            // Intentionally interleave Step 3 and Step 1/2 nodes in `to_page` AST order to verify sorting!
+            { id: "br-uniq-p2", kind: "text", astPath: "pages[1].root.c2", rect: RECT },
+            { id: "shared-anc", kind: "box", astPath: "pages[1].root.c3", rect: RECT },
+            { id: "hub-p2", kind: "box", astPath: "pages[1].root.c4", rect: RECT },
+            { id: "named-to-only", kind: "box", astPath: "pages[1].root.c5", rect: RECT },
+            { id: "swap-a", kind: "box", astPath: "pages[1].root.c6", rect: RECT },
+            { id: "swap-b", kind: "box", astPath: "pages[1].root.c7", rect: RECT },
+            { id: "victim-id", kind: "box", astPath: "pages[1].root.c8", rect: RECT },
+            { id: "ex-from-anc-to", kind: "box", astPath: "pages[1].root.c9", rect: RECT },
+            { id: "ex-to-anc", kind: "box", astPath: "pages[1].root.c10", rect: RECT },
+            { id: "ex-one-side-to", kind: "box", astPath: "pages[1].root.c11", rect: RECT },
+            { id: "e-lbl-p2", kind: "text", astPath: "pages[1].root.c12", rect: RECT },
+            { id: "e-lbl-extra-p2", kind: "text", astPath: "pages[1].root.c13", rect: RECT },
+            { id: "e-lbl-to-only", kind: "text", astPath: "pages[1].root.c14", rect: RECT },
+            { id: "dup-e1-p2", kind: "text", astPath: "pages[1].root.c15", rect: RECT },
+            { id: "dup-e2-p2", kind: "text", astPath: "pages[1].root.c16", rect: RECT },
+            { id: "bus-trunk-p2", kind: "text", astPath: "pages[1].root.c17", rect: RECT },
+            { id: "br-dup1-p2", kind: "text", astPath: "pages[1].root.c18", rect: RECT },
+            { id: "br-dup2-p2", kind: "text", astPath: "pages[1].root.c19", rect: RECT },
+            { id: "dup-bus1-p2", kind: "text", astPath: "pages[1].root.c20", rect: RECT },
+            { id: "dup-bus1-br-p2", kind: "text", astPath: "pages[1].root.c21", rect: RECT },
+            { id: "dup-bus2-p2", kind: "text", astPath: "pages[1].root.c22", rect: RECT },
+          ],
+          spans: [],
+        },
+        // Page 3: different size -> Step 3 MUST be skipped entirely!
+        {
+          page: 3,
+          pageId: "d-diff-size",
+          size: { width: 800, height: 600 },
+          nodes: [
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "pages[2].root.c0",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "hub", rect: RECT, elementId: "hub-diff" },
+                  { name: "a->b", rect: RECT },
+                  { name: "c", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "a->b",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "e-lbl-diff", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "hub-diff", kind: "box", astPath: "pages[2].root.c1", rect: RECT },
+            { id: "e-lbl-diff", kind: "text", astPath: "pages[2].root.c2", rect: RECT },
+          ],
+          spans: [],
+        },
+        // Pages 4 & 5: distinct diagram IDs paired explicitly via Step 1 `pairs` across two pages
+        {
+          page: 4,
+          pageId: "d-cross-1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "diag-1",
+              kind: "diagram",
+              astPath: "pages[3].root.c0",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "core", rect: RECT, elementId: "core-1" },
+                  { name: "out", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "core",
+                    toAnchor: "out",
+                    labels: [{ index: 0, elementId: "cross-lbl-1", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "core-1", kind: "box", astPath: "pages[3].root.c1", rect: RECT },
+            { id: "cross-lbl-1", kind: "text", astPath: "pages[3].root.c2", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 5,
+          pageId: "d-cross-2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "diag-2",
+              kind: "diagram",
+              astPath: "pages[4].root.c0",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "core", rect: RECT, elementId: "core-2" },
+                  { name: "out", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "core",
+                    toAnchor: "out",
+                    labels: [{ index: 0, elementId: "cross-lbl-2", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "core-2", kind: "box", astPath: "pages[4].root.c1", rect: RECT },
+            { id: "cross-lbl-2", kind: "text", astPath: "pages[4].root.c2", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    // 1. Main d1 -> d2 Step 3 parity test
+    const d2RevealTargets = [
+      "br-uniq-p2",
+      "shared-anc",
+      "hub-p2",
+      "named-to-only",
+      "swap-a",
+      "swap-b",
+      "victim-id",
+      "ex-from-anc-to",
+      "ex-to-anc",
+      "ex-one-side-to",
+      "e-lbl-p2",
+      "e-lbl-extra-p2",
+      "e-lbl-to-only",
+      "dup-e1-p2",
+      "dup-e2-p2",
+      "bus-trunk-p2",
+      "br-dup1-p2",
+      "br-dup2-p2",
+      "dup-bus1-p2",
+      "dup-bus1-br-p2",
+      "dup-bus2-p2",
+    ];
+    const res12 = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "d1",
+            transition: {
+              type: "morph",
+              exclude: ["ex-from-anc", "ex-to-anc", "ex-one-side-to"],
+              pairs: [{ from: "swap-a", to: "swap-b" }],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "d2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: d2RevealTargets.map((id) => ({
+                  effect: "reveal" as const,
+                  target: target.node(id),
+                })),
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: step3Targets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+
+    expect(res12.hasErrors).toBe(false);
+
+    // Exact MORPH_TARGET_HIDDEN_ON_ENTRY order MUST match `d2` AST pre-order, with no duplicates
+    // and exact pairLabel formatting!
+    const hidden12 = res12.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY");
+    expect(hidden12.map((d) => d.target)).toEqual([
+      "br-uniq-p2",
+      "shared-anc",
+      "hub-p2",
+      "named-to-only",
+      "swap-b",
+      "e-lbl-p2",
+      "e-lbl-to-only",
+      "bus-trunk-p2",
+    ]);
+    expect(hidden12.find((d) => d.target === "br-uniq-p2")?.message).toContain(
+      '"br-uniq-p1" -> "br-uniq-p2"',
+    );
+    expect(hidden12.find((d) => d.target === "shared-anc")?.message).toContain(
+      'morph target "shared-anc" from',
+    );
+    expect(hidden12.find((d) => d.target === "hub-p2")?.message).toContain('"hub-p1" -> "hub-p2"');
+    expect(hidden12.find((d) => d.target === "named-to-only")?.message).toContain(
+      'morph target "named-to-only" from',
+    );
+    expect(hidden12.find((d) => d.target === "swap-b")?.message).toContain('"swap-a" -> "swap-b"');
+    expect(hidden12.find((d) => d.target === "e-lbl-p2")?.message).toContain(
+      '"e-lbl-p1" -> "e-lbl-p2"',
+    );
+    expect(hidden12.find((d) => d.target === "e-lbl-to-only")?.message).toContain(
+      'morph target "e-lbl-to-only" from',
+    );
+    expect(hidden12.find((d) => d.target === "bus-trunk-p2")?.message).toContain(
+      '"bus-trunk-p1" -> "bus-trunk-p2"',
+    );
+
+    // Reference accounting on d1: matched Step 3 endpoints (including one-sided named-from -> unnamed-to
+    // `named-from-only` and `e-lbl-from-only`) MUST be marked referenced; unmatched / excluded-partner /
+    // duplicate-connector nodes MUST remain unreferenced!
+    const d1Unref = new Set(
+      res12.unreferencedTargets.filter((u) => u.pageId === "d1").map((u) => u.nodeId),
+    );
+    for (const refId of [
+      "diag",
+      "shared-anc",
+      "hub-p1",
+      "named-from-only",
+      "swap-a",
+      "stolen-id",
+      "ex-from-anc",
+      "e-lbl-p1",
+      "e-lbl-from-only",
+      "bus-trunk-p1",
+      "br-uniq-p1",
+    ]) {
+      expect(d1Unref.has(refId), `expected ${refId} on d1 to be referenced`).toBe(false);
+    }
+    for (const unrefId of [
+      "swap-b",
+      "ex-to-anc-from",
+      "rev-p1",
+      "dup-e1-p1",
+      "dup-e2-p1",
+      "br-dup1-p1",
+      "br-dup2-p1",
+      "dup-bus1-p1",
+      "dup-bus1-br-p1",
+      "dup-bus2-p1",
+    ]) {
+      expect(d1Unref.has(unrefId), `expected ${unrefId} on d1 to remain unreferenced`).toBe(true);
+    }
+
+    // 2. Different page sizes (d1 960x540 -> d-diff-size 800x600): Step 3 MUST be skipped completely!
+    const diffSizeAudit = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "d1",
+            transition: "morph",
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "d-diff-size",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [
+                  { effect: "reveal", target: target.node("hub-diff") },
+                  { effect: "reveal", target: target.node("e-lbl-diff") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: step3Targets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(diffSizeAudit.hasErrors).toBe(false);
+    expect(
+      diffSizeAudit.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY"),
+    ).toEqual([]);
+    // `hub-p1` and `e-lbl-p1` remain unreferenced on d1 because Step 3 did not run
+    expect(
+      diffSizeAudit.unreferencedTargets.some((u) => u.pageId === "d1" && u.nodeId === "hub-p1"),
+    ).toBe(true);
+    expect(
+      diffSizeAudit.unreferencedTargets.some((u) => u.pageId === "d1" && u.nodeId === "e-lbl-p1"),
+    ).toBe(true);
+
+    // 3. Explicit cross-ID diagram pair across two same-size pages (`diag-1 -> diag-2`):
+    //    Step 1 paired diagrams also trigger Step 3 lexical anchor & connector-label pairing!
+    const crossDiagAudit = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "d-cross-1",
+            transition: { type: "morph", pairs: [{ from: "diag-1", to: "diag-2" }] },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "d-cross-2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [
+                  { effect: "reveal", target: target.node("core-2") },
+                  { effect: "reveal", target: target.node("cross-lbl-2") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: step3Targets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(crossDiagAudit.hasErrors).toBe(false);
+    expect(crossDiagAudit.unreferencedTargets).toEqual([]);
+    const crossHidden = crossDiagAudit.diagnostics.filter(
+      (d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY",
+    );
+    expect(crossHidden.map((d) => d.target)).toEqual(["core-2", "cross-lbl-2"]);
+    expect(crossHidden[0]?.message).toContain('"core-1" -> "core-2"');
+    expect(crossHidden[1]?.message).toContain('"cross-lbl-1" -> "cross-lbl-2"');
+
+    // 4. Same-page distinct diagrams paired via `pairs` (`sameNode === false` skips duplicate edges
+    //    while pairing unique edge) and same-page self-morph (`sameNode === true`)!
+    const samePageUniqueVsDupTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "sp",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "diag-a",
+              kind: "diagram",
+              astPath: "pages[0].root.c0",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "x", rect: RECT },
+                  { name: "y", rect: RECT },
+                  { name: "z", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "x",
+                    toAnchor: "y",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 1,
+                    fromAnchor: "x",
+                    toAnchor: "y",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 2,
+                    fromAnchor: "x",
+                    toAnchor: "z",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                ],
+              },
+            },
+            {
+              id: "diag-b",
+              kind: "diagram",
+              astPath: "pages[0].root.c1",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "x", rect: RECT },
+                  { name: "y", rect: RECT },
+                  { name: "z", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "x",
+                    toAnchor: "y",
+                    labels: [{ index: 0, elementId: "b-dup-1", rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 1,
+                    fromAnchor: "x",
+                    toAnchor: "y",
+                    labels: [{ index: 0, elementId: "b-dup-2", rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 2,
+                    fromAnchor: "x",
+                    toAnchor: "z",
+                    labels: [{ index: 0, elementId: "b-uniq", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "b-dup-1", kind: "text", astPath: "pages[0].root.c2", rect: RECT },
+            { id: "b-dup-2", kind: "text", astPath: "pages[0].root.c3", rect: RECT },
+            { id: "b-uniq", kind: "text", astPath: "pages[0].root.c4", rect: RECT },
+            { id: "dummy-from-1", kind: "box", astPath: "pages[0].root.c5", rect: RECT },
+            { id: "dummy-from-2", kind: "box", astPath: "pages[0].root.c6", rect: RECT },
+            { id: "dummy-from-3", kind: "box", astPath: "pages[0].root.c7", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+    // Preempt Step 2 self-matches of `b-dup-1`, `b-dup-2`, `b-uniq` on `from` side only by pairing them
+    // away from `from` -> `dummy-from-*`, so on `to` side `b-dup-1`, `b-dup-2`, `b-uniq` are free for Step 3!
+    const samePageCrossRes = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "sp",
+            transition: {
+              type: "morph",
+              pairs: [
+                { from: "diag-a", to: "diag-b" },
+                { from: "b-dup-1", to: "dummy-from-1" },
+                { from: "b-dup-2", to: "dummy-from-2" },
+                { from: "b-uniq", to: "dummy-from-3" },
+              ],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "sp",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [
+                  { effect: "reveal", target: target.node("b-dup-1") },
+                  { effect: "reveal", target: target.node("b-dup-2") },
+                  { effect: "reveal", target: target.node("b-uniq") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: samePageUniqueVsDupTargets,
+      video: VIDEO_PRESETS["1080p"],
+    });
+    // Because `sameNode === false` for `diag-a -> diag-b`, duplicate edges `(x -> y)` MUST NOT pair
+    // `b-dup-1` or `b-dup-2`, while unique edge `(x -> z)` DOES pair `b-uniq`!
+    expect(
+      samePageCrossRes.diagnostics
+        .filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY")
+        .map((d) => d.target),
+    ).toEqual(["b-uniq"]);
+  });
+
+  it("resolves multiline \\n selectors against real compiled Rust targets() and defers blank-multiline strings to UNKNOWN_TARGET", () => {
+    initNode();
+    const chartTheme = theme({
+      colors: {
+        bg: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        border: "#D1D5DB",
+        accent: "#0F766E",
+        accent2: "#2563EB",
+        neg: "#DC2626",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 9, weight: 400, leading: 12, color: "ink" },
+      },
+      chart: {
+        fontRole: "sans",
+        series: ["accent", "accent2", "neg"],
+        actualColor: "accent",
+        forecastColor: "accent2",
+        positiveColor: "accent",
+        negativeColor: "neg",
+        mutedBarColor: "muted",
+        axisColor: "ink",
+        gridColor: "border",
+        labelColor: "ink",
+        mutedLabelColor: "muted",
+        forecastZoneFill: "bg",
+        legendCardFill: "bg",
+        legendCardBorder: "border",
+        calloutFill: "bg",
+        referenceLineColor: "muted",
+        markerHaloColor: "bg",
+        compactThresholds: { narrowWidth: 160, shortHeight: 100 },
+        minPlotSize: { width: 60, height: 40 },
+        typography: {
+          regular: { tickSize: 7.5, axisLabelSize: 8, valueSize: 7.5, legendSize: 7.5 },
+          compact: { tickSize: 6.5, axisLabelSize: 7, valueSize: 6.5, legendSize: 6.5 },
+        },
+      },
+    });
+
+    const spec = document({
+      defaultPageSize: { width: 960, height: 540 },
+      themes: { light: chartTheme },
+      defaultTheme: "light",
+      pages: [
+        docPage(
+          { id: "ml-1", fill: "bg" },
+          box(
+            { padding: 12 },
+            grid({ columns: [fr(1), fr(1), fr(1)], rows: [fr(1), fr(1)], gap: 10 }, [
+              gridItem(
+                { col: 0, row: 0 },
+                chart(
+                  timelineBars({
+                    categories: ["Q1\n2026", "Q2\n2026"],
+                    values: [100, 140],
+                    marks: [callout({ categoryIndex: 1, value: 140, text: "Peak\nQuarter" })],
+                  }),
+                  { id: "c-bar" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 0 },
+                chart(
+                  groupedBars({
+                    categories: ["FY\n25", "FY\n26"],
+                    series: [barSeries("Core", [50, 70]), barSeries("Edge", [30, 40])],
+                  }),
+                  { id: "c-grp" },
+                ),
+              ),
+              gridItem(
+                { col: 2, row: 0 },
+                chart(
+                  stackedTimelineBars({
+                    categories: ["H1\n26", "H2\n26"],
+                    series: [barSeries("Base", [40, 50]), barSeries("Growth", [20, 35])],
+                  }),
+                  { id: "c-stk" },
+                ),
+              ),
+              gridItem(
+                { col: 0, row: 1 },
+                chart(
+                  pie({
+                    slices: [pieSlice("Cloud\nCore", 60), pieSlice("Edge\nAI", 40)],
+                  }),
+                  { id: "c-pie" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 1 },
+                chart(
+                  donut({
+                    slices: [pieSlice("SaaS\nARR", 70), pieSlice("Services\nRev", 30)],
+                  }),
+                  { id: "c-donut" },
+                ),
+              ),
+              gridItem(
+                { col: 2, row: 1 },
+                chart(
+                  varianceBridge({
+                    steps: [
+                      bridgeTotal("FY25\nBase", 100),
+                      bridgeDelta("Vol\nMix", 25),
+                      bridgeTotal("FY26\nEnd", 125),
+                    ],
+                  }),
+                  { id: "c-bridge" },
+                ),
+              ),
+            ]),
+          ),
+        ),
+        docPage(
+          { id: "ml-2", fill: "bg" },
+          box(
+            { padding: 12 },
+            grid({ columns: [fr(1), fr(1)], rows: [fr(1), fr(1)], gap: 10 }, [
+              gridItem(
+                { col: 0, row: 0 },
+                chart(
+                  footballField({
+                    ranges: [
+                      footballFieldRange("DCF\nRange", 40, 65),
+                      footballFieldRange("Comps\nRange", 45, 70),
+                    ],
+                  }),
+                  { id: "c-ff" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 0 },
+                chart(
+                  scatter({
+                    series: [
+                      scatterSeries("Peers", [
+                        { x: 10, y: 20, label: "Alpha\nCorp" },
+                        { x: 30, y: 45, label: "Beta\nInc" },
+                      ]),
+                    ],
+                  }),
+                  { id: "c-xy" },
+                ),
+              ),
+              gridItem(
+                { col: 0, row: 1 },
+                chart(
+                  treemap({
+                    items: [treemapItem("North\nAmerica", 65), treemapItem("EMEA\nCore", 35)],
+                  }),
+                  { id: "c-tm" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 1 },
+                chart(
+                  sankey({
+                    stages: [
+                      sankeyStage([sankeyNode("rev", "Total\nRevenue")], {
+                        label: "Stage 1\nTop",
+                      }),
+                      sankeyStage([sankeyNode("gp", "Gross\nProfit")], {
+                        label: "Stage 2\nMargin",
+                      }),
+                    ],
+                    links: [sankeyLink("rev", "gp", 100)],
+                  }),
+                  { id: "c-sk" },
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(spec);
+    expect(compiled.hasErrors()).toBe(false);
+    const compiledTargets = compiled.targets();
+
+    const okRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "ml-1",
+            beats: [
+              {
+                durationSec: 1,
+                actions: [
+                  { effect: "highlight", target: target.bar("c-bar", "Q1\n2026") },
+                  { effect: "highlight", target: target.mark("c-bar", { label: "Peak\nQuarter" }) },
+                  {
+                    effect: "highlight",
+                    target: target.groupedBar("c-grp", { category: "FY\n25", series: "Core" }),
+                  },
+                  {
+                    effect: "highlight",
+                    target: target.stackedSegment("c-stk", {
+                      category: "H1\n26",
+                      series: "Growth",
+                    }),
+                  },
+                  { effect: "highlight", target: target.stackCategory("c-stk", "H2\n26") },
+                  { effect: "highlight", target: target.slice("c-pie", "Cloud\nCore") },
+                  { effect: "highlight", target: target.slice("c-donut", "SaaS\nARR") },
+                  { effect: "highlight", target: target.bridgeStep("c-bridge", "Vol\nMix") },
+                ],
+              },
+            ],
+          }),
+          scene({
+            pageId: "ml-2",
+            beats: [
+              {
+                durationSec: 1,
+                actions: [
+                  { effect: "highlight", target: target.range("c-ff", "DCF\nRange") },
+                  {
+                    effect: "highlight",
+                    target: target.xyPoint("c-xy", { series: "Peers", point: "Alpha\nCorp" }),
+                  },
+                  { effect: "highlight", target: target.tile("c-tm", "North\nAmerica") },
+                  { effect: "highlight", target: target.sankeyStage("c-sk", "Stage 1\nTop") },
+                  {
+                    effect: "highlight",
+                    target: target.sankeyNode("c-sk", { label: "Gross\nProfit" }),
+                  },
+                ],
+              },
+              {
+                durationSec: 1,
+                actions: [
+                  {
+                    effect: "highlight",
+                    target: target.sankeyPath("c-sk", [
+                      { label: "Total\nRevenue" },
+                      { label: "Gross\nProfit" },
+                    ]),
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      compiledTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(okRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // Blank-multiline strings pass builder validation and resolve cleanly to UNKNOWN_TARGET
+    const blankRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "ml-1",
+            beats: [
+              {
+                durationSec: 1,
+                actions: [
+                  { effect: "highlight", target: target.bar("c-bar", "\n") },
+                  { effect: "highlight", target: target.mark("c-bar", { label: "  \n  " }) },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      compiledTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(blankRes.diagnostics.map((d) => d.code)).toEqual(["UNKNOWN_TARGET", "UNKNOWN_TARGET"]);
   });
 });

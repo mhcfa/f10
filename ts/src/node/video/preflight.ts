@@ -12,12 +12,12 @@ import type { DocumentSummary } from "../../audit.js";
 import type { Diagnostic } from "../../diagnostics.js";
 import { F10Error } from "../../errors.js";
 import { assertOptionalBaseDir, getOwnProperty } from "../../validate.js";
+import { validateAuditThresholds } from "../../video/audit.js";
 import type { AuditedVideoTimeline } from "../../video/audit.js";
 import { extractCaptionCues } from "../../video/sidecar.js";
 import type { VideoAuditThresholds } from "../../video/spec.js";
 import type { ResolvedStoryboardAudio } from "./beat-audio.js";
 import type { VideoCheckResult } from "./check.js";
-import { validateThresholdsOption } from "./config.js";
 
 /** @internal */
 export interface ValidatedSharedCheckRenderOptions {
@@ -49,7 +49,7 @@ export function validateSharedCheckRenderOptions(
   const baseDir = assertOptionalBaseDir(
     options !== undefined ? getOwnProperty(options, "baseDir") : undefined,
   );
-  const thresholds = validateThresholdsOption(
+  const thresholds = validateAuditThresholds(
     options !== undefined ? getOwnProperty(options, "thresholds") : undefined,
   );
   const rawSignal = options !== undefined ? getOwnProperty(options, "signal") : undefined;

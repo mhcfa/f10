@@ -324,6 +324,8 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
         `  "resolvePrerecordedAudioPath",`,
         `  "resolveVideoOption",`,
         `  "validateThresholdsOption",`,
+        `  "validateAuditThresholds",`,
+        `  "validateSidecarOptions",`,
         `  "buildFfmpegMuxArgs",`,
         `  "openFfmpegMuxSession",`,
         `  "resolveWorkerUrl",`,

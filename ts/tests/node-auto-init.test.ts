@@ -118,6 +118,7 @@ describe("Scenario 3: Root 'f10-engine' conditional Node auto-init, export parit
         `  "assertOptionalBaseDir",`,
         `  "parseBaseDirOptions",`,
         `  "getOwnProperty",`,
+        `  "isControlCodePoint",`,
         `  "serializeDocumentValue",`,
         `  "serializeFiniteJson",`,
         `  "writeStreamChunk",`,

@@ -1946,4 +1946,102 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
     );
     expect(cyclicErr.astPath).toBe("scenes[0].transition.pairs[0].to");
   });
+
+  it("accepts multiline \\n labels in chart/table/list/sankey/mark selectors while keeping empty, control chars, and identifier \\n rejected", () => {
+    const ml = "Q1\n2026";
+    const mlSeries = "Core\nRevenue";
+
+    // 1. All selector builders accepting IndexOrName / { label } accept `\n` verbatim and round-trip through raw storyboard()
+    const validSelectors = [
+      target.bar("c1", ml),
+      target.groupedBar("c2", { category: ml, series: mlSeries }),
+      target.stackedSegment("c3", { category: ml, series: mlSeries }),
+      target.stackCategory("c3", ml),
+      target.bridgeStep("c4", "Net\nIncome"),
+      target.series("c5", mlSeries),
+      target.range("c6", "DCF\nRange"),
+      target.xyPoint("c7", { series: mlSeries, point: "Outlier\nCo" }),
+      target.slice("c8", "Cloud\nTier"),
+      target.tile("c9", "North\nAmerica"),
+      target.tile("c10", { group: "EMEA\nCore", item: "UK\nOps" }),
+      target.treemapGroup("c10", "EMEA\nCore"),
+      target.sankeyStage("c11", "Stage 1\nRevenue"),
+      target.sankeyNode("c11", { label: "Gross\nProfit" }),
+      target.sankeyPath("c11", [{ label: "Total\nRev" }, { label: "Gross\nProfit" }]),
+      target.mark("c1", { label: "Peak\nTarget" }),
+      target.mark("c1", { label: "Peak\nTarget", kind: "callout" }),
+      // Blank-multiline strings pass builder validation (deferred to resolver UNKNOWN_TARGET, matching "   ")
+      target.bar("c1", "\n"),
+      target.bar("c1", "  \n  "),
+      target.sankeyNode("c11", { label: "\n" }),
+      target.mark("c1", { label: " \n " }),
+    ];
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: validSelectors.map((sel, i) => ({
+            id: `b-${i}`,
+            durationSec: 1,
+            actions: [{ effect: "highlight", target: sel }],
+          })),
+        }),
+      ],
+    });
+    expect(sb.scenes[0]?.beats).toHaveLength(validSelectors.length);
+    const rawRoundTrip = builders.normalizeStoryboardSpec(JSON.parse(JSON.stringify(sb)));
+    expect(rawRoundTrip).toEqual(sb);
+
+    // 2. Empty strings and non-`\n` control characters remain rejected on label selectors
+    for (const badLabel of ["", "a\rb", "a\r\nb", "a\tb", "a\0b", "a\x7fb", "a\x85b"]) {
+      expectInvalidValue(() => target.bar("c1", badLabel));
+      expectInvalidValue(() => target.sankeyNode("c11", { label: badLabel }));
+      expectInvalidValue(() => target.sankeyPath("c11", [{ label: badLabel }, { nodeId: "n2" }]));
+      expectInvalidValue(() => target.mark("c1", { label: badLabel }));
+    }
+
+    // 3. Identifier fields continue rejecting `\n`
+    expectInvalidValue(() => target.node("bad\nid"));
+    expectInvalidValue(() => target.span("bad\nspan"));
+    expectInvalidValue(() => target.sankeyNode("c11", "bad\nnode"));
+    expectInvalidValue(() => target.sankeyNode("c11", { nodeId: "bad\nnode" }));
+    expectInvalidValue(() => target.sankeyLink("c11", { sourceId: "a\nb", targetId: "c" }));
+    expectInvalidValue(() => target.sankeyLink("c11", { sourceId: "a", targetId: "c\nd" }));
+    expectInvalidValue(() => target.diagramAnchor("diag", "bad\nanchor"));
+    expectInvalidValue(() =>
+      target.diagramConnector("diag", { fromAnchor: "a\nb", toAnchor: "c" }),
+    );
+    expectInvalidValue(() =>
+      target.diagramConnector("diag", { fromAnchor: "a", toAnchor: "b\nc" }),
+    );
+    expectInvalidValue(() =>
+      target.diagramConnectorLabel("diag", { connector: 0, label: { elementId: "lbl\n1" } }),
+    );
+    expectInvalidValue(() => target.svgElement("art", "elem\n1"));
+    expectInvalidValue(() =>
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: ["bad\nid"] },
+            beats: [{ durationSec: 1 }],
+          }),
+        ],
+      }),
+    );
+    expectInvalidValue(() =>
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", pairs: [{ from: "a\nb", to: "c" }] },
+            beats: [{ durationSec: 1 }],
+          }),
+        ],
+      }),
+    );
+    expectInvalidValue(() => beat({ id: "beat\n1", durationSec: 1 }));
+    expectInvalidValue(() => scene({ pageId: "page\n1", beats: [{ durationSec: 1 }] }));
+  });
 });

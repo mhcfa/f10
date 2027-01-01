@@ -14,6 +14,7 @@ import {
   assertObjectInput,
   assertObjectWithKeys,
   getOwnProperty,
+  isControlCodePoint,
   joinAstPath,
   keysOf,
   normalizeFiniteF64,
@@ -524,10 +525,6 @@ function fail(message: string, astPath?: string): never {
   );
 }
 
-function isControlCodePoint(cp: number): boolean {
-  return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f);
-}
-
 function hasForbiddenControlChar(
   text: string,
   mode: "strict" | "allowNewline" = "strict",
@@ -665,7 +662,10 @@ function assertIndexOrName(value: unknown, astPath: string): IndexOrName {
     return assertNonNegativeInteger(value, astPath);
   }
   if (typeof value === "string") {
-    return assertNonEmptyString(value, astPath, { allowWhitespaceOnly: true });
+    return assertNonEmptyString(value, astPath, {
+      allowWhitespaceOnly: true,
+      allowNewline: true,
+    });
   }
   return fail(`expected non-negative integer or string, got ${formatUnknownValue(value)}`, astPath);
 }
@@ -720,6 +720,7 @@ function normalizeSankeyNodeSelector(
       return {
         label: assertNonEmptyString(getOwnProperty(raw, "label"), joinAstPath(astPath, "label"), {
           allowWhitespaceOnly: true,
+          allowNewline: true,
         }),
       };
     }
@@ -748,7 +749,7 @@ function normalizeChartMarkSelector(
       const label = assertNonEmptyString(
         getOwnProperty(raw, "label"),
         joinAstPath(astPath, "label"),
-        { allowWhitespaceOnly: true },
+        { allowWhitespaceOnly: true, allowNewline: true },
       );
       const rawKind = getOwnProperty(raw, "kind");
       return rawKind !== undefined

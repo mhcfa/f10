@@ -27,12 +27,7 @@ import {
   DEFAULT_VIDEO_MIN_EDGE_PX,
   VIDEO_PRESETS,
 } from "../../video/spec.js";
-import type {
-  StoryboardMusicSpec,
-  StoryboardSpec,
-  VideoAuditThresholds,
-  VideoConfig,
-} from "../../video/spec.js";
+import type { StoryboardMusicSpec, StoryboardSpec, VideoConfig } from "../../video/spec.js";
 import type { VideoQuality } from "./mux.js";
 
 /**
@@ -65,14 +60,6 @@ const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
   widthPx: true,
   heightPx: true,
   fps: true,
-});
-
-const THRESHOLDS_KEYS = keysOf<VideoAuditThresholds>({
-  maxWpm: true,
-  maxCjkCharsPerMin: true,
-  maxStaticHoldSec: true,
-  targetDurationSec: true,
-  warnUnreferencedTargets: true,
 });
 
 function assertPositiveEvenPx(value: unknown, field: string): number {
@@ -236,49 +223,6 @@ export function resolveDerivedVideoConfig(
   return quality === "draft"
     ? deriveDraftVideoConfig(VIDEO_PRESETS["1080p"])
     : { ...VIDEO_PRESETS["1080p"] };
-}
-
-/**
- * Shared strict validator for optional `VideoAuditThresholds` objects.
- *
- * @internal
- */
-export function validateThresholdsOption(raw: unknown): VideoAuditThresholds | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  assertObjectWithKeys(raw, THRESHOLDS_KEYS, "VideoAuditThresholds", "thresholds");
-  const parsePositive = (key: string): number | undefined => {
-    const val = getOwnProperty(raw, key);
-    if (val === undefined) {
-      return undefined;
-    }
-    if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) {
-      throw new F10Error(
-        "INVALID_VALUE",
-        `thresholds.${key} must be a finite number > 0 (got ${formatUnknownValue(val)})`,
-      );
-    }
-    return val;
-  };
-  const maxWpm = parsePositive("maxWpm");
-  const maxCjkCharsPerMin = parsePositive("maxCjkCharsPerMin");
-  const maxStaticHoldSec = parsePositive("maxStaticHoldSec");
-  const targetDurationSec = parsePositive("targetDurationSec");
-  const rawWarnUnref = getOwnProperty(raw, "warnUnreferencedTargets");
-  if (rawWarnUnref !== undefined && typeof rawWarnUnref !== "boolean") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `thresholds.warnUnreferencedTargets must be a boolean (got ${formatUnknownValue(rawWarnUnref)})`,
-    );
-  }
-  return {
-    ...(maxWpm !== undefined ? { maxWpm } : {}),
-    ...(maxCjkCharsPerMin !== undefined ? { maxCjkCharsPerMin } : {}),
-    ...(maxStaticHoldSec !== undefined ? { maxStaticHoldSec } : {}),
-    ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
-    ...(rawWarnUnref !== undefined ? { warnUnreferencedTargets: rawWarnUnref } : {}),
-  };
 }
 
 /**

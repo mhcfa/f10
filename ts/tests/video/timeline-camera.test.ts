@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import type { DocumentTargets } from "../../src/audit.js";
+import type { DocumentTargets, Rect } from "../../src/audit.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import { scene, storyboard, target } from "../../src/video/builders.js";
 import { easeInOutCubic, lerp } from "../../src/video/easing.js";
-import { solveVideoTimeline } from "../../src/video/timeline/index.js";
+import { computeRectsUnion, resolveStoryboard } from "../../src/video/resolver/index.js";
+import type { ResolvedStoryboardResult } from "../../src/video/resolver/index.js";
+import {
+  analyzeResolvedVideoTimeline,
+  solveVideoTimeline,
+} from "../../src/video/timeline/index.js";
 import { assertMonotonic } from "../helpers/video-timeline.js";
 
 describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", () => {
@@ -2901,6 +2906,134 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
     );
     expect(earlyWarnings).toHaveLength(2);
   });
+
+  it("handles missing, zero-area, and NaN zoom target rects via shared computeRectsUnion without NaN leakage", () => {
+    // 1. Direct computeRectsUnion boundary tests
+    expect(computeRectsUnion([])).toBeUndefined();
+    expect(
+      computeRectsUnion([
+        { x: 10, y: 20, width: 0, height: 100 },
+        { x: 30, y: 40, width: 100, height: 0 },
+        { x: 50, y: 60, width: -10, height: 50 },
+      ]),
+    ).toBeUndefined();
+    expect(computeRectsUnion([{ x: Number.NaN, y: 10, width: 100, height: 50 }])).toBeUndefined();
+    expect(
+      computeRectsUnion([
+        { x: Number.NaN, y: 0, width: 100, height: 100 },
+        { x: 40, y: 60, width: 200, height: 100 },
+      ]),
+    ).toEqual({ x: 40, y: 60, width: 200, height: 100 });
+
+    // 2. Synthetic ResolvedStoryboardResult zoom targets passed to analyzeResolvedVideoTimeline
+    const video = { widthPx: 960, heightPx: 540, fps: 10 };
+    const validRect: Rect = { x: 60, y: 120, width: 320, height: 180 };
+    const baseTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "card-a", kind: "box", astPath: "pages[0].root.children[0]", rect: validRect },
+            {
+              id: "card-b",
+              kind: "box",
+              astPath: "pages[0].root.children[1]",
+              rect: { x: 440, y: 120, width: 200, height: 180 },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const singleSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "z-single",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [{ effect: "zoom", target: target.node("card-a"), until: "sceneEnd" }],
+            },
+          ],
+        }),
+      ],
+    });
+    const pairSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "z-pair",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  targets: [target.node("card-a"), target.node("card-b")],
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const baselineSingle = solveVideoTimeline({
+      storyboard: singleSb,
+      targets: baseTargets,
+      video,
+    });
+    const baseResolvedPair = resolveStoryboard(pairSb, baseTargets, video);
+
+    // (a) Missing rect on any target -> returns undefined and omits zoom camera segments
+    const missingRectAnalyzed = analyzeResolvedVideoTimeline({
+      resolved: withPatchedZoomRects(baseResolvedPair, [validRect, undefined]),
+      video,
+    });
+    const missingUnit = missingRectAnalyzed.timeline?.stateAt(8);
+    expect(missingUnit?.type).toBe("frame");
+    if (missingUnit?.type === "frame") {
+      expect(missingUnit.state.camera).toBeUndefined();
+    }
+
+    // (b) Zero-area-only rects -> computeRectsUnion yields undefined and omits zoom camera segments
+    const zeroAreaAnalyzed = analyzeResolvedVideoTimeline({
+      resolved: withPatchedZoomRects(baseResolvedPair, [
+        { x: 60, y: 120, width: 0, height: 180 },
+        { x: 440, y: 120, width: 200, height: 0 },
+      ]),
+      video,
+    });
+    const zeroUnit = zeroAreaAnalyzed.timeline?.stateAt(8);
+    expect(zeroUnit?.type).toBe("frame");
+    if (zeroUnit?.type === "frame") {
+      expect(zeroUnit.state.camera).toBeUndefined();
+    }
+
+    // (c) Partial-NaN rect alongside valid rect -> skips NaN rect without leaking y=0 into minY,
+    //     producing exact same camera pose as zooming solely on card-a!
+    const nanPairAnalyzed = analyzeResolvedVideoTimeline({
+      resolved: withPatchedZoomRects(baseResolvedPair, [
+        validRect,
+        { x: Number.NaN, y: 0, width: 100, height: 100 },
+      ]),
+      video,
+    });
+    const nanUnit = nanPairAnalyzed.timeline?.stateAt(8);
+    const baseUnit = baselineSingle.stateAt(8);
+    expect(nanUnit?.type).toBe("frame");
+    expect(baseUnit.type).toBe("frame");
+    if (nanUnit?.type === "frame" && baseUnit.type === "frame") {
+      expect(nanUnit.state.camera).toEqual(baseUnit.state.camera);
+    }
+  });
 });
 
 interface CameraScreenSample {
@@ -2994,4 +3127,44 @@ function assertStraightAndMonotonic(
     expect(sm.viewY).toBeLessThan(pageH);
     expect(sm.viewY + sm.vh).toBeGreaterThan(0);
   }
+}
+
+function withPatchedZoomRects(
+  resolved: ResolvedStoryboardResult,
+  rects: readonly (Rect | undefined)[],
+): ResolvedStoryboardResult {
+  return {
+    ...resolved,
+    scenes: resolved.scenes.map((sc) => ({
+      ...sc,
+      actions: sc.actions.map((act) =>
+        act.action.effect === "zoom" && act.resolvedTargets !== undefined
+          ? {
+              ...act,
+              resolvedTargets: act.resolvedTargets.map((rt, idx) => {
+                const patched = rects[idx];
+                if (patched === undefined) {
+                  if (rt.selectorType === "sankeyPath") {
+                    return {
+                      ok: rt.ok,
+                      selectorType: rt.selectorType,
+                      ownerNode: rt.ownerNode,
+                      nodeIds: rt.nodeIds,
+                      pathTargets: rt.pathTargets,
+                    };
+                  }
+                  return {
+                    ok: rt.ok,
+                    frameTarget: rt.frameTarget,
+                    selectorType: rt.selectorType,
+                    ...(rt.ownerNode !== undefined ? { ownerNode: rt.ownerNode } : {}),
+                  };
+                }
+                return { ...rt, rect: patched };
+              }),
+            }
+          : act,
+      ),
+    })),
+  };
 }

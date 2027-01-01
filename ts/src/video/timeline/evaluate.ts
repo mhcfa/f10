@@ -1,7 +1,12 @@
 import type { ChartTarget, DiagramTargets } from "../../audit.js";
 import { F10Error } from "../../errors.js";
 import { clamp01, easeInOutCubic, easeOutCubic, lateFade, lerp, normalizeZero } from "../easing.js";
-import { LINE_DRAW_PRESETS, chartTargetKey, frameTargetKey } from "../resolver/index.js";
+import {
+  LINE_DRAW_PRESETS,
+  assertExhaustive,
+  chartTargetKey,
+  frameTargetKey,
+} from "../resolver/index.js";
 import type {
   CameraSpec,
   EmphasisBox,
@@ -27,7 +32,7 @@ import type { ActiveSpotlightSample } from "./attention.js";
 import { cameraPoseToRect, evaluateCameraSegments } from "./camera.js";
 import { emitChartOpacitiesForNode, evaluateChartSpotlightState } from "./chart-opacity.js";
 import type { ChartEntranceState } from "./chart-opacity.js";
-import { TIMING_EPS_SEC, assertExhaustive, isAutoChartMarkOwned } from "./types.js";
+import { TIMING_EPS_SEC, isAutoChartMarkOwned } from "./types.js";
 import type { CompiledSceneEvaluatorData, TimedPageSpotlightAction } from "./types.js";
 
 // ---------------------------------------------------------------------------

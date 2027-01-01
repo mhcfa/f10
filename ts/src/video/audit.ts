@@ -3,7 +3,8 @@
  */
 
 import { F10Error, formatUnknownValue } from "../errors.js";
-import { describeAction, resolveStoryboard } from "./resolver/index.js";
+import { assertObjectWithKeys, getOwnProperty, keysOf, normalizeFiniteF64 } from "../validate.js";
+import { describeAction, resolveStoryboard, validateVideoConfig } from "./resolver/index.js";
 import type { ResolvedStoryboardResult } from "./resolver/index.js";
 import {
   DEFAULT_MAX_CJK_CHARS_PER_MIN,
@@ -45,6 +46,85 @@ export interface AuditedVideoTimeline {
   readonly timeline?: SolvedVideoTimeline;
 }
 
+const THRESHOLDS_KEYS = keysOf<VideoAuditThresholds>({
+  maxWpm: true,
+  maxCjkCharsPerMin: true,
+  maxStaticHoldSec: true,
+  targetDurationSec: true,
+  warnUnreferencedTargets: true,
+});
+
+const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
+  widthPx: true,
+  heightPx: true,
+  fps: true,
+});
+
+/**
+ * Shared strict validator for optional `VideoAuditThresholds` objects.
+ *
+ * @internal
+ */
+export function validateAuditThresholds(raw: unknown): VideoAuditThresholds | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  assertObjectWithKeys(raw, THRESHOLDS_KEYS, "VideoAuditThresholds", "thresholds");
+  const parsePositive = (key: string): number | undefined => {
+    const val = getOwnProperty(raw, key);
+    if (val === undefined) {
+      return undefined;
+    }
+    if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `thresholds.${key} must be a finite number > 0 (got ${formatUnknownValue(val)})`,
+      );
+    }
+    return val;
+  };
+  const maxWpm = parsePositive("maxWpm");
+  const maxCjkCharsPerMin = parsePositive("maxCjkCharsPerMin");
+  const maxStaticHoldSec = parsePositive("maxStaticHoldSec");
+  const targetDurationSec = parsePositive("targetDurationSec");
+  const rawWarnUnref = getOwnProperty(raw, "warnUnreferencedTargets");
+  if (rawWarnUnref !== undefined && typeof rawWarnUnref !== "boolean") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `thresholds.warnUnreferencedTargets must be a boolean (got ${formatUnknownValue(rawWarnUnref)})`,
+    );
+  }
+  return {
+    ...(maxWpm !== undefined ? { maxWpm } : {}),
+    ...(maxCjkCharsPerMin !== undefined ? { maxCjkCharsPerMin } : {}),
+    ...(maxStaticHoldSec !== undefined ? { maxStaticHoldSec } : {}),
+    ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
+    ...(rawWarnUnref !== undefined ? { warnUnreferencedTargets: rawWarnUnref } : {}),
+  };
+}
+
+function parseFiniteVideoField(raw: object, key: "widthPx" | "heightPx" | "fps"): number {
+  const val = getOwnProperty(raw, key);
+  const astPath = `video.${key}`;
+  if (typeof val !== "number") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${astPath}\`: expected finite number, got ${formatUnknownValue(val)}`,
+      { astPath },
+    );
+  }
+  return normalizeFiniteF64(val, astPath);
+}
+
+function normalizeAuditVideoConfig(raw: unknown): VideoConfig {
+  assertObjectWithKeys(raw, VIDEO_CONFIG_KEYS, "VideoConfig", "video");
+  return {
+    widthPx: parseFiniteVideoField(raw, "widthPx"),
+    heightPx: parseFiniteVideoField(raw, "heightPx"),
+    fps: parseFiniteVideoField(raw, "fps"),
+  };
+}
+
 /**
  * Audits an already-resolved storyboard in a single timeline analysis pass, returning both
  * the `VideoAuditReport` and the solved `SolvedVideoTimeline` (when error-free).
@@ -54,16 +134,17 @@ export interface AuditedVideoTimeline {
 export function auditResolvedVideoTimeline(
   input: AuditResolvedVideoTimelineInput,
 ): AuditedVideoTimeline {
-  const rawWarnUnref = input.thresholds?.warnUnreferencedTargets;
-  if (rawWarnUnref !== undefined && typeof rawWarnUnref !== "boolean") {
+  const thresholds = validateAuditThresholds(input.thresholds);
+  const video = normalizeAuditVideoConfig(input.video);
+  if (input.resolved.videoValid && validateVideoConfig(video).length > 0) {
     throw new F10Error(
       "INVALID_VALUE",
-      `thresholds.warnUnreferencedTargets must be a boolean (got ${formatUnknownValue(rawWarnUnref)})`,
+      `video config (${video.widthPx}x${video.heightPx} @ ${video.fps}fps) is invalid for a resolved storyboard marked videoValid`,
     );
   }
   const analyzed = analyzeResolvedVideoTimeline({
     resolved: input.resolved,
-    video: input.video,
+    video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
     ...(input.missingDurationPolicy !== undefined
       ? { missingDurationPolicy: input.missingDurationPolicy }
@@ -72,7 +153,7 @@ export function auditResolvedVideoTimeline(
   const storyboard = analyzed.resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...analyzed.diagnostics];
 
-  if (rawWarnUnref === true) {
+  if (thresholds?.warnUnreferencedTargets === true) {
     for (const u of analyzed.resolved.unreferencedTargets) {
       diagnostics.push({
         code: "UNREFERENCED_TARGET",
@@ -84,10 +165,10 @@ export function auditResolvedVideoTimeline(
     }
   }
 
-  const maxWpm = input.thresholds?.maxWpm ?? DEFAULT_MAX_WPM;
-  const maxCjkCpm = input.thresholds?.maxCjkCharsPerMin ?? DEFAULT_MAX_CJK_CHARS_PER_MIN;
-  const maxStaticHoldSec = input.thresholds?.maxStaticHoldSec ?? DEFAULT_MAX_STATIC_HOLD_SEC;
-  const budgetSec = input.thresholds?.targetDurationSec ?? storyboard.targetDurationSec;
+  const maxWpm = thresholds?.maxWpm ?? DEFAULT_MAX_WPM;
+  const maxCjkCpm = thresholds?.maxCjkCharsPerMin ?? DEFAULT_MAX_CJK_CHARS_PER_MIN;
+  const maxStaticHoldSec = thresholds?.maxStaticHoldSec ?? DEFAULT_MAX_STATIC_HOLD_SEC;
+  const budgetSec = thresholds?.targetDurationSec ?? storyboard.targetDurationSec;
 
   const solvedSceneByIndex = new Map<number, NonNullable<typeof analyzed.solvedScenes>[number]>();
   if (analyzed.solvedScenes !== undefined) {
@@ -234,9 +315,9 @@ export function auditResolvedVideoTimeline(
     errorCount,
     warningCount,
     video: {
-      widthPx: input.video.widthPx,
-      heightPx: input.video.heightPx,
-      fps: input.video.fps,
+      widthPx: video.widthPx,
+      heightPx: video.heightPx,
+      fps: video.fps,
     },
     ...(tl !== undefined
       ? {
@@ -264,12 +345,14 @@ export function auditResolvedVideoTimeline(
  * thresholds, collecting all errors and warnings into a plain JSON-serializable `VideoAuditReport`.
  */
 export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditReport {
-  const resolved = resolveStoryboard(input.storyboard, input.targets, input.video);
+  const thresholds = validateAuditThresholds(input.thresholds);
+  const video = normalizeAuditVideoConfig(input.video);
+  const resolved = resolveStoryboard(input.storyboard, input.targets, video);
   return auditResolvedVideoTimeline({
     resolved,
-    video: input.video,
+    video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
     missingDurationPolicy: "strict",
-    ...(input.thresholds !== undefined ? { thresholds: input.thresholds } : {}),
+    ...(thresholds !== undefined ? { thresholds } : {}),
   }).report;
 }

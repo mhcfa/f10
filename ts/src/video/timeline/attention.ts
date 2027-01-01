@@ -116,7 +116,7 @@ function resolveSpotlightRegionRect(
   return undefined;
 }
 
-function spotlightCutoutCoversNode(
+export function spotlightCutoutCoversNode(
   region: EmphasisBox["region"],
   padding: number,
   ownerNodeId: string,

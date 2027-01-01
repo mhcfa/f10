@@ -2655,4 +2655,523 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       ).toBeCloseTo(1 - expectedW * 0.75, 6);
     }
   });
+
+  it("synthesizes deduplicated owner-node cutouts for mixed page-level + sub-target highlight pools with monotonic ramp/cross-fade/release and zero double-dimming", () => {
+    const mixedTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "card-a",
+              kind: "box",
+              astPath: "card-a",
+              rect: { x: 20, y: 20, width: 160, height: 100 },
+            },
+            {
+              id: "card-c",
+              kind: "box",
+              astPath: "card-c",
+              rect: { x: 20, y: 140, width: 160, height: 100 },
+            },
+            {
+              id: "ex-chart",
+              kind: "box",
+              astPath: "ex-chart",
+              rect: { x: 200, y: 20, width: 240, height: 140 },
+            },
+            {
+              id: "chart-b",
+              kind: "chart",
+              astPath: "ex-chart.child",
+              rect: { x: 210, y: 30, width: 220, height: 120 },
+              detail: {
+                type: "chart",
+                preset: "timelineBars",
+                categories: ["Q1", "Q2"],
+                series: [],
+                marks: [],
+                targets: [
+                  {
+                    target: { kind: "bar", categoryIndex: 0 },
+                    label: "Q1",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 220, y: 50, width: 40, height: 80 },
+                  },
+                  {
+                    target: { kind: "bar", categoryIndex: 1 },
+                    label: "Q2",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 300, y: 40, width: 40, height: 90 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "tbl",
+              kind: "table",
+              astPath: "tbl",
+              rect: { x: 460, y: 20, width: 220, height: 120 },
+              detail: {
+                type: "table",
+                headerRows: [
+                  {
+                    index: 0,
+                    firstCellText: "Metric",
+                    rect: { x: 460, y: 20, width: 220, height: 30 },
+                    cells: [
+                      { colStart: 0, colSpan: 1, rect: { x: 460, y: 20, width: 110, height: 30 } },
+                      { colStart: 1, colSpan: 1, rect: { x: 570, y: 20, width: 110, height: 30 } },
+                    ],
+                  },
+                ],
+                bodyRows: [
+                  {
+                    index: 0,
+                    kind: "data",
+                    firstCellText: "Rev",
+                    rect: { x: 460, y: 50, width: 220, height: 30 },
+                    cells: [
+                      { colStart: 0, colSpan: 1, rect: { x: 460, y: 50, width: 110, height: 30 } },
+                      { colStart: 1, colSpan: 1, rect: { x: 570, y: 50, width: 110, height: 30 } },
+                    ],
+                  },
+                  {
+                    index: 1,
+                    kind: "data",
+                    firstCellText: "EBITDA",
+                    rect: { x: 460, y: 80, width: 220, height: 30 },
+                    cells: [
+                      { colStart: 0, colSpan: 1, rect: { x: 460, y: 80, width: 110, height: 30 } },
+                      { colStart: 1, colSpan: 1, rect: { x: 570, y: 80, width: 110, height: 30 } },
+                    ],
+                  },
+                ],
+                columns: [
+                  {
+                    index: 0,
+                    headerText: "Metric",
+                    rect: { x: 460, y: 20, width: 110, height: 90 },
+                  },
+                  { index: 1, headerText: "Val", rect: { x: 570, y: 20, width: 110, height: 90 } },
+                ],
+              },
+            },
+            {
+              id: "lst",
+              kind: "list",
+              astPath: "lst",
+              rect: { x: 700, y: 20, width: 220, height: 120 },
+              detail: {
+                type: "list",
+                items: [
+                  {
+                    index: 0,
+                    depth: 0,
+                    text: "First",
+                    rect: { x: 700, y: 20, width: 220, height: 30 },
+                  },
+                  {
+                    index: 1,
+                    depth: 0,
+                    text: "Second",
+                    rect: { x: 700, y: 50, width: 220, height: 30 },
+                  },
+                ],
+              },
+            },
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "diag",
+              rect: { x: 200, y: 200, width: 240, height: 160 },
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "a", rect: { x: 210, y: 210, width: 60, height: 40 } },
+                  { name: "b", rect: { x: 350, y: 210, width: 60, height: 40 } },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "a",
+                    toAnchor: "b",
+                    labels: [],
+                  },
+                  {
+                    kind: "bus",
+                    index: 1,
+                    fromAnchor: "a",
+                    labels: [],
+                    branches: [
+                      { index: 0, toAnchor: "b", labels: [] },
+                      { index: 1, toAnchor: "a", labels: [] },
+                    ],
+                  },
+                ],
+              },
+            },
+            {
+              id: "sk",
+              kind: "chart",
+              astPath: "sk",
+              rect: { x: 460, y: 200, width: 240, height: 160 },
+              detail: {
+                type: "chart",
+                preset: "sankey",
+                categories: [],
+                series: [],
+                marks: [],
+                sankeyStages: [
+                  { stageIndex: 0, nodeIds: ["rev"] },
+                  { stageIndex: 1, nodeIds: ["gp", "cogs"] },
+                ],
+                targets: [
+                  {
+                    target: { kind: "sankeyNode", nodeId: "rev" },
+                    label: "Rev",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 470, y: 210, width: 40, height: 120 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "gp" },
+                    label: "GP",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 620, y: 210, width: 40, height: 60 },
+                  },
+                  {
+                    target: { kind: "sankeyNode", nodeId: "cogs" },
+                    label: "COGS",
+                    hasShape: true,
+                    hasLabel: true,
+                    rect: { x: 620, y: 280, width: 40, height: 50 },
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "rev", targetId: "gp" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                  {
+                    target: { kind: "sankeyLink", sourceId: "rev", targetId: "cogs" },
+                    hasShape: true,
+                    hasLabel: false,
+                  },
+                ],
+              },
+            },
+            {
+              id: "art",
+              kind: "image",
+              astPath: "art",
+              rect: { x: 720, y: 200, width: 120, height: 120 },
+              detail: {
+                type: "image",
+                format: "svg",
+                svgElements: [
+                  { id: "ring", kind: "path", rect: { x: 730, y: 210, width: 80, height: 80 } },
+                ],
+              },
+            },
+          ],
+          spans: [
+            {
+              id: "s1",
+              astPath: "card-a.span",
+              ownerNodeId: "card-a",
+              text: "Key metric",
+              rects: [{ x: 30, y: 30, width: 80, height: 14 }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const video = { widthPx: 960, heightPx: 540, fps: 20 };
+
+    // 1. All sub-target owner kinds + span/svgElement mixed highlights synthesize owner-node cutouts
+    //    with padding: 0, radius: 0; enclosing wrapper `[ex-chart, bar(0)]` deduplicates cleanly!
+    const allKindsSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            // Beat 0: disjoint node + chart bar
+            {
+              durationSec: 0.6,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [target.node("card-a"), target.bar("chart-b", 0)],
+                  dimOpacity: 0.25,
+                },
+              ],
+            },
+            // Beat 1: enclosing wrapper ex-chart + chart-b bar(0) -> MUST emit ONLY 1 cutout (ex-chart)!
+            {
+              durationSec: 0.6,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [target.node("ex-chart"), target.bar("chart-b", 0)],
+                  dimOpacity: 0.25,
+                },
+              ],
+            },
+            // Beat 2: table rows/cols/cells + list + diagram anchor/connector/branch + sankeyPath + span + svgElement
+            {
+              durationSec: 0.6,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.span("s1"),
+                    target.svgElement("art", "ring"),
+                    target.tableHeaderRow("tbl", 0),
+                    target.tableBodyRow("tbl", 0),
+                    target.tableColumn("tbl", 0),
+                    target.tableCell("tbl", { row: 1, column: 1 }),
+                    target.listItem("lst", 0),
+                    target.diagramAnchor("diag", "a"),
+                    target.diagramConnector("diag", 0),
+                    target.diagramBusBranch("diag", 1, 0),
+                    target.sankeyPath("sk", ["rev", "gp"]),
+                  ],
+                  dimOpacity: 0,
+                },
+              ],
+            },
+            // Beat 3: two mixed actions in same cohort with until: "sceneEnd" (Infinity boundaries)
+            //         sharing ownerNodeId "chart-b" -> MUST emit only ONE synthetic chart-b cutout!
+            {
+              durationSec: 0.6,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [target.node("card-a"), target.bar("chart-b", 0)],
+                  dimOpacity: 0.25,
+                  until: "sceneEnd",
+                },
+                {
+                  effect: "highlight",
+                  targets: [target.node("card-c"), target.bar("chart-b", 1)],
+                  dimOpacity: 0.25,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const allKindsTl = solveVideoTimeline({ storyboard: allKindsSb, targets: mixedTargets, video });
+
+    // Beat 0 steady hold (t = 0.35s, frame 7): cutouts for card-a + synthetic chart-b (padding 0, radius 0)
+    const b0Hold = allKindsTl.stateAt(7);
+    expect(b0Hold.type).toBe("frame");
+    if (b0Hold.type === "frame") {
+      expect(b0Hold.state.spotlight?.dimOpacity).toBeCloseTo(0.25, 12);
+      expect(b0Hold.state.spotlight?.opacity).toBeCloseTo(1, 12);
+      expect(b0Hold.state.spotlight?.cutouts).toEqual([
+        expect.objectContaining({
+          region: { type: "target", target: { type: "node", id: "card-a" } },
+          weight: 1,
+        }),
+        {
+          region: { type: "target", target: { type: "node", id: "chart-b" } },
+          padding: 0,
+          radius: 0,
+          weight: 1,
+        },
+      ]);
+      const ovs = new Map((b0Hold.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      expect(
+        ovs.get(frameTargetKey({ type: "chartRole", id: "chart-b", role: "data" }))?.opacity,
+      ).toBeCloseTo(0.25, 12);
+      expect(
+        ovs.get(
+          frameTargetKey({
+            type: "chart",
+            id: "chart-b",
+            target: { kind: "bar", categoryIndex: 0 },
+          }),
+        )?.opacity,
+      ).toBe(1);
+    }
+
+    // Beat 1 steady hold (t = 0.95s, frame 19): enclosing ex-chart covers chart-b -> strictly 1 cutout!
+    const b1Hold = allKindsTl.stateAt(19);
+    expect(b1Hold.type).toBe("frame");
+    if (b1Hold.type === "frame") {
+      expect(b1Hold.state.spotlight?.cutouts).toHaveLength(1);
+      expect(b1Hold.state.spotlight?.cutouts[0]?.region).toEqual({
+        type: "target",
+        target: { type: "node", id: "ex-chart" },
+      });
+    }
+
+    // Beat 2 steady hold (t = 1.55s, frame 31, dimOpacity: 0): span + svgElement + 4 deduplicated owner cutouts
+    const b2Hold = allKindsTl.stateAt(31);
+    expect(b2Hold.type).toBe("frame");
+    if (b2Hold.type === "frame") {
+      expect(b2Hold.state.spotlight?.dimOpacity).toBe(0);
+      expect(b2Hold.state.spotlight?.opacity).toBe(1);
+      const cutoutTargets = (b2Hold.state.spotlight?.cutouts ?? []).map((c) =>
+        c.region.type === "target" ? frameTargetKey(c.region.target) : "rect",
+      );
+      expect(cutoutTargets).toEqual([
+        frameTargetKey({ type: "span", id: "s1" }),
+        frameTargetKey({ type: "svgElement", id: "art", elementId: "ring" }),
+        frameTargetKey({ type: "node", id: "tbl" }),
+        frameTargetKey({ type: "node", id: "lst" }),
+        frameTargetKey({ type: "node", id: "diag" }),
+        frameTargetKey({ type: "node", id: "sk" }),
+      ]);
+      for (const synthCutout of (b2Hold.state.spotlight?.cutouts ?? []).slice(2)) {
+        expect(synthCutout.padding).toBe(0);
+        expect(synthCutout.radius).toBe(0);
+        expect(synthCutout.weight).toBe(1);
+      }
+    }
+
+    // Beat 3 steady hold (t = 2.15s, frame 43): card-a, card-c, and a SINGLE chart-b cutout
+    const b3Hold = allKindsTl.stateAt(43);
+    expect(b3Hold.type).toBe("frame");
+    if (b3Hold.type === "frame") {
+      const chartCutouts = (b3Hold.state.spotlight?.cutouts ?? []).filter(
+        (c) =>
+          c.region.type === "target" &&
+          c.region.target.type === "node" &&
+          c.region.target.id === "chart-b",
+      );
+      expect(chartCutouts).toHaveLength(1);
+    }
+
+    // 2. Monotonicity across ramp-in, pure-page -> mixed cross-fade, mixed -> pure-page cross-fade, and release!
+    const crossSb = storyboard({
+      defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            // Beat 0 [0..1s]: pure page spotlight on card-a (dimOpacity 0.25)
+            {
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("card-a"),
+                  dimOpacity: 0.25,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            // Beat 1 [1..2s]: mixed [card-c, bar(0)] (cross-fades from pure page -> mixed over [1.0..1.4s])
+            {
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [target.node("card-c"), target.bar("chart-b", 0)],
+                  dimOpacity: 0.25,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            // Beat 2 [2..3s]: pure page spotlight on card-a (cross-fades from mixed -> pure page over [2.0..2.4s],
+            // then releases [2.6..3.0s])
+            {
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.node("card-a"),
+                  dimOpacity: 0.25,
+                  until: "nextBeat",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const crossTl = solveVideoTimeline({ storyboard: crossSb, targets: mixedTargets, video });
+
+    const effectiveChartVis = (
+      frameIdx: number,
+      barIndex: 0 | 1,
+    ): { readonly pageVis: number; readonly effective: number } => {
+      const unit = crossTl.stateAt(frameIdx);
+      expect(unit.type).toBe("frame");
+      if (unit.type !== "frame") {
+        return { pageVis: 1, effective: 1 };
+      }
+      const sp = unit.state.spotlight;
+      let cutoutW = 0;
+      if (sp !== undefined) {
+        for (const c of sp.cutouts) {
+          if (
+            c.region.type === "target" &&
+            c.region.target.type === "node" &&
+            c.region.target.id === "chart-b"
+          ) {
+            cutoutW += c.weight ?? 1;
+          }
+        }
+      }
+      const pageVis =
+        sp === undefined
+          ? 1
+          : 1 - (1 - Math.min(1, cutoutW)) * (sp.opacity ?? 1) * (1 - sp.dimOpacity);
+      const ovs = new Map((unit.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const roleOp =
+        ovs.get(frameTargetKey({ type: "chartRole", id: "chart-b", role: "data" }))?.opacity ?? 1;
+      const barOp =
+        ovs.get(
+          frameTargetKey({
+            type: "chart",
+            id: "chart-b",
+            target: { kind: "bar", categoryIndex: barIndex },
+          }),
+        )?.opacity ?? roleOp;
+      return { pageVis, effective: pageVis * barOp };
+    };
+
+    // Pure-page -> mixed cross-fade [frames 20..28 = 1.0s..1.4s]:
+    // bar(0) rises monotonically 0.25 -> 1.0; sibling bar(1) stays CONSTANT at 0.25 (zero bump/dip!)
+    let prevBar0 = 0.25;
+    for (let f = 20; f <= 28; f += 1) {
+      const v0 = effectiveChartVis(f, 0).effective;
+      const v1 = effectiveChartVis(f, 1).effective;
+      expect(v0).toBeGreaterThanOrEqual(prevBar0 - 1e-9);
+      expect(v0).toBeLessThanOrEqual(1 + 1e-9);
+      expect(v1).toBeCloseTo(0.25, 6);
+      prevBar0 = v0;
+    }
+    expect(prevBar0).toBeCloseTo(1.0, 6);
+
+    // Mixed -> pure-page cross-fade [frames 40..48 = 2.0s..2.4s]:
+    // bar(0) declines monotonically 1.0 -> 0.25; sibling bar(1) stays CONSTANT at 0.25 (zero bump/dip!)
+    prevBar0 = 1.0;
+    for (let f = 40; f <= 48; f += 1) {
+      const v0 = effectiveChartVis(f, 0).effective;
+      const v1 = effectiveChartVis(f, 1).effective;
+      expect(v0).toBeLessThanOrEqual(prevBar0 + 1e-9);
+      expect(v0).toBeGreaterThanOrEqual(0.25 - 1e-9);
+      expect(v1).toBeCloseTo(0.25, 6);
+      prevBar0 = v0;
+    }
+    expect(prevBar0).toBeCloseTo(0.25, 6);
+  });
 });

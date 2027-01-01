@@ -8,6 +8,9 @@
 import type {
   ChartTarget,
   ChartTargets,
+  DiagramAnchorTargetInfo,
+  DiagramConnectorLabelTargetInfo,
+  DiagramTargets,
   DocumentTargets,
   NodeTargetInfo,
   PageTargets,
@@ -286,6 +289,200 @@ function isWholeSankeyNodeCoverage(
     return sankeyNodeBelongsToStage(chart, existing.target.stageIndex, nodeId);
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Diagram connector matching (1:1 mirror of Rust `morph_diagram.rs`)
+// ---------------------------------------------------------------------------
+
+interface MatchedEdgePair {
+  readonly fromConnIdx: number;
+  readonly toConnIdx: number;
+}
+
+interface MatchedBusBranchPair {
+  readonly fromBranchIdx: number;
+  readonly toBranchIdx: number;
+}
+
+interface MatchedBusPair {
+  readonly fromConnIdx: number;
+  readonly toConnIdx: number;
+  readonly matchedBranches: readonly MatchedBusBranchPair[];
+}
+
+interface DiagramConnectorMatching {
+  readonly matchedEdges: readonly MatchedEdgePair[];
+  readonly matchedBuses: readonly MatchedBusPair[];
+}
+
+type UniqueSlot =
+  | { readonly kind: "unique"; readonly index: number }
+  | { readonly kind: "duplicate" };
+
+function recordUniqueSlot(map: Map<string, UniqueSlot>, key: string, idx: number): void {
+  if (map.has(key)) {
+    map.set(key, { kind: "duplicate" });
+  } else {
+    map.set(key, { kind: "unique", index: idx });
+  }
+}
+
+function edgeConnectorKey(fromAnchor: string, toAnchor: string): string {
+  return JSON.stringify([fromAnchor, toAnchor]);
+}
+
+function matchDiagramConnectors(
+  fromDiag: DiagramTargets,
+  toDiag: DiagramTargets,
+  sameNode: boolean,
+): DiagramConnectorMatching {
+  const matchedEdges: MatchedEdgePair[] = [];
+  const matchedBuses: MatchedBusPair[] = [];
+
+  if (sameNode) {
+    const count = Math.min(fromDiag.connectors.length, toDiag.connectors.length);
+    for (let idx = 0; idx < count; idx += 1) {
+      const connA = fromDiag.connectors[idx];
+      const connB = toDiag.connectors[idx];
+      if (connA === undefined || connB === undefined) {
+        continue;
+      }
+      if (connA.kind === "edge" && connB.kind === "edge") {
+        matchedEdges.push({ fromConnIdx: idx, toConnIdx: idx });
+      } else if (connA.kind === "bus" && connB.kind === "bus") {
+        const branchCount = Math.min(connA.branches.length, connB.branches.length);
+        const matchedBranches: MatchedBusBranchPair[] = [];
+        for (let bIdx = 0; bIdx < branchCount; bIdx += 1) {
+          matchedBranches.push({ fromBranchIdx: bIdx, toBranchIdx: bIdx });
+        }
+        matchedBuses.push({ fromConnIdx: idx, toConnIdx: idx, matchedBranches });
+      }
+    }
+    return { matchedEdges, matchedBuses };
+  }
+
+  const edgesA = new Map<string, UniqueSlot>();
+  const busesA = new Map<string, UniqueSlot>();
+  for (let idx = 0; idx < fromDiag.connectors.length; idx += 1) {
+    const conn = fromDiag.connectors[idx];
+    if (conn === undefined) {
+      continue;
+    }
+    switch (conn.kind) {
+      case "edge":
+        recordUniqueSlot(edgesA, edgeConnectorKey(conn.fromAnchor, conn.toAnchor), idx);
+        break;
+      case "bus":
+        recordUniqueSlot(busesA, conn.fromAnchor, idx);
+        break;
+      default:
+        assertExhaustive(conn, "DiagramConnectorTargetInfo");
+    }
+  }
+
+  const edgesB = new Map<string, UniqueSlot>();
+  const busesB = new Map<string, UniqueSlot>();
+  for (let idx = 0; idx < toDiag.connectors.length; idx += 1) {
+    const conn = toDiag.connectors[idx];
+    if (conn === undefined) {
+      continue;
+    }
+    switch (conn.kind) {
+      case "edge":
+        recordUniqueSlot(edgesB, edgeConnectorKey(conn.fromAnchor, conn.toAnchor), idx);
+        break;
+      case "bus":
+        recordUniqueSlot(busesB, conn.fromAnchor, idx);
+        break;
+      default:
+        assertExhaustive(conn, "DiagramConnectorTargetInfo");
+    }
+  }
+
+  for (let toIdx = 0; toIdx < toDiag.connectors.length; toIdx += 1) {
+    const connB = toDiag.connectors[toIdx];
+    if (connB === undefined) {
+      continue;
+    }
+    switch (connB.kind) {
+      case "edge": {
+        const key = edgeConnectorKey(connB.fromAnchor, connB.toAnchor);
+        const slotB = edgesB.get(key);
+        const slotA = edgesA.get(key);
+        if (
+          slotB !== undefined &&
+          slotB.kind === "unique" &&
+          slotB.index === toIdx &&
+          slotA !== undefined &&
+          slotA.kind === "unique"
+        ) {
+          matchedEdges.push({ fromConnIdx: slotA.index, toConnIdx: toIdx });
+        }
+        break;
+      }
+      case "bus": {
+        const key = connB.fromAnchor;
+        const slotB = busesB.get(key);
+        const slotA = busesA.get(key);
+        if (
+          slotB !== undefined &&
+          slotB.kind === "unique" &&
+          slotB.index === toIdx &&
+          slotA !== undefined &&
+          slotA.kind === "unique"
+        ) {
+          const connA = fromDiag.connectors[slotA.index];
+          if (connA !== undefined && connA.kind === "bus") {
+            const branchesA = new Map<string, UniqueSlot>();
+            for (let bIdx = 0; bIdx < connA.branches.length; bIdx += 1) {
+              const br = connA.branches[bIdx];
+              if (br !== undefined) {
+                recordUniqueSlot(branchesA, br.toAnchor, bIdx);
+              }
+            }
+            const branchesB = new Map<string, UniqueSlot>();
+            for (let bIdx = 0; bIdx < connB.branches.length; bIdx += 1) {
+              const br = connB.branches[bIdx];
+              if (br !== undefined) {
+                recordUniqueSlot(branchesB, br.toAnchor, bIdx);
+              }
+            }
+
+            const matchedBranches: MatchedBusBranchPair[] = [];
+            for (let toB = 0; toB < connB.branches.length; toB += 1) {
+              const brB = connB.branches[toB];
+              if (brB === undefined) {
+                continue;
+              }
+              const brSlotB = branchesB.get(brB.toAnchor);
+              const brSlotA = branchesA.get(brB.toAnchor);
+              if (
+                brSlotB !== undefined &&
+                brSlotB.kind === "unique" &&
+                brSlotB.index === toB &&
+                brSlotA !== undefined &&
+                brSlotA.kind === "unique"
+              ) {
+                matchedBranches.push({ fromBranchIdx: brSlotA.index, toBranchIdx: toB });
+              }
+            }
+
+            matchedBuses.push({
+              fromConnIdx: slotA.index,
+              toConnIdx: toIdx,
+              matchedBranches,
+            });
+          }
+        }
+        break;
+      }
+      default:
+        assertExhaustive(connB, "DiagramConnectorTargetInfo");
+    }
+  }
+
+  return { matchedEdges, matchedBuses };
 }
 
 // ---------------------------------------------------------------------------
@@ -945,8 +1142,11 @@ export function resolveNormalizedStoryboard(
       }
     }
 
-    // 3. Build effective static matched pairs in deterministic `to_page` AST pre-order.
-    const matchedPairs: { readonly fromNode: NodeTargetInfo; readonly toNode: NodeTargetInfo }[] =
+    // 3. Build effective static matched pairs in deterministic `to_page` AST pre-order
+    //    mirroring Rust `MorphTopology::build` (Step 1 explicit pairs > Step 2 ID > Step 3 diagram-scoped).
+    const fromMatchedIds = new Set<string>(claimedFromIds);
+    const toMatchedIds = new Set<string>(claimedToIds);
+    const matchedPairs: { readonly fromNode?: NodeTargetInfo; readonly toNode: NodeTargetInfo }[] =
       [];
     for (const toNode of toPlan.pageTargets.nodes) {
       const explicitFrom = explicitFromByToId.get(toNode.id);
@@ -963,9 +1163,144 @@ export function resolveNormalizedStoryboard(
       }
       const autoFrom = fromPlan.nodeById.get(toNode.id);
       if (autoFrom !== undefined) {
+        fromMatchedIds.add(autoFrom.id);
+        toMatchedIds.add(toNode.id);
         matchedPairs.push({ fromNode: autoFrom, toNode });
         fromRefs?.add(autoFrom.id);
         toRefs?.add(toNode.id);
+      }
+    }
+
+    // Step 3: diagram-scoped lexical `box.anchor` and connector-label pairing on same-size pages.
+    if (
+      fromPlan.pageTargets.size.width === toPlan.pageTargets.size.width &&
+      fromPlan.pageTargets.size.height === toPlan.pageTargets.size.height
+    ) {
+      const phase1Len = matchedPairs.length;
+      const diagramScopedPairs: {
+        readonly fromNode?: NodeTargetInfo;
+        readonly toNode: NodeTargetInfo;
+      }[] = [];
+
+      const tryInsertStep3Pair = (
+        fromElementId: string | undefined,
+        toElementId: string | undefined,
+      ): void => {
+        if (fromElementId === undefined && toElementId === undefined) {
+          return;
+        }
+        if (
+          fromElementId !== undefined &&
+          (excludedIds.has(fromElementId) || fromMatchedIds.has(fromElementId))
+        ) {
+          return;
+        }
+        if (
+          toElementId !== undefined &&
+          (excludedIds.has(toElementId) || toMatchedIds.has(toElementId))
+        ) {
+          return;
+        }
+        const fromNode =
+          fromElementId !== undefined ? fromPlan.nodeById.get(fromElementId) : undefined;
+        const toNode = toElementId !== undefined ? toPlan.nodeById.get(toElementId) : undefined;
+        if (fromElementId !== undefined && fromNode === undefined) {
+          return;
+        }
+        if (toElementId !== undefined && toNode === undefined) {
+          return;
+        }
+        if (fromNode !== undefined) {
+          fromMatchedIds.add(fromNode.id);
+          fromRefs?.add(fromNode.id);
+        }
+        if (toNode !== undefined) {
+          toMatchedIds.add(toNode.id);
+          toRefs?.add(toNode.id);
+          diagramScopedPairs.push({
+            ...(fromNode !== undefined ? { fromNode } : {}),
+            toNode,
+          });
+        }
+      };
+
+      const zipLabels = (
+        fromLabels: readonly DiagramConnectorLabelTargetInfo[],
+        toLabels: readonly DiagramConnectorLabelTargetInfo[],
+      ): void => {
+        const count = Math.min(fromLabels.length, toLabels.length);
+        for (let i = 0; i < count; i += 1) {
+          const la = fromLabels[i];
+          const lb = toLabels[i];
+          if (la !== undefined && lb !== undefined) {
+            tryInsertStep3Pair(la.elementId, lb.elementId);
+          }
+        }
+      };
+
+      for (let idx = 0; idx < phase1Len; idx += 1) {
+        const pair = matchedPairs[idx];
+        if (
+          pair === undefined ||
+          pair.fromNode === undefined ||
+          pair.fromNode.detail?.type !== "diagram" ||
+          pair.toNode.detail?.type !== "diagram"
+        ) {
+          continue;
+        }
+        const fromDiag = pair.fromNode.detail;
+        const toDiag = pair.toNode.detail;
+
+        const fromAnchorByName = new Map<string, DiagramAnchorTargetInfo>();
+        for (const anchor of fromDiag.anchors) {
+          fromAnchorByName.set(anchor.name, anchor);
+        }
+        for (const toAnchor of toDiag.anchors) {
+          const fromAnchor = fromAnchorByName.get(toAnchor.name);
+          if (fromAnchor !== undefined) {
+            tryInsertStep3Pair(fromAnchor.elementId, toAnchor.elementId);
+          }
+        }
+
+        const sameNode =
+          fromPlan.pageTargets === toPlan.pageTargets && pair.fromNode.id === pair.toNode.id;
+        const matching = matchDiagramConnectors(fromDiag, toDiag, sameNode);
+
+        for (const ep of matching.matchedEdges) {
+          const ea = fromDiag.connectors[ep.fromConnIdx];
+          const eb = toDiag.connectors[ep.toConnIdx];
+          if (ea !== undefined && eb !== undefined && ea.kind === "edge" && eb.kind === "edge") {
+            zipLabels(ea.labels, eb.labels);
+          }
+        }
+        for (const bp of matching.matchedBuses) {
+          const ba = fromDiag.connectors[bp.fromConnIdx];
+          const bb = toDiag.connectors[bp.toConnIdx];
+          if (ba !== undefined && bb !== undefined && ba.kind === "bus" && bb.kind === "bus") {
+            zipLabels(ba.labels, bb.labels);
+            for (const br of bp.matchedBranches) {
+              const bra = ba.branches[br.fromBranchIdx];
+              const brb = bb.branches[br.toBranchIdx];
+              if (bra !== undefined && brb !== undefined) {
+                zipLabels(bra.labels, brb.labels);
+              }
+            }
+          }
+        }
+      }
+
+      if (diagramScopedPairs.length > 0) {
+        const toNodeOrder = new Map<string, number>();
+        for (let i = 0; i < toPlan.pageTargets.nodes.length; i += 1) {
+          const node = toPlan.pageTargets.nodes[i];
+          if (node !== undefined) {
+            toNodeOrder.set(node.id, i);
+          }
+        }
+        matchedPairs.push(...diagramScopedPairs);
+        matchedPairs.sort(
+          (a, b) => (toNodeOrder.get(a.toNode.id) ?? 0) - (toNodeOrder.get(b.toNode.id) ?? 0),
+        );
       }
     }
 
@@ -1140,7 +1475,9 @@ export function resolveNormalizedStoryboard(
 
     for (const { fromNode, toNode } of matchedPairs) {
       const pairLabel =
-        fromNode.id === toNode.id ? `"${toNode.id}"` : `"${fromNode.id}" -> "${toNode.id}"`;
+        fromNode === undefined || fromNode.id === toNode.id
+          ? `"${toNode.id}"`
+          : `"${fromNode.id}" -> "${toNode.id}"`;
       const directCause = wholeNodeEntranceById.get(toNode.id);
       if (directCause !== undefined) {
         diagnostics.push({
