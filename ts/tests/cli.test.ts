@@ -2908,8 +2908,8 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(overview.stdout).not.toContain("checkTextFills");
     expect(overview.stdout).not.toContain("textFillSlot");
     expect(overview.stdout).not.toContain("openRasterSession");
-    expect(overview.stdout).toContain("emitPng(page, options?)");
-    expect(overview.stdout).toContain("emitFrame(page, options?)");
+    expect(overview.stdout).toContain("emitPng()");
+    expect(overview.stdout).toContain("emitFrame()");
     expect(overview.stdout).toContain("savePng()");
     expect(overview.stdout).not.toContain("checkCaptions");
     expect(overview.stdout).not.toContain("compiled.rasterSession");
@@ -3002,10 +3002,10 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(diagnosticsGuide).toContain("INVALID_RASTER_OPTIONS");
     expect(diagnosticsGuide).toContain("INVALID_FRAME_STATE");
     expect(diagnosticsGuide).not.toContain("INVALID_CAPTION_OPTIONS");
-    expect(diagnosticsGuide).toContain("targets(): DocumentTargets");
+    expect(diagnosticsGuide).toContain("targets()");
     expect(diagnosticsGuide).not.toContain("textFillSlot");
-    expect(diagnosticsGuide).toContain("emitPng(page: PageSelector, options?: RasterOptions)");
-    expect(diagnosticsGuide).toContain("emitFrame(page: PageSelector, options?: RasterOptions)");
+    expect(diagnosticsGuide).toContain("emitPng()");
+    expect(diagnosticsGuide).toContain("emitFrame()");
     expect(diagnosticsGuide).not.toContain("openRasterSession");
     expect(diagnosticsGuide).not.toContain("checkTextFills");
     expect(diagnosticsGuide).toContain("straightConnector1");

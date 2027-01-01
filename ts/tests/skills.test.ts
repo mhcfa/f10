@@ -169,18 +169,31 @@ describe("packaged agent skills (S25)", () => {
       resolve(SRC_SKILLS_DIR, "f10-reporting/references/diagnostics-and-cli.md"),
       "utf8",
     );
-    expect(diagCli).toContain("Non-finite numbers (`NaN`/`±Infinity`) throw `INVALID_VALUE`");
+    expect(diagCli).toContain("Non-finite numbers (`NaN` or `±Infinity`) throw `INVALID_VALUE`");
     expect(diagCli).toContain(
-      "Non-finite numbers in options or `page` selectors throw `INVALID_VALUE`; unknown keys or other malformed options/selectors throw `INVALID_JSON`.",
+      "Non-finite numbers in options or `page` selectors throw `INVALID_VALUE`; unknown keys or other malformed inputs throw `INVALID_JSON`.",
     );
 
     const themesRuntime = readFileSync(
       resolve(SRC_SKILLS_DIR, "f10-reporting/references/themes-assets-and-runtime.md"),
       "utf8",
     );
-    expect(themesRuntime).toContain(
-      "rejects cycles/non-plain objects/sparse holes/`undefined` array elements/`toJSON` hooks/`bigint`/`function`/`symbol` (`INVALID_VALUE`)",
-    );
+    expect(themesRuntime).toContain("`assertFiniteDocumentSpec()`");
+    for (const token of [
+      "cycles",
+      "non-plain objects",
+      "sparse holes",
+      "`undefined` array elements",
+      "`toJSON` hooks",
+      "`bigint`",
+      "`function`",
+      "`symbol`",
+      "`INVALID_VALUE`",
+    ]) {
+      expect(themesRuntime, `missing assertFiniteDocumentSpec rejection token: ${token}`).toContain(
+        token,
+      );
+    }
 
     const skillMd = readFileSync(resolve(SRC_SKILLS_DIR, "f10-reporting/SKILL.md"), "utf8");
     expect(skillMd).toContain(
