@@ -1,14 +1,16 @@
 # Diagnostics, Audit, Export, and CLI Reference
 
-`CompiledDocument` audit and emit APIs (PDF, debug PDF, PPTX, static PNG/RGBA8), Markdown layout maps, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and PPTX export contracts. Inspect full TypeScript interfaces in `node_modules/f10-engine/dist/{audit,diagnostics,errors,runtime}.d.ts` and CLI flags via `f10 <cmd> --help`. (For narrated video storyboards, `checkVideo()`, `renderVideo()`, and `VideoError`, see `references/video-and-storyboards.md`.)
+`CompiledDocument` audit and emit APIs (PDF, debug PDF, PPTX, static PNG/RGBA8), Markdown layout maps, Pass 3 `DiagnosticCode`s, fail-fast `ErrorCode`s, the `f10` CLI, and PPTX export contracts. Inspect full TypeScript interfaces in `node_modules/f10-engine/dist/{audit,diagnostics,errors,runtime}.d.ts` and CLI flags via `f10 <cmd> --help`. (For narrated video storyboards, see `references/video-storyboards.md`; for motion and `morph`, `references/video-motion.md`; for `checkVideo()`, `renderVideo()`, and `VideoError`, `references/video-audio-and-cli.md`.)
 
 ## 1. `CompiledDocument` API
 
-Call `using compiled = compile(doc)` or `.dispose()` to free Rust/WASM linear memory (`raw.free()`) deterministically instead of waiting on non-deterministic JS `FinalizationRegistry` GC (calling methods after disposal throws `HANDLE_DISPOSED`).
+All methods throw `HANDLE_DISPOSED` after `using`/`.dispose()` (see `references/themes-assets-and-runtime.md` Section 4).
+
+### Audit Methods
 
 - **`diagnostics()` / `hasErrors()` / `summary()`:**
   - Return cached, frozen Pass 3 diagnostics (sorted deterministically), error presence boolean, and `DocumentSummary` (`title` omitted when `metadata.title` is absent/blank; `diagnosticsByCode` includes non-zero entries only).
-  - For PPTX readiness, check `summary.errorCount === 0` and uniform page sizes in `72..=4032pt` (`canEmitPdf` does not check PPTX limits).
+  - For PPTX readiness, check `summary.errorCount === 0` and Section 5 PPTX page-size limits (`canEmitPdf` does not check PPTX limits).
 - **`targets(): DocumentTargets`:** Returns a cached, deep-frozen AST pre-order inventory across all pages, succeeding even when Pass 3 errors exist:
   - Each `PageTargets` lists 1-based `page`, `pageId?`, `size`, named `nodes`, and named inline `spans` (`SpanTargetInfo` with `ownerNodeId?`, `text`, and post-shaping per-line `rects`; `rects: []` for empty/whitespace-only spans).
   - Composite `detail` on `chart`: authored-order 16-variant `targets` with `hasShape`/`hasLabel`, treemap `layoutOrder`, and optional positive-area page-space `rect` (enclosing child rects on containers; omitted on zero-primitive or `CHART_TOO_SMALL` entries).
@@ -17,15 +19,18 @@ Call `using compiled = compile(doc)` or `.dispose()` to free Rust/WASM linear me
 - **`toMarkdown(view = "layout", options?)`:** Accepts `{ pages?: PageSelector[], wrappers?: "collapsed" | "expanded" }`. Unknown keys or invalid `wrappers` throw `INVALID_JSON`; unsupported `view` throws `INVALID_VALUE`.
   - `PageSelector` accepts 1-based `u32` (`1..=4294967295`) or `Page.id` (deduplicated ascending). Non-finite numbers (`NaN`/`±Infinity`) throw `INVALID_VALUE`; other malformed selectors (`0`, `-1`, `1.5`, `> 4294967295`, `null`, objects) throw `INVALID_JSON`; out-of-range positive `u32`, `""`, or unknown IDs throw `INVALID_PAGE_SELECTOR`. `pages: []` returns only the 2-line document header.
   - `wrappers: "collapsed"` (default across both `toMarkdown("layout")` and `emitDebugPdf()`) transitively hides unpainted, unlabeled, unnamed, unanchored, diagnostic-free single-child `box`es while keeping painted (`fill`/`stroke`), named (`id`), anchored (`box.anchor`), and childless `box`es visible.
+
+### Emit Methods
+
+For Node disk-writing helpers (`savePdf()`, `saveDebugPdf()`, `savePptx()`, `savePng()`), see `references/themes-assets-and-runtime.md` Section 4.
+
 - **`emitPdf()`:** Emits deterministic PDF 1.7 bytes; throws `EMIT_BLOCKED` on any `"error"` diagnostic (advisory `"warning"` allowed) and `PDF_EMIT_FAILED` on emitter failure.
 - **`emitDebugPdf(options?)`:** Permissive pasteboard X-ray PDF that renders even with Pass 3 errors. Accepts `{ pages?, wrappers? }` (`pages: []` throws `INVALID_PAGE_SELECTOR`; unknown keys/malformed selectors throw `INVALID_JSON`) and remaps `/PageLabels`, `/Outlines`, destinations, and internal links onto emitted pages (dropping links to excluded pages).
 - **`emitPptx(options?)`:** Emits deterministic OOXML `.pptx` bytes (`{ fontMap?: Record<string, string> }`; unknown keys or non-string values throw `INVALID_JSON`).
-  - Preconditions check in order: `!hasPptxSupport()` -> `PPTX_EMIT_FAILED`; invalid `fontMap` (blank key/target, control char, `U+FFFE`/`U+FFFF`, case-insensitive duplicate keys) -> `INVALID_PPTX_OPTIONS`; `errorCount > 0` -> `EMIT_BLOCKED`; mixed page sizes or dimensions outside `72..=4032pt` -> `PPTX_EMIT_FAILED`.
+  - Preconditions check in order: `!hasPptxSupport()` -> `PPTX_EMIT_FAILED`; invalid `fontMap` (blank key/target, control char, `U+FFFE`/`U+FFFF`, case-insensitive duplicate keys) -> `INVALID_PPTX_OPTIONS`; `errorCount > 0` -> `EMIT_BLOCKED`; page-size violations (Section 5) -> `PPTX_EMIT_FAILED`.
 - **`emitPng(page: PageSelector, options?: RasterOptions)` / `emitFrame(page: PageSelector, options?: RasterOptions)`:** Stateless single-page rasterizers returning deterministic PNG bytes or opaque `#FFFFFF`-backed straight RGBA8 `RasterFrame` (`alpha === 255`).
   - `options.size` defaults to `{ type: "scale", scale: 2.0 }` (144 DPI); `{ type: "canvas", width, height }` uniformly `contain`-fits with `Page.fill`-matched mattes. Non-finite numbers in options or `page` selectors throw `INVALID_VALUE`; unknown keys or other malformed options/selectors throw `INVALID_JSON`.
-  - Preconditions check in order:
-    1. `!hasRasterSupport()` -> `RASTER_EMIT_FAILED`, then invalid `RasterOptions` (`scale <= 0` or `> 64`, edge `0` or `> 16384`, canvas `> 256 MiB`) -> `INVALID_RASTER_OPTIONS`.
-    2. `errorCount > 0` -> `EMIT_BLOCKED`, then out-of-range `u32`, `""`, or unknown `Page.id` -> `INVALID_PAGE_SELECTOR`, then resolved frame `> 16384px` or `> 256 MiB` -> `RASTER_EMIT_FAILED`.
+  - Preconditions check in order: (1) `!hasRasterSupport()` -> `RASTER_EMIT_FAILED`; (2) invalid `RasterOptions` (`scale <= 0` or `> 64`, edge `0` or `> 16384`, canvas `> 256 MiB`) -> `INVALID_RASTER_OPTIONS`; (3) `errorCount > 0` -> `EMIT_BLOCKED`; (4) out-of-range `u32`, `""`, or unknown `Page.id` -> `INVALID_PAGE_SELECTOR`; (5) resolved frame `> 16384px` or `> 256 MiB` -> `RASTER_EMIT_FAILED`.
 
 ### Interpreting `toMarkdown("layout")` & `emitDebugPdf()`
 
@@ -52,8 +57,8 @@ Type guard: `isDiagnosticCode(value)`. Compiler diagnostics never set both `labe
 - **`MISSING_GLYPH` (`error`):** Unmapped codepoint or unmatched font stack, deduplicated per node (still checks chart frame/axis/legend and pre-measured labels even under `CHART_TOO_SMALL`). Fix by registering fonts (`BuiltDocument.fonts`, `FontSet`, `--font`), appending fallback families, or replacing characters.
 - **`CHART_TOO_SMALL` (`error`):** Inner `plotBox < minPlotSize`, polar diameter too small, `right` legend taller than viewport, or `sankey` lacks minimum column/node gaps; clears chart body and skips `CHART_LABEL_COLLISION`. Fix by enlarging the slot, moving/hiding legends, disabling dense labels, or lowering `minPlotSize`/chart typography.
 - **`CHART_LABEL_COLLISION` (`error`):** Aggregated per chart with up to 3 capped culprits per reason clause:
-  - **Cartesian & XY:** Checks primary/inline mark labels against each other, legends, axes/ticks, viewport bounds, primary vs secondary `axisLabel`, adjacent vertical category ticks, non-host bars (incl. adjacent `footballField` diamonds), `pointMarker` shapes, and unresolvable `lineOverlay` markers.
-    - Also checks corner/external legend bounds and `callout`/`xyCallout` overlaps, exits, and leader/anchor-vs-label hits (does not check value tick-vs-tick, horizontal Y-tick-vs-tick, frame-vs-legend, or frame-vs-viewport).
+  - **Cartesian & XY labels:** Checks primary/inline mark labels against each other, legends, axes/ticks, viewport bounds, primary vs secondary `axisLabel`, adjacent vertical category ticks, non-host bars (incl. adjacent `footballField` diamonds), `pointMarker` shapes, and unresolvable `lineOverlay` markers.
+  - **Cartesian & XY legends & callouts:** Checks corner/external legend bounds and `callout`/`xyCallout` overlaps, exits, and leader/anchor-vs-label hits (does not check value tick-vs-tick, horizontal Y-tick-vs-tick, frame-vs-legend, or frame-vs-viewport).
   - **Polar (`pie`/`donut`):** Checks slice label overlaps, legend overlaps, viewport exits, external legend exits, outside leaders hitting non-host slice labels, donut center labels, or legend entries, `labelPlacement: "inside"` wedge overflows, and `donut` center overflows.
   - **Treemap (`treemap`/`groupedTreemap`):** Checks external legend viewport bounds only (silently omitted tiny tiles/headers never emit collisions).
   - **Sankey (`sankey`):** Checks node label AABBs against other node labels, bars, stage headers, and viewport bounds, plus stage header pairs, header-vs-bar hits, and header viewport exits.
@@ -89,16 +94,18 @@ Runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`, `f10 video`
 - **`--page <selector>` (`check -f layout` and `render --debug` only):** Leading `#` strips only the first `#` to force `Page.id` lookup (required for all-digit IDs like `#1`; bare `#` fails with `INVALID_PAGE_SELECTOR`). Bare ASCII digits parse as 1-based `u32`; other strings pass verbatim as `Page.id` without trimming or comma splitting.
 - **`f10 render` specifics:** `-o -` streams raw bytes to stdout and moves status to stderr. Output buffers fully in memory before creating missing parent directories, and `--font-map <from=to>` (PPTX only) splits on the first `=`.
 - **`f10 video check` / `render`, `f10 guide` & `f10 agent init`:**
-  - See `references/video-and-storyboards.md` for `f10 video check`/`render` flags, `F10_FFMPEG_PATH`, and `VideoError`.
-  - `f10 guide all` emits all 6 concatenated skill files joined by `\n\n---\n\n`; `f10 agent init` refuses target overlaps with the package root or packaged skill directory even under `--force` (exit `2`).
-- **Exit codes:**
-  - `0`: Help/version, `guide`, `agent init`, clean or warning-only `check`/`render`/`video check`/`video render`, or `--debug`.
-  - `1`: Pass 3 hard `error` diagnostics (`check` across whole document even with `-p`, strict `render`), or video hard errors / `VIDEO_RENDER_BLOCKED`. `check` and `video check` still write the full report to `stdout` on exit `1`.
-  - `2`: Fail-fast `F10Error`, operational `VideoError`, CLI usage/conflict, input load, skill, or I/O error (writes errors to `stderr` only).
+  - See `references/video-audio-and-cli.md` Sections 3–4 for `f10 video check`/`render` flags, `F10_FFMPEG_PATH`, and `VideoError`.
+  - `f10 guide all` concatenates `SKILL.md` and all reference guides joined by `\n\n---\n\n`; `f10 agent init` refuses target overlaps with the package root or packaged skill directory even under `--force` (exit `2`).
+
+### Exit Codes
+
+- `0`: Help/version, `guide`, `agent init`, clean or warning-only `check`/`render`/`video check`/`video render`, or `--debug`.
+- `1`: Pass 3 hard `error` diagnostics (`check` across whole document even with `-p`, strict `render`), or video hard errors / `VIDEO_RENDER_BLOCKED`. `check` and `video check` still write the full report to `stdout` on exit `1`.
+- `2`: Fail-fast `F10Error`, operational `VideoError`, CLI usage/conflict, input load, skill, or I/O error (writes errors to `stderr` only).
 
 ## 5. Editable PPTX Export Contracts
 
-- **Geometry & grouping:** Requires uniform page sizes in `72..=4032pt`. Containers emit flat in z-order (painted single-child `box -> text` merges when geometry allows); `chart` nodes emit as grouped shapes so all 18 presets and 11 marks stay click-through editable.
+- **Geometry & grouping:** Requires uniform page sizes in `72..=4032pt` (`1..=56in`; mixed page sizes or out-of-range dimensions throw `PPTX_EMIT_FAILED`). Containers emit flat in z-order (painted single-child `box -> text` merges when geometry allows); `chart` nodes emit as grouped shapes so all 18 presets and 11 marks stay click-through editable.
 - **Diagrams vs SVGs:** `diagram` nodes emit flat editable cards/labels (respecting `fontMap`), unglued `straightConnector1` shapes for arrowed rules/straight edges/bus segments, and open `<a:custGeom>` polylines for multi-segment `elbow`/`corridor` routes (never connector glue).
   - Pure-vector `SVG`/`SVGZ` embeds with a 2x fallback PNG; SVGs containing `<text>`, embedded `WebP`, or nested `SVG` rasterize to PNG (capped at `2048px` max edge).
 - **Fonts & host metric behavior:** `f10` does not embed fonts inside `.pptx`; PowerPoint resolves family names (after case-insensitive `fontMap`) on the host OS.

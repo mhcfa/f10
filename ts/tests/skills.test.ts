@@ -12,11 +12,14 @@ const EXPECTED_SKILL_DIRS: readonly string[] = ["f10-reporting", "f10-reporting/
 
 const EXPECTED_SKILL_FILES: readonly string[] = [
   "f10-reporting/SKILL.md",
+  "f10-reporting/references/charts.md",
   "f10-reporting/references/diagnostics-and-cli.md",
   "f10-reporting/references/primitives-and-layout.md",
-  "f10-reporting/references/tables-and-charts.md",
+  "f10-reporting/references/tables-and-formatting.md",
   "f10-reporting/references/themes-assets-and-runtime.md",
-  "f10-reporting/references/video-and-storyboards.md",
+  "f10-reporting/references/video-audio-and-cli.md",
+  "f10-reporting/references/video-motion.md",
+  "f10-reporting/references/video-storyboards.md",
 ];
 
 interface SkillTree {
@@ -183,10 +186,15 @@ describe("packaged agent skills (S25)", () => {
     expect(skillMd).toContain(
       'For browser-safe `"f10-engine/video"`, resolve the `"browser"` export condition (`"default"` maps to the Node video bundle).',
     );
-    const videoRef = readFileSync(
-      resolve(SRC_SKILLS_DIR, "f10-reporting/references/video-and-storyboards.md"),
+    const videoStoryboardsRef = readFileSync(
+      resolve(SRC_SKILLS_DIR, "f10-reporting/references/video-storyboards.md"),
       "utf8",
     );
-    expect(videoRef).toContain('`"f10-engine/video"`');
+    expect(videoStoryboardsRef).toContain('`"f10-engine/video"`');
+    const videoAudioRef = readFileSync(
+      resolve(SRC_SKILLS_DIR, "f10-reporting/references/video-audio-and-cli.md"),
+      "utf8",
+    );
+    expect(videoAudioRef).toContain('`"f10-engine/video"`');
   });
 });

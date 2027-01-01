@@ -66,7 +66,7 @@ Default WASM builds bundle 3 Latin variable families (6 `.ttf` faces, Roman + It
   - `fontDir(path)` requires a non-blank string (valid in `fonts` only) and loads top-level `.ttf`/`.otf`/`.ttc`/`.otc` regular files case-insensitively in non-recursive UTF-16 order (following symlinks, skipping subdirectories, requiring `>= 1` font file, else `INVALID_FONT`).
 - **`builtDocument({ spec, assets?, fonts?, bundledLatin? })`:** Enforces exact own keys (`{"spec", "assets", "fonts", "bundledLatin"}`), strips `undefined` asset entries, rejects sparse/undefined `fonts` elements, and requires `boolean` for `bundledLatin`. `isBuiltDocument(x)` checks for a plain object with a plain-object `spec`.
 - **Envelopes & option conflicts:**
-  - `compile()` and `hydrateAssetManifest()` enforce exact own keys on `BuiltDocument`, `AssetSource` (`{"type", "bytes"}` or `{"type", "path"}`), and `FontSource` (`{"type", "bytes"}` for `"bytes"`, `{"type", "path"}` for `"file"`/`"dir"`). `checkVideo()` and `renderVideo()` apply the same hydration and conflict checks (`references/video-and-storyboards.md`).
+  - `compile()` and `hydrateAssetManifest()` enforce exact own keys on `BuiltDocument`, `AssetSource` (`{"type", "bytes"}` or `{"type", "path"}`), and `FontSource` (`{"type", "bytes"}` for `"bytes"`, `{"type", "path"}` for `"file"`/`"dir"`). `checkVideo()` and `renderVideo()` apply the same hydration and conflict checks (`references/video-audio-and-cli.md` Section 3).
   - Combining non-empty `BuiltDocument.assets` with `options.images`, or combining non-empty `BuiltDocument.fonts` or explicit `bundledLatin !== undefined` with `options.fonts`, throws `INVALID_VALUE` (empty `assets: {}` or empty `fonts: []` with `bundledLatin: undefined` remain allowed). Temporary hydrated handles always dispose in `finally`.
 
 ## 4. Browser (`"f10-engine"`) vs Node.js (`"f10-engine/node"`) Runtime
@@ -87,19 +87,23 @@ Default WASM builds bundle 3 Latin variable families (6 `.ttf` faces, Roman + It
 - **Disk loaders (`"f10-engine/node"`):**
   - Font loaders (`loadFontFile`, `loadFonts` with `bundledLatin` default `true`, and `withFallbackFonts`, which takes file paths and stages validation before mutating `fontSet`) reject directories and non-regular files with `INVALID_FONT`.
   - Image loaders: `loadImageFile(images, key, path, opts?)` and `hydrateAssetManifest(manifest, opts?)`.
-- **File writers (`"f10-engine/node"`):** `savePdf()`, `saveDebugPdf()`, `savePptx()`, and `savePng(compiled, page, outputPath, options?)` emit bytes before creating missing parent directories and wrap write errors as `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, or `RASTER_EMIT_FAILED` (`cause`). `saveDebugPdf`/`savePptx`/`savePng` strip `baseDir` and forward remaining keys to WASM (unknown keys throw `INVALID_JSON`).
-- **Blank-path error split (non-string paths always throw `INVALID_VALUE`):**
-  - `INVALID_VALUE`: `assetFile(" ")`, `fontDir(" ")`, `baseDir: " "`, and all 4 `save*` `outputPath` args.
-  - `INVALID_IMAGE_ASSET`: `loadImageFile`, `hydrateAssetManifest`, and Node `compile()` raw image `{ type: "file", path: " " }`.
-  - `INVALID_FONT`: `loadFontFile`, `loadFonts`, `withFallbackFonts`, and Node `compile()` raw font `{ type: "file" | "dir", path: " " }` or non-regular/empty-dir targets.
+- **File writers (`"f10-engine/node"`):** `savePdf()`, `saveDebugPdf()`, `savePptx()`, and `savePng(compiled, page, outputPath, options?)` emit bytes before creating missing parent directories and wrap write errors as `PDF_EMIT_FAILED`, `PPTX_EMIT_FAILED`, or `RASTER_EMIT_FAILED` (`cause`; see Section 5 for option forwarding).
 - **Handle disposal:** `FontSet`, `ImageAssets`, and `CompiledDocument` implement `Disposable` (idempotent `dispose()`/`[Symbol.dispose]()`; `.disposed` never throws). Calling `using` or `.dispose()` frees Rust/WASM linear memory (`raw.free()`) deterministically instead of waiting on non-deterministic JS `FinalizationRegistry` GC; using a disposed handle throws `HANDLE_DISPOSED`, and forged objects throw `TypeError`.
+
+Blank-path error split (non-string paths always throw `INVALID_VALUE`):
+
+| Error code            | Entrypoints rejecting blank paths                                                                                                                                               |
+| :-------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `INVALID_VALUE`       | `assetFile(" ")`, `fontDir(" ")`, `baseDir: " "`, and all 4 `save*` `outputPath` args                                                                                           |
+| `INVALID_IMAGE_ASSET` | `loadImageFile`, `hydrateAssetManifest`, and Node `compile()` raw image `{ type: "file", path: " " }`                                                                           |
+| `INVALID_FONT`        | `loadFontFile`, `loadFonts`, `withFallbackFonts`, and Node `compile()` raw font `{ type: "file", path: " " }` or `{ type: "dir", path: " " }`, or non-regular/empty-dir targets |
 
 ## 5. Upfront Boundary Guards & Serialization (`"f10-engine"`)
 
 - **Strict builder & option guards:**
-  - TS spec, layout, chart, and theme builders (attaching `astPath`), plus `BuiltDocument` envelopes, `compile()`, `savePdf()`, and the 5 disk loaders (omitting `astPath`), reject non-plain objects and unknown own keys (even `undefined`) upfront with `F10Error("INVALID_VALUE")`.
-  - `saveDebugPdf()`, `savePptx()`, and `savePng()` reject non-plain options in TS (`INVALID_VALUE`) and unknown keys in WASM (`INVALID_JSON`); `CompiledDocument` emit and markdown methods enforce finite numbers in TS (`INVALID_VALUE`) and serialize options via `JSON.stringify` to WASM without an upfront plain-object guard (`INVALID_JSON` on unknown keys, circular/`BigInt` values, or JSON type mismatches, while objects serializing to `{}` such as `Map`, `Set`, `RegExp`, or empty class instances decode as default options).
-  - `BoxStrokeInput` on `box` throws `F10Error("INVALID_BOX_STROKE")` (see `references/primitives-and-layout.md` Section 1); connector `StrokeSideSpec` on `edge`/`bus` throws `INVALID_VALUE`.
+  - TS spec, layout, chart, and theme builders (attaching `astPath`), plus `BuiltDocument` envelopes, `compile()`, `savePdf()`, and the 5 disk loaders (omitting `astPath`), reject non-plain objects and unknown own keys (even `undefined`) upfront with `F10Error("INVALID_VALUE")` (exception: `BoxStrokeInput` on `box` throws `INVALID_BOX_STROKE`; see `references/primitives-and-layout.md` Section 1 for stroke validation).
+  - `saveDebugPdf()`, `savePptx()`, and `savePng()` reject non-plain options in TS (`INVALID_VALUE`), strip `baseDir`, and forward remaining keys to WASM (unknown keys throw `INVALID_JSON`).
+  - `CompiledDocument` emit and markdown methods enforce finite numbers in TS (`INVALID_VALUE`) and serialize options via `JSON.stringify` to WASM without an upfront plain-object guard (`INVALID_JSON` on unknown keys, circular/`BigInt` values, or JSON type mismatches, while objects serializing to `{}` such as `Map`, `Set`, `RegExp`, or empty class instances decode as default options).
 - **Raw-spec passthrough:** `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, `document()`'s `themes[*]` passthrough, and raw JSON `compile()` preserve unknown own keys so Rust Pass 1 `deny_unknown_fields` (`INVALID_JSON`) validates them. Cyclic references fail upfront with `INVALID_VALUE`.
 - **Finiteness & serialization helpers:**
   - `normalizeFiniteNumber(v, astPath?)` enforces finite `f32` and `normalizeFiniteF64(v, astPath?)` enforces finite `f64`; both normalize `-0 -> 0`.
