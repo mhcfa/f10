@@ -13,6 +13,7 @@ use crate::compiler::compiled::{
     ChartMarkKind, DiagramConnectorTargetInfo, TargetImageFormat, TargetNodeDetail, TargetNodeKind,
 };
 use crate::diagnostic::DiagnosticCode;
+use crate::geometry::Pt;
 use crate::images::ImageAssets;
 use crate::spec::TableRowKind;
 #[cfg(feature = "svg")]
@@ -2960,4 +2961,365 @@ fn lollipop_scenario_5_targets_reports_has_shape_and_dot_rect_including_zero_val
             zero_rect.height().get()
         );
     }
+}
+
+#[test]
+fn phase1_scenario_1_targets_saturates_f32_overflowing_table_rows_and_list_items() {
+    let images = ImageAssets::new();
+    let mut themes = standard_themes();
+    themes["light"]["tableStyles"]["hugePad"] = json!({
+        "cellPadding": { "top": 2.0e38, "right": 4.0, "bottom": 4.0, "left": 4.0 },
+        "textStyle": "body",
+        "headerTextStyle": "headerCell"
+    });
+
+    let doc_json = json!({
+        "defaultPageSize": { "width": 600.0, "height": 800.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-table-overflow",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        item(json!({ "type": "box", "height": 2.0e38 })),
+                        item(json!({
+                            "type": "table",
+                            "id": "overflow-table",
+                            "tableStyle": "hugePad",
+                            "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                            "headers": [],
+                            "rows": [
+                                { "cells": [{ "runs": [{ "type": "text", "text": "Row 0" }] }] },
+                                { "cells": [{ "runs": [{ "type": "text", "text": "Row 1" }] }] }
+                            ]
+                        }))
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p-list-overflow",
+                "root": {
+                    "type": "stack",
+                    "children": [
+                        item(json!({ "type": "box", "height": 2.0e38 })),
+                        item(json!({
+                            "type": "list",
+                            "id": "overflow-list",
+                            "textStyle": "body",
+                            "marker": { "type": "disc", "size": 3.0 },
+                            "indent": 12.0,
+                            "subIndent": 12.0,
+                            "itemGap": 2.0e38,
+                            "items": [
+                                { "runs": [{ "type": "text", "text": "Item 0" }] },
+                                { "runs": [{ "type": "text", "text": "Item 1" }] }
+                            ]
+                        }))
+                    ]
+                }
+            }
+        ]
+    });
+
+    let doc = compile_doc(&doc_json, &images);
+    let targets = doc.targets();
+
+    let table_detail = match &targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "overflow-table")
+        .unwrap()
+        .detail
+    {
+        Some(TargetNodeDetail::Table(tbl)) => tbl,
+        other => panic!("expected TableTargets, got {other:?}"),
+    };
+    assert_eq!(table_detail.body_rows.len(), 2);
+    assert_eq!(
+        table_detail.body_rows[1].rect.y(),
+        Pt::MAX,
+        "overflowing body_rows[1].rect.y() must saturate to Pt::MAX instead of collapsing to 0.0"
+    );
+
+    let list_detail = match &targets.pages[1]
+        .nodes
+        .iter()
+        .find(|n| n.id == "overflow-list")
+        .unwrap()
+        .detail
+    {
+        Some(TargetNodeDetail::List(lst)) => lst,
+        other => panic!("expected ListTargets, got {other:?}"),
+    };
+    assert_eq!(list_detail.items.len(), 2);
+    assert_eq!(
+        list_detail.items[1].rect.y(),
+        Pt::MAX,
+        "overflowing list items[1].rect.y() must saturate to Pt::MAX instead of collapsing to 0.0"
+    );
+}
+
+#[test]
+fn phase1_scenario_2_targets_reports_rtl_single_and_wrapped_list_item_rects() {
+    use crate::test_support::font_fixtures::{
+        build_format4_cmap, build_sfnt, build_utf16_name_table, read_sfnt_tables,
+        strip_variation_tables,
+    };
+
+    let (version, mut tables) = read_sfnt_tables(f10_fonts::DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Test Arabic", "Regular", "TestArabic-Regular"),
+    ));
+    tables.push((
+        *b"cmap",
+        build_format4_cmap(&[
+            (0x0020, 3), // space
+            (0x0627, 4), // ا (Alef, strong RTL)
+            (0x0628, 5), // ب (Beh, strong RTL)
+            (0x062A, 6), // ت (Teh, strong RTL)
+        ]),
+    ));
+    let arabic_font_bytes = build_sfnt(version, tables);
+
+    let mut fonts = default_latin_fonts();
+    fonts.register(arabic_font_bytes).unwrap();
+
+    let mut themes = standard_themes();
+    themes["light"]["fonts"]["arabic"] = json!(["Test Arabic"]);
+    themes["light"]["textStyles"]["arabicBody"] = json!({
+        "fontRole": "arabic",
+        "size": 10.0,
+        "weight": 400,
+        "leading": 14.0,
+        "color": "ink"
+    });
+
+    // Short single-line Arabic word and long multi-word Arabic sentence guaranteed to wrap across
+    // multiple lines inside the 384pt (400 - 16 indent) tight text column with hanging spaces.
+    let single_rtl = "\u{0627}\u{0628}\u{062A}";
+    let word = "\u{0627}\u{0628}\u{062A}\u{0627}\u{0628}\u{062A}";
+    let wrapped_rtl = std::iter::repeat_n(word, 16).collect::<Vec<_>>().join(" ");
+
+    let doc_json = json!({
+        "defaultPageSize": { "width": 500.0, "height": 400.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-rtl-list",
+                "root": {
+                    "type": "box",
+                    "width": 400.0,
+                    "align": "stretch",
+                    "child": {
+                        "type": "list",
+                        "id": "rtl-list",
+                        "textStyle": "arabicBody",
+                        "marker": { "type": "disc", "size": 3.0 },
+                        "indent": 16.0,
+                        "subIndent": 16.0,
+                        "items": [
+                            { "runs": [{ "type": "text", "text": single_rtl }] },
+                            { "runs": [{ "type": "text", "text": wrapped_rtl }] }
+                        ]
+                    }
+                }
+            }
+        ]
+    });
+
+    let images = ImageAssets::new();
+    let doc = compile(&doc_json.to_string(), &fonts, &images).expect("RTL list must compile");
+    assert!(
+        doc.diagnostics().is_empty(),
+        "unexpected RTL list diagnostics: {:?}",
+        doc.diagnostics()
+    );
+
+    let targets = doc.targets();
+    let list_bound_node = doc
+        .doc()
+        .nodes()
+        .iter()
+        .find(|n| n.element_id.as_ref().map(|id| id.as_str()) == Some("rtl-list"))
+        .expect("expected rtl-list bound node");
+    let laid_out_list = match &doc.layout().node(list_bound_node.id).unwrap().kind {
+        crate::compiler::layout::LaidOutNodeKind::List(lst) => lst,
+        other => panic!("expected List layout node, got {other:?}"),
+    };
+    assert!(laid_out_list.items[0].paragraph.is_rtl);
+    assert_eq!(laid_out_list.items[0].paragraph.lines.len(), 1);
+    assert!(laid_out_list.items[1].paragraph.is_rtl);
+    assert!(
+        laid_out_list.items[1].paragraph.lines.len() >= 2,
+        "expected wrapped multi-line RTL item, got {} lines",
+        laid_out_list.items[1].paragraph.lines.len()
+    );
+    assert!(
+        laid_out_list.items[1].paragraph.lines[0].advance
+            > laid_out_list.items[1].paragraph.lines[0].visible_advance,
+        "expected wrapped RTL line 0 to carry hanging whitespace"
+    );
+
+    let list_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "rtl-list")
+        .unwrap();
+    let list_detail = match &list_node.detail {
+        Some(TargetNodeDetail::List(lst)) => lst,
+        other => panic!("expected ListTargets, got {other:?}"),
+    };
+    assert_eq!(list_detail.items.len(), 2);
+
+    // Single-line RTL item must span all the way to the right edge of the 400pt tight box
+    // (instead of collapsing near text_origin.x + paragraph.width ~ 34pt).
+    let item0_rect = list_detail.items[0].rect;
+    let item0_right = item0_rect.right().unwrap().get();
+    assert!(
+        (item0_right - 400.0).abs() < 1.0,
+        "single-line RTL list item right edge ({item0_right}) must reach 400pt container edge"
+    );
+
+    // Wrapped multi-line RTL item must also span to the right edge (400pt) without hanging
+    // whitespace on line 0 shifting tx1 left of visible glyphs, and have multi-line height.
+    let item1_rect = list_detail.items[1].rect;
+    let item1_right = item1_rect.right().unwrap().get();
+    assert!(
+        (item1_right - 400.0).abs() < 1.0,
+        "wrapped RTL list item right edge ({item1_right}) must reach 400pt container edge"
+    );
+    assert!(
+        item1_rect.height().get() >= 28.0 - 0.1,
+        "wrapped RTL list item height ({}) must cover at least 2 lines (28pt)",
+        item1_rect.height().get()
+    );
+}
+
+#[test]
+fn phase1_scenario_3_targets_clips_overhanging_bubble_chart_target_to_plot_box() {
+    let images = ImageAssets::new();
+    let doc_json = json!({
+        "defaultPageSize": { "width": 500.0, "height": 400.0 },
+        "themes": themes_with_chart(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p-bubble-clip",
+                "root": {
+                    "type": "box",
+                    "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                    "child": {
+                        "type": "box",
+                        "width": 360.0,
+                        "height": 240.0,
+                        "child": {
+                            "type": "chart",
+                            "id": "clipped-bubble",
+                            "spec": {
+                                "type": "bubble",
+                                "xLim": { "min": 0.0, "max": 100.0 },
+                                "yLim": { "min": 0.0, "max": 100.0 },
+                                "series": [
+                                    {
+                                        "name": "Corner",
+                                        "points": [
+                                            { "x": 0.0, "y": 100.0, "size": 100.0 },
+                                            { "x": 50.0, "y": 50.0, "size": 10.0 }
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        ]
+    });
+
+    let doc = compile_doc(&doc_json, &images);
+    let targets = doc.targets();
+    let chart_node = targets.pages[0]
+        .nodes
+        .iter()
+        .find(|n| n.id == "clipped-bubble")
+        .unwrap();
+    let chart_detail = match &chart_node.detail {
+        Some(TargetNodeDetail::Chart(ct)) => ct,
+        other => panic!("expected ChartTargets, got {other:?}"),
+    };
+
+    let chart_bound_node = doc
+        .doc()
+        .nodes()
+        .iter()
+        .find(|n| n.element_id.as_ref().map(|id| id.as_str()) == Some("clipped-bubble"))
+        .expect("expected clipped-bubble bound node");
+    let chart_laid_out = doc.layout().node(chart_bound_node.id).unwrap();
+    let scene = match &chart_laid_out.kind {
+        crate::compiler::layout::LaidOutNodeKind::Chart(scene) => scene.as_ref(),
+        other => panic!("expected Chart layout node, got {other:?}"),
+    };
+    let plot_left = chart_laid_out.rect.x().get() + scene.plot_box.x().get();
+    let plot_top = chart_laid_out.rect.y().get() + scene.plot_box.y().get();
+    let plot_right = plot_left + scene.plot_box.width().get();
+    let plot_bottom = plot_top + scene.plot_box.height().get();
+    let plot = [plot_left, plot_top, plot_right, plot_bottom];
+
+    let corner_point = chart_detail
+        .targets
+        .iter()
+        .find(|t| {
+            t.target
+                == ChartTarget::XyPoint {
+                    series_index: 0,
+                    point_index: 0,
+                }
+        })
+        .expect("corner XyPoint target must exist");
+    let rect = corner_point
+        .rect
+        .expect("corner XyPoint must have positive clipped rect");
+
+    // Bubble centered at plot_box top-left corner (x=0, y=100) must clip strictly inside plot_box:
+    // left == plot_left, top == plot_top, and right/bottom stay within plot_box.
+    assert!(
+        (rect.x().get() - plot_left).abs() < 1e-3,
+        "corner bubble rect.x ({}) must clip flush to plot_box.x ({plot_left})",
+        rect.x().get()
+    );
+    assert!(
+        (rect.y().get() - plot_top).abs() < 1e-3,
+        "corner bubble rect.y ({}) must clip flush to plot_box.y ({plot_top})",
+        rect.y().get()
+    );
+    assert!(
+        rect.right().unwrap().get() <= plot_right + 1e-3
+            && rect.bottom().unwrap().get() <= plot_bottom + 1e-3,
+        "corner bubble rect ({rect:?}) must not protrude outside plot_box ({plot:?})"
+    );
+
+    // Container Series target must likewise stay contained inside plot_box.
+    let series_entry = chart_detail
+        .targets
+        .iter()
+        .find(|t| t.target == ChartTarget::Series { series_index: 0 })
+        .expect("Series target must exist");
+    let srect = series_entry.rect.unwrap();
+    assert!(
+        srect.x().get() >= plot_left - 1e-3
+            && srect.y().get() >= plot_top - 1e-3
+            && srect.right().unwrap().get() <= plot_right + 1e-3
+            && srect.bottom().unwrap().get() <= plot_bottom + 1e-3,
+        "series rect ({srect:?}) must remain inside plot_box ({plot:?})"
+    );
 }

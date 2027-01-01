@@ -84,15 +84,38 @@ describe("Scenario 4: FFmpeg BT.709 H.264/AAC CFR muxing, final vs draft, and EP
     expect(draftArgs).not.toContain("-profile:v");
     expect(draftArgs).not.toContain("-shortest");
 
-    expect(() =>
-      buildFfmpegMuxArgs({
-        widthPx: 1921,
-        heightPx: 1080,
-        fps: 30,
+    for (const badVideo of [
+      { widthPx: 1921, heightPx: 1080, fps: 30 },
+      { widthPx: 4, heightPx: 20_000, fps: 500 },
+      { widthPx: 16_384, heightPx: 16_384, fps: 30 },
+      { widthPx: 1920, heightPx: 1080, fps: 121 },
+    ]) {
+      const badOpts = {
+        ...badVideo,
         audioWavPath: "/tmp/a.wav",
         outputMp4Path: "/tmp/o.mp4",
-        quality: "final",
+        quality: "final" as const,
         ffmpegPath: "ffmpeg",
+      };
+      expect(() => buildFfmpegMuxArgs(badOpts)).toThrowError(F10Error);
+      expect(() => openFfmpegMuxSession(badOpts)).toThrowError(F10Error);
+    }
+
+    // Bogus non-AbortSignal objects matching AbortSignalLike still fail fast with F10Error("INVALID_VALUE")
+    expect(() =>
+      openFfmpegMuxSession({
+        widthPx: 64,
+        heightPx: 64,
+        fps: 15,
+        audioWavPath: "/tmp/a.wav",
+        outputMp4Path: "/tmp/o.mp4",
+        quality: "draft",
+        ffmpegPath: "ffmpeg",
+        signal: {
+          aborted: true,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        },
       }),
     ).toThrowError(F10Error);
   });

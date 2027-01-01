@@ -11,7 +11,7 @@ use crate::charts::{
     PathCommand,
 };
 use crate::compiler::bind::BoundStrokeSide;
-use crate::compiler::emit::common::stroke_dash_pattern;
+use crate::compiler::emit::common::{STUB_EPS_PT, stroke_dash_pattern};
 use crate::compiler::emit::frame::{
     StrokeReveal, Transform2D, ValidatedChartOverrides, ValidatedTargetOverride, WipeBounds,
 };
@@ -34,13 +34,11 @@ use crate::geometry::{Point, Pt, Rect};
 use crate::id::NodeId;
 use crate::spec::Rgba;
 
-const STUB_EPS_PT: f64 = 1e-6;
-
 #[derive(Clone, Copy)]
-struct ChartOrigin {
-    node_id: NodeId,
-    ox: f64,
-    oy: f64,
+pub(super) struct ChartOrigin {
+    pub(super) node_id: NodeId,
+    pub(super) ox: f64,
+    pub(super) oy: f64,
 }
 
 /// Borrowed paint context for rendering a single `ChartScene` into a `RenderTarget`.
@@ -219,13 +217,13 @@ fn collect_subtree_chain_prim_counts(
 // ============================================================================
 
 #[derive(Default)]
-struct ResolvedChartTagOverride {
-    opacity: f32,
-    transforms: Vec<Transform2D>,
-    target_wipe_progress: Option<f32>,
-    plot_box_wipe_progress: Option<f32>,
-    stroke_reveal: Option<StrokeReveal>,
-    has_singular_transform: bool,
+pub(super) struct ResolvedChartTagOverride {
+    pub(super) opacity: f32,
+    pub(super) transforms: Vec<Transform2D>,
+    pub(super) target_wipe_progress: Option<f32>,
+    pub(super) plot_box_wipe_progress: Option<f32>,
+    pub(super) stroke_reveal: Option<StrokeReveal>,
+    pub(super) has_singular_transform: bool,
 }
 
 impl ResolvedChartTagOverride {
@@ -238,7 +236,7 @@ impl ResolvedChartTagOverride {
             && !self.has_singular_transform
     }
 
-    fn has_zero_wipe(&self) -> bool {
+    pub(super) fn has_zero_wipe(&self) -> bool {
         self.target_wipe_progress.is_some_and(|p| p <= 0.0)
             || self.plot_box_wipe_progress.is_some_and(|p| p <= 0.0)
     }
@@ -272,7 +270,7 @@ impl ResolvedChartTagOverride {
     }
 }
 
-fn resolve_chart_tag_override(
+pub(super) fn resolve_chart_tag_override(
     ov: &ValidatedChartOverrides,
     tag: &ChartTag,
 ) -> ResolvedChartTagOverride {
@@ -316,7 +314,7 @@ fn resolve_chart_tag_override(
 
 /// Resolves the governing `StrokeReveal` for `(target, part)` (used for `Arrowhead` and `Marker`
 /// querying their paired `ChartPart::Stroke`).
-fn resolve_paired_stroke_reveal(
+pub(super) fn resolve_paired_stroke_reveal(
     ov: &ValidatedChartOverrides,
     target: &ChartTarget,
 ) -> Option<StrokeReveal> {
@@ -854,7 +852,7 @@ fn paint_chart_chain_entry_revealed(
 // Resting primitive painters
 // ============================================================================
 
-fn paint_chart_rect(
+pub(super) fn paint_chart_rect(
     target: &mut RenderTarget<'_>,
     origin: ChartOrigin,
     rect: Rect,
@@ -892,7 +890,7 @@ fn paint_chart_rect(
     Ok(())
 }
 
-fn paint_chart_line(
+pub(super) fn paint_chart_line(
     target: &mut RenderTarget<'_>,
     origin: ChartOrigin,
     start: Point,
@@ -922,7 +920,7 @@ fn paint_chart_line(
     Ok(())
 }
 
-fn build_chart_path(
+pub(super) fn build_chart_path(
     origin: ChartOrigin,
     commands: &[PathCommand],
 ) -> Result<Option<Path>, F10Error> {
@@ -955,7 +953,7 @@ fn build_chart_path(
     Ok(pb.finish())
 }
 
-fn paint_chart_path(
+pub(super) fn paint_chart_path(
     target: &mut RenderTarget<'_>,
     origin: ChartOrigin,
     commands: &[PathCommand],
@@ -974,7 +972,7 @@ fn paint_chart_path(
     Ok(())
 }
 
-fn paint_chart_polygon(
+pub(super) fn paint_chart_polygon(
     target: &mut RenderTarget<'_>,
     origin: ChartOrigin,
     points: &[Point],
@@ -1007,7 +1005,7 @@ fn paint_chart_polygon(
     Ok(())
 }
 
-fn paint_chart_circle(
+pub(super) fn paint_chart_circle(
     target: &mut RenderTarget<'_>,
     origin: ChartOrigin,
     center: Point,
@@ -1095,7 +1093,7 @@ fn paint_chart_clip_rect(
     })
 }
 
-fn paint_chart_text(
+pub(super) fn paint_chart_text(
     target: &mut RenderTarget<'_>,
     fonts: &FontSet,
     glyph_cache: &mut GlyphOutlineCache,
@@ -1140,7 +1138,7 @@ fn paint_chart_text(
     Ok(())
 }
 
-fn draw_filled_and_stroked_path(
+pub(super) fn draw_filled_and_stroked_path(
     target: &mut RenderTarget<'_>,
     path: &Path,
     fill: Option<Rgba>,
@@ -1156,7 +1154,7 @@ fn draw_filled_and_stroked_path(
     }
 }
 
-fn make_chart_stroke(stroke: ChartStroke) -> Result<(Stroke, Rgba), F10Error> {
+pub(super) fn make_chart_stroke(stroke: ChartStroke) -> Result<(Stroke, Rgba), F10Error> {
     let skia_stroke = make_skia_stroke(BoundStrokeSide {
         weight: stroke.width,
         color: stroke.color,
@@ -1165,7 +1163,7 @@ fn make_chart_stroke(stroke: ChartStroke) -> Result<(Stroke, Rgba), F10Error> {
     Ok((skia_stroke, stroke.color))
 }
 
-fn make_optional_chart_stroke(
+pub(super) fn make_optional_chart_stroke(
     stroke: Option<ChartStroke>,
 ) -> Result<Option<(Stroke, Rgba)>, F10Error> {
     match stroke {

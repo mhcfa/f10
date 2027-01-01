@@ -11,6 +11,10 @@ use crate::error::{EmitTarget, F10Error};
 use crate::fonts::normalize_family_key;
 
 pub(super) const XMLNS_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+pub(super) const XMLNS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(super) const XMLNS_R: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+pub(super) const XMLNS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 pub(super) const REL_TYPE_SLIDE_LAYOUT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
 const REL_TYPE_HYPERLINK: &str =

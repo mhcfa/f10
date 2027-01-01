@@ -12,7 +12,7 @@ use crate::compiler::ingest::{
 use crate::compiler::layout::solver::{
     Axis, CrossRuleDeferral, MeasuredNode, MeasuredNodeKind, PageSolver, PositionedChild,
     UnboundedAxis, UnboundedNodeKind, align_offset, displayed_overflow_excess, pt_add_coord,
-    pt_non_neg_f64, pt_sub_non_neg, rule_main_axis, size_non_neg, stretch_axis_constraint,
+    pt_sub_non_neg, rule_main_axis, size_non_neg, stretch_axis_constraint,
     stretch_deferred_cross_rule, stretch_direct_child_box,
 };
 use crate::compiler::layout::{
@@ -715,8 +715,8 @@ impl PageSolver<'_> {
         for (&row_idx, &row_h) in &row_heights {
             let start_f64 = cum_heights_f64 + f64::from(row_idx) * row_gap_f64;
             let end_f64 = start_f64 + f64::from(row_h.get());
-            let y_start = pt_non_neg_f64(start_f64);
-            let y_end = pt_non_neg_f64(end_f64);
+            let y_start = Pt::non_negative_from_f64_saturated(start_f64);
+            let y_end = Pt::non_negative_from_f64_saturated(end_f64);
             let slot_h = if grid.row_gap == Pt::ZERO {
                 pt_sub_non_neg(y_end, y_start)
             } else {
@@ -727,7 +727,7 @@ impl PageSolver<'_> {
             total_h_f64 = end_f64;
         }
 
-        let tracks_total_h = pt_non_neg_f64(total_h_f64);
+        let tracks_total_h = Pt::non_negative_from_f64_saturated(total_h_f64);
         if let Some(max_h) = height_c.max_bound() {
             let max_h_f64 = f64::from(max_h.get());
             if total_h_f64 > max_h_f64 {
@@ -875,8 +875,8 @@ fn build_track_edges(sizes_f64: &[f64], gap: Pt) -> TrackEdges {
     for (idx, &size_f64) in sizes_f64.iter().enumerate() {
         let start_f64 = cursor_f64;
         let end_f64 = start_f64 + size_f64;
-        starts.push(pt_non_neg_f64(start_f64));
-        ends.push(pt_non_neg_f64(end_f64));
+        starts.push(Pt::non_negative_from_f64_saturated(start_f64));
+        ends.push(Pt::non_negative_from_f64_saturated(end_f64));
         cursor_f64 = end_f64;
         if idx + 1 < sizes_f64.len() {
             cursor_f64 += gap_f64;
@@ -885,7 +885,7 @@ fn build_track_edges(sizes_f64: &[f64], gap: Pt) -> TrackEdges {
     TrackEdges {
         starts,
         ends,
-        total: pt_non_neg_f64(cursor_f64),
+        total: Pt::non_negative_from_f64_saturated(cursor_f64),
     }
 }
 

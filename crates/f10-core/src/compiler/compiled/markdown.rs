@@ -29,7 +29,7 @@ use crate::compiler::layout::{
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::error::F10Error;
-use crate::geometry::{Pt, Rect, format_pt, format_pt_f64};
+use crate::geometry::{Pt, Rect, format_pt, format_pt_f64, normalize_f32_zero};
 use crate::id::NodeId;
 use crate::images::ImageFormat;
 use crate::spec::{
@@ -934,7 +934,13 @@ impl<'a> RenderContext<'a> {
                                 }
                             }
                             write_arrows_segment(out, edge.start_arrow, edge.end_arrow);
-                            write_connector_diag_suffix(out, has_overflow, has_seg_collision);
+                            write_connector_diag_suffix(
+                                out,
+                                ConnectorDiagFlags {
+                                    has_overflow,
+                                    has_collision: has_seg_collision,
+                                },
+                            );
                             out.push('\n');
 
                             for (label_idx, label) in edge.labels.iter().enumerate() {
@@ -1012,7 +1018,13 @@ impl<'a> RenderContext<'a> {
                                 let _ = write!(out, " | {drawn}/{total} segs");
                             }
                             write_arrows_segment(out, bus.start_arrow, bus.end_arrow);
-                            write_connector_diag_suffix(out, has_overflow, has_seg_collision);
+                            write_connector_diag_suffix(
+                                out,
+                                ConnectorDiagFlags {
+                                    has_overflow,
+                                    has_collision: has_seg_collision,
+                                },
+                            );
                             out.push('\n');
 
                             for (label_idx, label) in bus.labels.iter().enumerate() {
@@ -1383,21 +1395,8 @@ const fn arrow_head_str(arrow: ArrowHead) -> Option<&'static str> {
     }
 }
 
-const fn port_side_str(side: PortSide) -> &'static str {
-    match side {
-        PortSide::Top => "top",
-        PortSide::Right => "right",
-        PortSide::Bottom => "bottom",
-        PortSide::Left => "left",
-    }
-}
-
-fn normalize_f32_zero(value: f32) -> f32 {
-    if value == 0.0 { 0.0 } else { value }
-}
-
 fn write_port(out: &mut String, port: &ValidatedPort) {
-    let _ = write!(out, "{}.{}", port.anchor, port_side_str(port.side));
+    let _ = write!(out, "{}.{}", port.anchor, port.side.as_str());
     if let Some(at) = port.at {
         let _ = write!(out, "@{}", normalize_f32_zero(at));
     }
@@ -1480,8 +1479,13 @@ fn attach_label_label_collision_codes(
     }
 }
 
-fn write_connector_diag_suffix(out: &mut String, has_overflow: bool, has_collision: bool) {
-    match (has_overflow, has_collision) {
+struct ConnectorDiagFlags {
+    has_overflow: bool,
+    has_collision: bool,
+}
+
+fn write_connector_diag_suffix(out: &mut String, flags: ConnectorDiagFlags) {
+    match (flags.has_overflow, flags.has_collision) {
         (false, false) => {}
         (true, false) => out.push_str(" | !OVERFLOW"),
         (false, true) => out.push_str(" | !CONNECTOR_COLLISION"),

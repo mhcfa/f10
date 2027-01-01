@@ -27,10 +27,10 @@ use crate::compiler::CompiledInner;
 use crate::compiler::bind::BoundDocument;
 use crate::compiler::emit::{
     self, CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
-    FrameState, FrameTarget, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
-    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode, SvgDrawOrder,
-    TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
-    WipeBounds, WipeReveal,
+    FrameState, FrameTarget, MorphPair, PptxOptions, RasterFrame, RasterOptions, RasterSession,
+    RasterSize, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode,
+    SvgDrawOrder, TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeBounds, WipeReveal,
 };
 use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 use crate::compiler::layout::LaidOutDocument;
@@ -78,6 +78,7 @@ const _: fn() = || {
     assert_send_sync::<CameraSpec>();
     assert_send_sync::<FrameState>();
     assert_send_sync::<SlideDirection>();
+    assert_send_sync::<MorphPair>();
     assert_send_sync::<TransitionKind>();
     assert_send_sync::<TransitionSpec>();
     assert_send_sync::<DocumentTargets>();

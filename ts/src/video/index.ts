@@ -5,17 +5,6 @@
  * Zero `node:*`, DOM, network, or FFmpeg dependencies; WASM initializes lazily.
  */
 
-export type {
-  ChartPart,
-  ChartRole,
-  EmphasisFillBlend,
-  EmphasisStyle,
-  SlideDirection,
-  SvgDrawFillMode,
-  SvgDrawOrder,
-  TableSection,
-} from "./runtime.js";
-
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, VIDEO_PRESETS, isVideoAuditDiagnosticCode } from "./spec.js";
 export type {
   ActionSpec,
@@ -23,9 +12,13 @@ export type {
   BeatSpec,
   CaptionCue,
   ChartMarkSelector,
+  ChartPart,
+  ChartRole,
   ChartTargetSelector,
   DiagramConnectorSelector,
   DiagramLabelSelector,
+  EmphasisFillBlend,
+  EmphasisStyle,
   IndexOrName,
   RevealChartOrder,
   RevealDirection,
@@ -33,9 +26,13 @@ export type {
   SceneSpec,
   SceneTransitionSpec,
   SidecarFormatOptions,
+  SlideDirection,
   StoryboardDefaultsSpec,
   StoryboardMusicSpec,
   StoryboardSpec,
+  SvgDrawFillMode,
+  SvgDrawOrder,
+  TableSection,
   TargetSelector,
   VideoAuditBeatEntry,
   VideoAuditDiagnostic,
@@ -51,4 +48,4 @@ export type { BeatInput, SceneInput, SceneTransitionInput, StoryboardInput } fro
 
 export { formatSrt, formatVtt } from "./sidecar.js";
 
-export { formatVideoAuditText } from "./audit.js";
+export { formatVideoAuditText } from "./audit-format.js";

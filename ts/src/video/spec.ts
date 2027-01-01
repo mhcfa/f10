@@ -5,20 +5,36 @@
  * Pure ES2023 browser-safe TypeScript with zero host runtime, I/O, or WASM coupling.
  */
 
-import type { ChartMarkKind, ChartPreset, DocumentTargets, Rect } from "../audit.js";
+import type { ChartMarkKind, ChartPreset, Rect } from "../audit.js";
 import type { Severity } from "../diagnostics.js";
-import type {
-  ChartPart,
-  ChartRole,
-  EmphasisFillBlend,
-  EmphasisStyle,
-  FrameState,
-  SlideDirection,
-  SvgDrawFillMode,
-  SvgDrawOrder,
-  TableSection,
-  TransitionSpec,
-} from "./runtime.js";
+
+// ---------------------------------------------------------------------------
+// Pure DSL enum unions (shared across storyboard DSL and animation runtime)
+// ---------------------------------------------------------------------------
+
+export type ChartRole = "chrome" | "data" | "mark";
+
+export type ChartPart =
+  | "shape"
+  | "stroke"
+  | "connector"
+  | "marker"
+  | "arrowhead"
+  | "leader"
+  | "label"
+  | "backdrop";
+
+export type TableSection = "header" | "body";
+
+export type EmphasisStyle = "box" | "underline" | "wash";
+
+export type EmphasisFillBlend = "auto" | "multiply" | "screen" | "sourceOver";
+
+export type SvgDrawFillMode = "traceThenFill" | "fade";
+
+export type SvgDrawOrder = "sequential" | "parallel";
+
+export type SlideDirection = "left" | "right" | "up" | "down";
 
 // ---------------------------------------------------------------------------
 // Default constants (single source of truth across builders, resolver, solver, audit)
@@ -47,6 +63,7 @@ export const DEFAULT_MUSIC_DUCK_HOLD_SEC = 1.0;
 export const DEFAULT_BEAT_PAUSE_SEC = 0.35;
 export const DEFAULT_SCENE_END_PAUSE_SEC = 0.6;
 export const DEFAULT_TRANSITION_DURATION_SEC = 0.35;
+export const DEFAULT_MORPH_DURATION_SEC = 0.6;
 export const DEFAULT_DIM_OPACITY = 0.25;
 export const DEFAULT_RELEASE_DURATION_SEC = 0.25;
 export const DEFAULT_EMPHASIS_COLOR = "#0F766E";
@@ -143,13 +160,28 @@ export interface StoryboardDefaultsSpec {
 export type SceneTransitionSpec =
   | { readonly type: "cut" }
   | { readonly type: "fade"; readonly durationSec?: number }
-  | { readonly type: "slide"; readonly direction: SlideDirection; readonly durationSec?: number };
+  | { readonly type: "slide"; readonly direction: SlideDirection; readonly durationSec?: number }
+  | {
+      readonly type: "morph";
+      readonly durationSec?: number;
+      readonly exclude?: readonly string[];
+      readonly pairs?: readonly { readonly from: string; readonly to: string }[];
+    };
 
 export interface VideoConfig {
   readonly widthPx: number;
   readonly heightPx: number;
   readonly fps: number;
 }
+
+const VIDEO_CONFIG_KEY_MAP = {
+  widthPx: true,
+  heightPx: true,
+  fps: true,
+} as const satisfies Readonly<Record<keyof VideoConfig, true>>;
+
+/** @internal */
+export const VIDEO_CONFIG_KEYS: ReadonlySet<string> = new Set(Object.keys(VIDEO_CONFIG_KEY_MAP));
 
 export const VIDEO_PRESETS = Object.freeze({
   "1080p": Object.freeze({ widthPx: 1920, heightPx: 1080, fps: 30 }),
@@ -375,39 +407,6 @@ export type BeatDurationInput =
   | Readonly<Record<string, number>>
   | ReadonlyMap<string, number>;
 
-export interface SolveVideoTimelineInput {
-  readonly storyboard: StoryboardSpec;
-  readonly targets: DocumentTargets;
-  readonly video: VideoConfig;
-  readonly beatDurations?: BeatDurationInput;
-}
-
-export type RenderUnit =
-  | {
-      readonly type: "frame";
-      readonly page: number;
-      readonly pageId: string;
-      readonly sceneIndex: number;
-      readonly state: FrameState;
-    }
-  | {
-      readonly type: "transition";
-      readonly fromPage: number;
-      readonly fromPageId: string;
-      readonly fromSceneIndex: number;
-      readonly toPage: number;
-      readonly toPageId: string;
-      readonly toSceneIndex: number;
-      readonly transition: TransitionSpec;
-    };
-
-export interface FrameRun {
-  readonly startFrame: number;
-  readonly repeatCount: number;
-  readonly isStaticHold: boolean;
-  readonly unit: RenderUnit;
-}
-
 export interface SolvedBeat {
   readonly sceneIndex: number;
   readonly beatIndex: number;
@@ -440,19 +439,6 @@ export interface SolvedScene {
   readonly transitionFrames: number;
   readonly transition: SceneTransitionSpec;
   readonly beats: readonly SolvedBeat[];
-}
-
-export interface SolvedVideoTimeline {
-  readonly video: VideoConfig;
-  readonly totalFrames: number;
-  readonly durationSec: number;
-  readonly scenes: readonly SolvedScene[];
-  readonly renderPlan: readonly FrameRun[];
-  readonly uniqueRenderUnits: number;
-  readonly activeFrames: number;
-  readonly staticHoldFrames: number;
-  readonly transitionFrames: number;
-  stateAt(frame: number): RenderUnit;
 }
 
 export interface CaptionCue {
@@ -490,6 +476,8 @@ export const VIDEO_AUDIT_DIAGNOSTIC_CODES = Object.freeze([
   "DURATION_BUDGET_EXCEEDED",
   "ACTION_EXCEEDS_BEAT",
   "ATTENTION_BEFORE_ENTRANCE",
+  "MORPH_NO_MATCHED_TARGETS",
+  "MORPH_TARGET_HIDDEN_ON_ENTRY",
 ] as const);
 
 export type VideoAuditDiagnosticCode = (typeof VIDEO_AUDIT_DIAGNOSTIC_CODES)[number];
@@ -516,10 +504,6 @@ export interface VideoAuditThresholds {
   readonly maxStaticHoldSec?: number;
   readonly targetDurationSec?: number;
   readonly warnUnreferencedTargets?: boolean;
-}
-
-export interface AuditVideoTimelineInput extends SolveVideoTimelineInput {
-  readonly thresholds?: VideoAuditThresholds;
 }
 
 export interface VideoAuditBeatEntry {

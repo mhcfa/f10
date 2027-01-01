@@ -5,9 +5,8 @@ use super::common::{
     AutoDomainInputs, ExplicitLimInputs, check_formatted_value,
     validate_auto_domain_with_mark_attribution, validate_explicit_lim, validate_finite_f64,
     validate_legend_ncol, validate_marker_placement, validate_multiline_non_blank_text,
-    validate_non_blank_text, validate_optional_color_spec,
-    validate_optional_multiline_non_blank_text, validate_optional_non_blank_text,
-    validate_optional_value_fmt, validate_xy_chrome,
+    validate_non_blank_text, validate_optional_multiline_non_blank_text,
+    validate_optional_non_blank_text, validate_optional_value_fmt, validate_xy_chrome,
 };
 use super::marks::validate_mark_label_and_placement;
 use super::{
@@ -21,7 +20,9 @@ use crate::charts::xy::{
     BUBBLE_AUTO_PAD_FRACTION, SCATTER_AUTO_PAD_FRACTION, compute_xy_auto_headroom,
 };
 use crate::charts::{ValueDomainMode, XyChrome};
-use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
+use crate::compiler::ingest::validate::{
+    ActiveTheme, validate_optional_color_spec, validate_unit_interval,
+};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{

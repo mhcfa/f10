@@ -105,7 +105,8 @@ function readDefaultStdin(signal?: AbortSignal): Promise<string> {
 type StreamErrorPolicy = "reject" | "absorb";
 type ErrorCleanupMode = "keep-pending-error" | "cleanup-all";
 
-function writeStreamChunk(
+/** @internal */
+export function writeStreamChunk(
   stream: NodeJS.WritableStream,
   chunk: string | Uint8Array,
   errorPolicy: StreamErrorPolicy,
@@ -116,6 +117,7 @@ function writeStreamChunk(
     let needsDrain = false;
     let writeDone = false;
     let drained = false;
+    let closed = false;
 
     const wasAlreadyDestroyed = Reflect.get(stream, "destroyed") === true;
 
@@ -162,7 +164,12 @@ function writeStreamChunk(
     };
 
     const onClose = (): void => {
-      stream.off("error", onError);
+      cleanupAll();
+      if (writeReturned) {
+        settleError(new Error("stream closed before write completed"), "cleanup-all");
+      } else {
+        closed = true;
+      }
     };
 
     const onDrain = (): void => {
@@ -197,6 +204,9 @@ function writeStreamChunk(
       needsDrain = true;
     }
     maybeFinish();
+    if (closed) {
+      settleError(new Error("stream closed before write completed"), "cleanup-all");
+    }
   });
 }
 

@@ -13,6 +13,7 @@ use skrifa::raw::types::MajorMinor;
 use skrifa::{FontRef, Tag as SkrifaTag};
 
 use crate::error::{F10Error, FontRegistryResource};
+use crate::geometry::normalize_f32_zero;
 use crate::id::{FontBlobId, FontFaceId};
 
 const FVAR_TAG: SkrifaTag = SkrifaTag::new(b"fvar");
@@ -373,8 +374,16 @@ impl FontSet {
         self.faces.get(id.as_usize())
     }
 
+    pub fn blob_at(&self, index: usize) -> Option<&[u8]> {
+        self.blobs.get(index).map(|blob| (**blob).as_ref())
+    }
+
+    pub fn blobs(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        self.blobs.iter().map(|blob| (**blob).as_ref())
+    }
+
     pub fn blob_bytes(&self, id: FontBlobId) -> Option<&[u8]> {
-        self.blobs.get(id.as_usize()).map(|blob| (**blob).as_ref())
+        self.blob_at(id.as_usize())
     }
 
     pub fn has_family(&self, name: &str) -> bool {
@@ -533,10 +542,6 @@ fn convert_slant(style: fontique::FontStyle) -> FontSlant {
         fontique::FontStyle::Italic => FontSlant::Italic,
         fontique::FontStyle::Oblique(_) => FontSlant::Oblique,
     }
-}
-
-fn normalize_f32_zero(value: f32) -> f32 {
-    if value == 0.0 { 0.0 } else { value }
 }
 
 fn validate_face_axes(
@@ -1459,5 +1464,47 @@ mod tests {
         );
         assert_eq!(fonts.face_family(FontBlobId::new(0), 9), None);
         assert_eq!(fonts.face_family(FontBlobId::new(99), 0), None);
+    }
+
+    #[test]
+    fn blob_at_and_blobs_preserve_order_bounds_and_clone_isolation() {
+        let mut fonts = FontSet::new();
+        assert_eq!(fonts.blob_at(0), None);
+        assert_eq!(fonts.blob_at(usize::MAX), None);
+        assert_eq!(fonts.blobs().len(), 0);
+        assert!(fonts.blobs().next().is_none());
+
+        let first = DEFAULT_LATIN_FONTS[0].bytes;
+        let second = DEFAULT_LATIN_FONTS[2].bytes;
+
+        fonts.register(first).unwrap();
+        // Failed registration must not alter blob accessors.
+        assert!(fonts.register(&b"not-a-font"[..]).is_err());
+
+        assert_eq!(fonts.blob_count(), 1);
+        assert_eq!(fonts.blob_at(0), Some(first));
+        assert_eq!(fonts.blob_bytes(FontBlobId::new(0)), Some(first));
+        assert_eq!(fonts.blob_at(1), None);
+        assert_eq!(fonts.blobs().len(), 1);
+        assert_eq!(fonts.blobs().collect::<Vec<_>>(), vec![first]);
+
+        let snapshot = fonts.clone();
+        fonts.register(second).unwrap();
+
+        assert_eq!(fonts.blob_count(), 2);
+        assert_eq!(fonts.blob_at(0), Some(first));
+        assert_eq!(fonts.blob_at(1), Some(second));
+        assert_eq!(fonts.blob_bytes(FontBlobId::new(1)), Some(second));
+        assert_eq!(fonts.blob_at(2), None);
+        assert_eq!(fonts.blob_at(usize::MAX), None);
+        assert_eq!(fonts.blobs().len(), 2);
+        assert_eq!(fonts.blobs().collect::<Vec<_>>(), vec![first, second]);
+
+        // Cloned FontSet stays isolated from subsequent registrations on the original.
+        assert_eq!(snapshot.blob_count(), 1);
+        assert_eq!(snapshot.blob_at(0), Some(first));
+        assert_eq!(snapshot.blob_at(1), None);
+        assert_eq!(snapshot.blobs().len(), 1);
+        assert_eq!(snapshot.blobs().collect::<Vec<_>>(), vec![first]);
     }
 }

@@ -9,6 +9,7 @@ import type {
   SpanTargetInfo,
 } from "../../audit.js";
 import { F10Error, formatUnknownValue } from "../../errors.js";
+import { assertObjectWithKeys, getOwnProperty } from "../../validate.js";
 import { normalizeZero } from "../easing.js";
 import type { FrameTarget } from "../runtime.js";
 import {
@@ -17,6 +18,7 @@ import {
   DEFAULT_VIDEO_MAX_FPS,
   DEFAULT_VIDEO_MIN_EDGE_PX,
   DEFAULT_VIDEO_MIN_FPS,
+  VIDEO_CONFIG_KEYS,
 } from "../spec.js";
 import type {
   ActionSpec,
@@ -499,58 +501,109 @@ export function computeRectsUnion(rects: readonly Rect[]): Rect | undefined {
   };
 }
 
+export { VIDEO_CONFIG_KEYS };
+
+type VideoConfigValidationResult =
+  | { readonly ok: true; readonly video: VideoConfig }
+  | { readonly ok: false; readonly messages: readonly string[] };
+
+function validateVideoConfigValues(
+  rawWidth: unknown,
+  rawHeight: unknown,
+  rawFps: unknown,
+  prefix: string,
+): VideoConfigValidationResult {
+  const messages: string[] = [];
+
+  const widthValid =
+    typeof rawWidth === "number" &&
+    Number.isSafeInteger(rawWidth) &&
+    rawWidth >= DEFAULT_VIDEO_MIN_EDGE_PX &&
+    rawWidth <= DEFAULT_VIDEO_MAX_EDGE_PX &&
+    rawWidth % 2 === 0;
+  if (!widthValid) {
+    messages.push(
+      `${prefix}.widthPx (${formatUnknownValue(rawWidth)}) must be an even integer in [${DEFAULT_VIDEO_MIN_EDGE_PX}, ${DEFAULT_VIDEO_MAX_EDGE_PX}]`,
+    );
+  }
+
+  const heightValid =
+    typeof rawHeight === "number" &&
+    Number.isSafeInteger(rawHeight) &&
+    rawHeight >= DEFAULT_VIDEO_MIN_EDGE_PX &&
+    rawHeight <= DEFAULT_VIDEO_MAX_EDGE_PX &&
+    rawHeight % 2 === 0;
+  if (!heightValid) {
+    messages.push(
+      `${prefix}.heightPx (${formatUnknownValue(rawHeight)}) must be an even integer in [${DEFAULT_VIDEO_MIN_EDGE_PX}, ${DEFAULT_VIDEO_MAX_EDGE_PX}]`,
+    );
+  }
+
+  if (
+    widthValid &&
+    heightValid &&
+    typeof rawWidth === "number" &&
+    typeof rawHeight === "number" &&
+    rawWidth * rawHeight * 4 > DEFAULT_VIDEO_MAX_CANVAS_BYTES
+  ) {
+    messages.push(
+      `${prefix} canvas (${rawWidth}x${rawHeight}) exceeds maximum RGBA8 budget (${DEFAULT_VIDEO_MAX_CANVAS_BYTES} bytes)`,
+    );
+  }
+
+  const fpsValid =
+    typeof rawFps === "number" &&
+    Number.isSafeInteger(rawFps) &&
+    rawFps >= DEFAULT_VIDEO_MIN_FPS &&
+    rawFps <= DEFAULT_VIDEO_MAX_FPS;
+  if (!fpsValid) {
+    messages.push(
+      `${prefix}.fps (${formatUnknownValue(rawFps)}) must be an integer in [${DEFAULT_VIDEO_MIN_FPS}, ${DEFAULT_VIDEO_MAX_FPS}]`,
+    );
+  }
+
+  if (
+    messages.length === 0 &&
+    typeof rawWidth === "number" &&
+    typeof rawHeight === "number" &&
+    typeof rawFps === "number"
+  ) {
+    return {
+      ok: true,
+      video: {
+        widthPx: rawWidth,
+        heightPx: rawHeight,
+        fps: rawFps,
+      },
+    };
+  }
+
+  return { ok: false, messages };
+}
+
 export function validateVideoConfig(video: VideoConfig): readonly VideoAuditDiagnostic[] {
-  const diags: VideoAuditDiagnostic[] = [];
-  const { widthPx, heightPx, fps } = video;
-
-  if (
-    typeof widthPx !== "number" ||
-    !Number.isSafeInteger(widthPx) ||
-    widthPx < DEFAULT_VIDEO_MIN_EDGE_PX ||
-    widthPx > DEFAULT_VIDEO_MAX_EDGE_PX ||
-    widthPx % 2 !== 0
-  ) {
-    diags.push({
-      code: "INVALID_VIDEO_CONFIG",
-      severity: "error",
-      message: `video.widthPx (${String(widthPx)}) must be an even integer in [${DEFAULT_VIDEO_MIN_EDGE_PX}, ${DEFAULT_VIDEO_MAX_EDGE_PX}]`,
-    });
+  const res = validateVideoConfigValues(video.widthPx, video.heightPx, video.fps, "video");
+  if (res.ok) {
+    return [];
   }
+  return res.messages.map((message) => ({
+    code: "INVALID_VIDEO_CONFIG" as const,
+    severity: "error" as const,
+    message,
+  }));
+}
 
-  if (
-    typeof heightPx !== "number" ||
-    !Number.isSafeInteger(heightPx) ||
-    heightPx < DEFAULT_VIDEO_MIN_EDGE_PX ||
-    heightPx > DEFAULT_VIDEO_MAX_EDGE_PX ||
-    heightPx % 2 !== 0
-  ) {
-    diags.push({
-      code: "INVALID_VIDEO_CONFIG",
-      severity: "error",
-      message: `video.heightPx (${String(heightPx)}) must be an even integer in [${DEFAULT_VIDEO_MIN_EDGE_PX}, ${DEFAULT_VIDEO_MAX_EDGE_PX}]`,
-    });
+/** @internal */
+export function assertValidVideoConfig(video: unknown, context = "video"): VideoConfig {
+  assertObjectWithKeys(video, VIDEO_CONFIG_KEYS, "VideoConfig", context);
+  const res = validateVideoConfigValues(
+    getOwnProperty(video, "widthPx"),
+    getOwnProperty(video, "heightPx"),
+    getOwnProperty(video, "fps"),
+    context,
+  );
+  if (!res.ok) {
+    throw new F10Error("INVALID_VALUE", res.messages.join("; "));
   }
-
-  if (diags.length === 0 && widthPx * heightPx * 4 > DEFAULT_VIDEO_MAX_CANVAS_BYTES) {
-    diags.push({
-      code: "INVALID_VIDEO_CONFIG",
-      severity: "error",
-      message: `video canvas (${widthPx}x${heightPx}) exceeds maximum RGBA8 budget (${DEFAULT_VIDEO_MAX_CANVAS_BYTES} bytes)`,
-    });
-  }
-
-  if (
-    typeof fps !== "number" ||
-    !Number.isSafeInteger(fps) ||
-    fps < DEFAULT_VIDEO_MIN_FPS ||
-    fps > DEFAULT_VIDEO_MAX_FPS
-  ) {
-    diags.push({
-      code: "INVALID_VIDEO_CONFIG",
-      severity: "error",
-      message: `video.fps (${String(fps)}) must be an integer in [${DEFAULT_VIDEO_MIN_FPS}, ${DEFAULT_VIDEO_MAX_FPS}]`,
-    });
-  }
-
-  return diags;
+  return res.video;
 }

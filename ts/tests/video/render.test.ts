@@ -18,6 +18,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   FontSet,
   ImageAssets,
+  assetBytes,
   assetFile,
   box,
   builtDocument,
@@ -46,7 +47,7 @@ import { isVideoError } from "../../src/node/video/errors.js";
 import { renderVideo } from "../../src/node/video/render.js";
 import type { VideoRenderProgressEvent } from "../../src/node/video/render.js";
 import { encodeWavFloat32 } from "../../src/node/video/wav.js";
-import { formatVideoAuditText } from "../../src/video/audit.js";
+import { formatVideoAuditText } from "../../src/video/audit-format.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { formatSrt, formatVtt } from "../../src/video/sidecar.js";
 import { assertFaststartMoovBeforeMdat, probeMp4 } from "../helpers/mp4.js";
@@ -1697,5 +1698,49 @@ describe("Scenarios 4, 5, 6 & 7: Symmetric preflight gating, missing/corrupt WAV
     } finally {
       externalFonts.dispose();
     }
+
+    // 4. BuiltDocument with default bundledLatin: true + assetBytes + assetFile renders cleanly across workers: 2.
+    writeFileSync(join(dir, "logo.png"), VALID_PNG_1X1);
+    const paddedBytes = new Uint8Array(VALID_PNG_1X1.byteLength + 10);
+    paddedBytes.set(VALID_PNG_1X1, 4);
+    const slicedBytes = paddedBytes.subarray(4, 4 + VALID_PNG_1X1.byteLength);
+
+    const mixedAssetsDoc = builtDocument({
+      spec: document({
+        defaultTheme: "base",
+        defaultPageSize: { width: 480, height: 270 },
+        themes: { base: makeRichTheme() },
+        pages: [
+          page({
+            id: "s1",
+            size: { width: 480, height: 270 },
+            root: box(
+              { padding: 12 },
+              stack({ gap: 8 }, [
+                box({ id: "title-s1", width: 240, height: 32, child: text("title", "Assets") }),
+                row({ gap: 8 }, [
+                  box({ width: 24, height: 24, child: image("f", { width: 20, height: 20 }) }),
+                  box({ width: 24, height: 24, child: image("b", { width: 20, height: 20 }) }),
+                ]),
+              ]),
+            ),
+          }),
+        ],
+      }),
+      assets: { f: assetFile("logo.png"), b: assetBytes(slicedBytes) },
+    });
+
+    const assetsOut = join(dir, "built-assets-default-latin.mp4");
+    const assetsRes = await renderVideo(mixedAssetsDoc, makeSimpleAspectStoryboard("s1"), {
+      outputPath: assetsOut,
+      baseDir: dir,
+      quality: "draft",
+      workers: 2,
+    });
+    expect(assetsRes.workers).toBe(2);
+    assertFaststartMoovBeforeMdat(assetsOut);
+    const assetsProbe = await probeMp4(assetsOut);
+    expect(assetsProbe.video.codecName).toBe("h264");
+    expect(assetsProbe.video.nbReadFrames).toBe(assetsRes.totalFrames);
   }, 30_000);
 });

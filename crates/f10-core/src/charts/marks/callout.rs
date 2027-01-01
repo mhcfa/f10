@@ -25,7 +25,6 @@ use crate::charts::marks::scoring::{
     compute_hard_overlap_area, compute_series_area_overlap, compute_series_hard_overlap_score,
 };
 use crate::charts::marks::{CalloutMark, OverlayMarksOutcome, resolve_callout_color};
-use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
     ChartTextRenderStyle, MAX_MARKER_OPTICAL_SCALE, MeasuredMultilineText, PathCommand,
@@ -34,7 +33,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ResolvedChartViewport;
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{CalloutLeaderStyle, CalloutPointer, CalloutStyle, Rgba, StrokeStyle};
 use crate::text::TextMeasureStyle;
 
@@ -442,6 +441,161 @@ fn build_anchor_triangle(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LabelPointerSide {
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl LabelPointerSide {
+    const fn for_direction(dir: CalloutDirection) -> Self {
+        match dir {
+            CalloutDirection::N | CalloutDirection::NE | CalloutDirection::NW => Self::Bottom,
+            CalloutDirection::S | CalloutDirection::SE | CalloutDirection::SW => Self::Top,
+            CalloutDirection::E => Self::Left,
+            CalloutDirection::W => Self::Right,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LabelPointerGeom {
+    content_box: Aabb,
+    vertices: [(f64, f64); 3],
+    tip: (f64, f64),
+}
+
+fn candidate_box_size(
+    content_w: f64,
+    content_h: f64,
+    pointer: CalloutPointer,
+    dir: CalloutDirection,
+    metrics: &CalloutMetrics,
+) -> (f64, f64) {
+    match pointer {
+        CalloutPointer::Label => {
+            let strip = metrics.label_ptr_gap + metrics.label_ptr_h;
+            let min_span = 2.0 * metrics.label_ptr_half_w;
+            match LabelPointerSide::for_direction(dir) {
+                LabelPointerSide::Bottom | LabelPointerSide::Top => {
+                    (content_w.max(min_span), content_h + strip)
+                }
+                LabelPointerSide::Left | LabelPointerSide::Right => {
+                    (content_w + strip, content_h.max(min_span))
+                }
+            }
+        }
+        CalloutPointer::None | CalloutPointer::Anchor => (content_w, content_h),
+    }
+}
+
+fn clamp_pointer_center(target: f64, edge_min: f64, edge_max: f64, half_w: f64) -> f64 {
+    let lo = edge_min + half_w;
+    let hi = edge_max - half_w;
+    if lo <= hi {
+        target.clamp(lo, hi)
+    } else {
+        0.5 * (edge_min + edge_max)
+    }
+}
+
+fn compute_label_pointer_geom(
+    eff: Aabb,
+    side: LabelPointerSide,
+    ax: f64,
+    ay: f64,
+    content_w: f64,
+    content_h: f64,
+    metrics: &CalloutMetrics,
+) -> LabelPointerGeom {
+    let hw = metrics.label_ptr_half_w;
+    let h = metrics.label_ptr_h;
+    match side {
+        LabelPointerSide::Bottom => {
+            let c_left = (0.5 * (eff.left + eff.right) - 0.5 * content_w)
+                .clamp(eff.left, (eff.right - content_w).max(eff.left));
+            let content_box = Aabb::from_ltrb(
+                c_left,
+                eff.top,
+                (c_left + content_w).min(eff.right),
+                (eff.top + content_h).min(eff.bottom),
+            );
+            let cx = clamp_pointer_center(ax, eff.left, eff.right, hw);
+            let x_lo = (cx - hw).clamp(eff.left, eff.right);
+            let x_hi = (cx + hw).clamp(eff.left, eff.right);
+            let base_y = (eff.bottom - h).max(eff.top);
+            let tip = (cx, eff.bottom);
+            LabelPointerGeom {
+                content_box,
+                vertices: [(x_lo, base_y), (x_hi, base_y), tip],
+                tip,
+            }
+        }
+        LabelPointerSide::Top => {
+            let c_left = (0.5 * (eff.left + eff.right) - 0.5 * content_w)
+                .clamp(eff.left, (eff.right - content_w).max(eff.left));
+            let content_box = Aabb::from_ltrb(
+                c_left,
+                (eff.bottom - content_h).max(eff.top),
+                (c_left + content_w).min(eff.right),
+                eff.bottom,
+            );
+            let cx = clamp_pointer_center(ax, eff.left, eff.right, hw);
+            let x_lo = (cx - hw).clamp(eff.left, eff.right);
+            let x_hi = (cx + hw).clamp(eff.left, eff.right);
+            let base_y = (eff.top + h).min(eff.bottom);
+            let tip = (cx, eff.top);
+            LabelPointerGeom {
+                content_box,
+                vertices: [(x_hi, base_y), (x_lo, base_y), tip],
+                tip,
+            }
+        }
+        LabelPointerSide::Left => {
+            let c_top = (0.5 * (eff.top + eff.bottom) - 0.5 * content_h)
+                .clamp(eff.top, (eff.bottom - content_h).max(eff.top));
+            let content_box = Aabb::from_ltrb(
+                (eff.right - content_w).max(eff.left),
+                c_top,
+                eff.right,
+                (c_top + content_h).min(eff.bottom),
+            );
+            let cy = clamp_pointer_center(ay, eff.top, eff.bottom, hw);
+            let y_lo = (cy - hw).clamp(eff.top, eff.bottom);
+            let y_hi = (cy + hw).clamp(eff.top, eff.bottom);
+            let base_x = (eff.left + h).min(eff.right);
+            let tip = (eff.left, cy);
+            LabelPointerGeom {
+                content_box,
+                vertices: [(base_x, y_lo), (base_x, y_hi), tip],
+                tip,
+            }
+        }
+        LabelPointerSide::Right => {
+            let c_top = (0.5 * (eff.top + eff.bottom) - 0.5 * content_h)
+                .clamp(eff.top, (eff.bottom - content_h).max(eff.top));
+            let content_box = Aabb::from_ltrb(
+                eff.left,
+                c_top,
+                (eff.left + content_w).min(eff.right),
+                (c_top + content_h).min(eff.bottom),
+            );
+            let cy = clamp_pointer_center(ay, eff.top, eff.bottom, hw);
+            let y_lo = (cy - hw).clamp(eff.top, eff.bottom);
+            let y_hi = (cy + hw).clamp(eff.top, eff.bottom);
+            let base_x = (eff.right - h).max(eff.left);
+            let tip = (eff.right, cy);
+            LabelPointerGeom {
+                content_box,
+                vertices: [(base_x, y_hi), (base_x, y_lo), tip],
+                tip,
+            }
+        }
+    }
+}
+
 struct LeaderGeomParams<'a> {
     ax: f64,
     ay: f64,
@@ -449,6 +603,7 @@ struct LeaderGeomParams<'a> {
     by: f64,
     style: CalloutStyle,
     leader_style: CalloutLeaderStyle,
+    pointer: CalloutPointer,
     anchor_visual: CalloutAnchorVisual,
     series_trim_start: f64,
     plot_aabb: Aabb,
@@ -472,9 +627,15 @@ fn compute_leader_geometry(params: LeaderGeomParams<'_>) -> ComputedLeader {
         CalloutAnchorVisual::PointerTriangle => params.metrics.anchor_ptr_len,
         CalloutAnchorVisual::Dot | CalloutAnchorVisual::None => 0.0,
     };
-    let end_trim = match params.style {
-        CalloutStyle::Plain => params.metrics.plain_leader_gap,
-        CalloutStyle::Card => 0.0,
+    let end_trim = match (params.style, params.pointer) {
+        (CalloutStyle::Plain, CalloutPointer::None | CalloutPointer::Anchor) => {
+            params.metrics.plain_leader_gap
+        }
+        (
+            CalloutStyle::Card,
+            CalloutPointer::None | CalloutPointer::Anchor | CalloutPointer::Label,
+        )
+        | (CalloutStyle::Plain, CalloutPointer::Label) => 0.0,
     };
     let p0 = (params.ax, params.ay);
     let p2 = (params.bx, params.by);
@@ -698,6 +859,7 @@ struct CalloutPlacement {
     origin_x_pt: Pt,
     origin_y_pt: Pt,
     card_aabb: Aabb,
+    label_pointer: Option<LabelPointerGeom>,
     leader: ComputedLeader,
     score: CalloutScore,
     anchor_visual: CalloutAnchorVisual,
@@ -749,10 +911,11 @@ fn count_leader_crossings(
 }
 
 struct CandidateScoringEnv<'a> {
-    eff_w: f64,
-    eff_h: f64,
+    content_w: f64,
+    content_h: f64,
     style: CalloutStyle,
     leader_style: CalloutLeaderStyle,
+    pointer: CalloutPointer,
     metrics: &'a CalloutMetrics,
     is_compact: bool,
     canvas_env: CanvasMarkEnv<'a>,
@@ -782,7 +945,11 @@ fn score_callout_candidates(
     };
 
     let mut best: Option<CalloutPlacement> = None;
-    let mut consider = |cand: Aabb, tier_idx: usize, dir_idx: usize, clamp: CardinalClamp| {
+    let mut consider = |cand: Aabb,
+                        dir: CalloutDirection,
+                        tier_idx: usize,
+                        dir_idx: usize,
+                        clamp: CardinalClamp| {
         let viewport_overflow_area = cand.outside_area(scoring_env.canvas_env.viewport_aabb);
         let plot_outside_area = cand.outside_area(scoring_env.canvas_env.plot_aabb);
         let card_hard_overlap_area = compute_hard_overlap_area(cand, hard_obstacles);
@@ -791,7 +958,22 @@ fn score_callout_candidates(
         let card_area_overlap_area =
             compute_series_area_overlap(cand, scoring_env.series_obstacles);
 
-        let (bx, by) = cand.closest_point(ax, ay);
+        let label_pointer = match scoring_env.pointer {
+            CalloutPointer::Label => Some(compute_label_pointer_geom(
+                cand,
+                LabelPointerSide::for_direction(dir),
+                ax,
+                ay,
+                scoring_env.content_w,
+                scoring_env.content_h,
+                scoring_env.metrics,
+            )),
+            CalloutPointer::None | CalloutPointer::Anchor => None,
+        };
+        let (bx, by) = match label_pointer {
+            Some(lp) => lp.tip,
+            None => cand.closest_point(ax, ay),
+        };
         let leader = compute_leader_geometry(LeaderGeomParams {
             ax,
             ay,
@@ -799,6 +981,7 @@ fn score_callout_candidates(
             by,
             style: scoring_env.style,
             leader_style: scoring_env.leader_style,
+            pointer: scoring_env.pointer,
             anchor_visual,
             series_trim_start,
             plot_aabb: scoring_env.canvas_env.plot_aabb,
@@ -844,6 +1027,7 @@ fn score_callout_candidates(
                 origin_x_pt,
                 origin_y_pt,
                 card_aabb: cand,
+                label_pointer,
                 leader,
                 score,
                 anchor_visual,
@@ -853,17 +1037,24 @@ fn score_callout_candidates(
 
     for (tier_idx, &tier_dist) in scoring_env.metrics.tiers.iter().enumerate() {
         for (dir_idx, &dir) in CalloutDirection::ALL.iter().enumerate() {
-            let raw_cand = dir.place_box(ax, ay, tier_dist, scoring_env.eff_w, scoring_env.eff_h);
-            consider(raw_cand, tier_idx, dir_idx, CardinalClamp::Unclamped);
+            let (eff_w, eff_h) = candidate_box_size(
+                scoring_env.content_w,
+                scoring_env.content_h,
+                scoring_env.pointer,
+                dir,
+                scoring_env.metrics,
+            );
+            let raw_cand = dir.place_box(ax, ay, tier_dist, eff_w, eff_h);
+            consider(raw_cand, dir, tier_idx, dir_idx, CardinalClamp::Unclamped);
             if let Some(plot_clamped) =
                 dir.plot_clamped_box(raw_cand, scoring_env.canvas_env.plot_aabb)
             {
-                consider(plot_clamped, tier_idx, dir_idx, CardinalClamp::Clamped);
+                consider(plot_clamped, dir, tier_idx, dir_idx, CardinalClamp::Clamped);
             }
             if let Some(vp_clamped) =
                 dir.viewport_clamped_box(raw_cand, scoring_env.canvas_env.viewport_aabb)
             {
-                consider(vp_clamped, tier_idx, dir_idx, CardinalClamp::Clamped);
+                consider(vp_clamped, dir, tier_idx, dir_idx, CardinalClamp::Clamped);
             }
         }
     }
@@ -1060,9 +1251,7 @@ struct EmitCalloutSpec<'a> {
     measured: &'a MeasuredMultilineText,
     accent: Rgba,
     style: CalloutStyle,
-    pointer: CalloutPointer,
     content_w: f64,
-    content_h: f64,
     pad_y: f64,
     asc: f64,
     cap_h: f64,
@@ -1171,17 +1360,9 @@ fn emit_callout_placement(
     };
 
     let eff = placement.card_aabb;
-    let content_box = match spec.pointer {
-        CalloutPointer::Label => {
-            let content_left = 0.5 * (eff.left + eff.right) - 0.5 * spec.content_w;
-            Aabb::from_ltrb(
-                content_left,
-                eff.top,
-                content_left + spec.content_w,
-                eff.top + spec.content_h,
-            )
-        }
-        CalloutPointer::None | CalloutPointer::Anchor => eff,
+    let content_box = match placement.label_pointer {
+        Some(lp) => lp.content_box,
+        None => eff,
     };
 
     match spec.style {
@@ -1204,26 +1385,20 @@ fn emit_callout_placement(
         CalloutStyle::Plain => {}
     }
 
-    match spec.pointer {
-        CalloutPointer::Label => {
-            let cx = 0.5 * (eff.left + eff.right);
-            let tri_top = content_box.bottom + spec.metrics.label_ptr_gap;
-            let tri_bottom = tri_top + spec.metrics.label_ptr_h;
-            let hw = spec.metrics.label_ptr_half_w;
-            canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
-                ChartTag::target(target.clone(), ChartPart::Arrowhead, None),
-                ChartPrimitive::Polygon {
-                    points: vec![
-                        point_from_f64("callout.label_ptr_left", cx - hw, tri_top)?,
-                        point_from_f64("callout.label_ptr_right", cx + hw, tri_top)?,
-                        point_from_f64("callout.label_ptr_tip", cx, tri_bottom)?,
-                    ],
-                    fill: Some(spec.accent),
-                    stroke: None,
-                },
-            ));
-        }
-        CalloutPointer::None | CalloutPointer::Anchor => {}
+    if let Some(lp) = placement.label_pointer {
+        let [v0, v1, v2] = lp.vertices;
+        canvas.unclipped_primitives.push(ChartPrimitive::tagged_one(
+            ChartTag::target(target.clone(), ChartPart::Arrowhead, None),
+            ChartPrimitive::Polygon {
+                points: vec![
+                    point_from_f64("callout.label_ptr_base_a", v0.0, v0.1)?,
+                    point_from_f64("callout.label_ptr_base_b", v1.0, v1.1)?,
+                    point_from_f64("callout.label_ptr_tip", v2.0, v2.1)?,
+                ],
+                fill: Some(spec.accent),
+                stroke: None,
+            },
+        ));
     }
 
     let typo = canvas.resolved_viewport.typography;
@@ -1662,19 +1837,13 @@ fn render_callouts_core(
         };
         let content_w = text_w + 2.0 * pad_x;
         let content_h = text_h + 2.0 * pad_y;
-        let (eff_w, eff_h) = match co.pointer {
-            CalloutPointer::Label => (
-                content_w.max(2.0 * metrics.label_ptr_half_w),
-                content_h + metrics.label_ptr_gap + metrics.label_ptr_h,
-            ),
-            CalloutPointer::None | CalloutPointer::Anchor => (content_w, content_h),
-        };
 
         let scoring_env = CandidateScoringEnv {
-            eff_w,
-            eff_h,
+            content_w,
+            content_h,
             style: co.style,
             leader_style: co.leader_style,
+            pointer: co.pointer,
             metrics: &metrics,
             is_compact,
             canvas_env: env,
@@ -1716,9 +1885,7 @@ fn render_callouts_core(
                 measured: &measured,
                 accent: co.accent,
                 style: co.style,
-                pointer: co.pointer,
                 content_w,
-                content_h,
                 pad_y,
                 asc,
                 cap_h,
@@ -1821,7 +1988,7 @@ mod tests {
     use crate::charts::marks::geom::{Aabb, Segment2D, SeriesObstacles};
     use crate::charts::scene::ChartViewport;
     use crate::charts::tests::{pt, sample_theme};
-    use crate::spec::{CalloutLeaderStyle, CalloutStyle};
+    use crate::spec::{CalloutLeaderStyle, CalloutPointer, CalloutStyle};
 
     #[test]
     fn count_leader_crossings_checks_untrimmed_hard_obstacles_while_trimming_series() {
@@ -1860,6 +2027,7 @@ mod tests {
             by: 50.0,
             style: CalloutStyle::Card,
             leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::Dot,
             series_trim_start: trim,
             plot_aabb,
@@ -1884,6 +2052,7 @@ mod tests {
             by: 50.0,
             style: CalloutStyle::Card,
             leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::Dot,
             series_trim_start: trim,
             plot_aabb,
@@ -1907,6 +2076,7 @@ mod tests {
             by: 50.0,
             style: CalloutStyle::Card,
             leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::None,
             series_trim_start: 0.0,
             plot_aabb,
@@ -2272,6 +2442,7 @@ mod tests {
             by: 100.0,
             style: CalloutStyle::Plain,
             leader_style: CalloutLeaderStyle::Curved,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::None,
             series_trim_start: 0.0,
             plot_aabb,
@@ -2293,6 +2464,7 @@ mod tests {
             by: 80.0,
             style: CalloutStyle::Plain,
             leader_style: CalloutLeaderStyle::Curved,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::None,
             series_trim_start: 0.0,
             plot_aabb,
@@ -2312,6 +2484,7 @@ mod tests {
                 by: 80.0,
                 style: CalloutStyle::Plain,
                 leader_style: CalloutLeaderStyle::Curved,
+                pointer: CalloutPointer::None,
                 anchor_visual: CalloutAnchorVisual::None,
                 series_trim_start: 0.0,
                 plot_aabb,
@@ -2345,6 +2518,7 @@ mod tests {
             by: 100.0,
             style: CalloutStyle::Plain,
             leader_style: CalloutLeaderStyle::Curved,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::None,
             series_trim_start: 0.0,
             plot_aabb,
@@ -2357,6 +2531,7 @@ mod tests {
             by: 100.0,
             style: CalloutStyle::Plain,
             leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::None,
             series_trim_start: 0.0,
             plot_aabb,
@@ -2410,6 +2585,7 @@ mod tests {
             by: 100.0,
             style: CalloutStyle::Plain,
             leader_style: CalloutLeaderStyle::Curved,
+            pointer: CalloutPointer::Anchor,
             anchor_visual: CalloutAnchorVisual::PointerTriangle,
             series_trim_start: metrics.trim_start,
             plot_aabb,
@@ -2429,6 +2605,7 @@ mod tests {
             by: 100.0,
             style: CalloutStyle::Plain,
             leader_style: CalloutLeaderStyle::Curved,
+            pointer: CalloutPointer::Anchor,
             anchor_visual: CalloutAnchorVisual::PointerTriangle,
             series_trim_start: metrics.trim_start,
             plot_aabb,
@@ -2528,6 +2705,7 @@ mod tests {
             by: 76.0,
             style: CalloutStyle::Plain,
             leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::None,
             series_trim_start: metrics.trim_start,
             plot_aabb,
@@ -2549,6 +2727,7 @@ mod tests {
             by: 76.0,
             style: CalloutStyle::Plain,
             leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::None,
             anchor_visual: CalloutAnchorVisual::None,
             series_trim_start: 5.1,
             plot_aabb,
@@ -2565,5 +2744,337 @@ mod tests {
             res_old.series, 1,
             "old 5.1pt clearance must hit the 5.1265pt compact dot corner"
         );
+    }
+
+    #[test]
+    fn phase2_label_pointer_geometry_orientation_clamping_winding_and_tip_attachment() {
+        use super::{
+            CandidateScoringEnv, EmittedLeaderStroke, LabelPointerSide, candidate_box_size,
+            compute_label_pointer_geom, score_callout_candidates,
+        };
+        use crate::charts::marks::common::CanvasMarkEnv;
+
+        let theme = sample_theme();
+        let resolved_vp = theme
+            .resolve_viewport(ChartViewport::new(pt(420.0), pt(260.0)).unwrap())
+            .unwrap();
+        let metrics = CalloutMetrics::for_viewport(resolved_vp);
+        let plot_aabb = Aabb::from_ltrb(40.0, 20.0, 380.0, 220.0);
+        let viewport_aabb = Aabb::from_ltrb(0.0, 0.0, 420.0, 260.0);
+
+        let check_pointer_invariants =
+            |eff: Aabb, lp: super::LabelPointerGeom, side: LabelPointerSide| {
+                // 1. `content_box` stays strictly inside `eff` (zero FP overshoot).
+                assert!(lp.content_box.left >= eff.left && lp.content_box.right <= eff.right);
+                assert!(lp.content_box.top >= eff.top && lp.content_box.bottom <= eff.bottom);
+                // 2. `vertices[2] == tip` and every vertex lies inside `eff`.
+                assert_eq!(lp.vertices[2], lp.tip);
+                for (vx, vy) in lp.vertices {
+                    assert!(
+                        vx >= eff.left && vx <= eff.right && vy >= eff.top && vy <= eff.bottom,
+                        "vertex ({vx}, {vy}) outside eff {eff:?} for {side:?}"
+                    );
+                }
+                // 3. Clockwise winding in top-down screen coords: `(v1 - v0) x (v2 - v0) > 0`.
+                let [v0, v1, v2] = lp.vertices;
+                let cross = (v1.0 - v0.0) * (v2.1 - v0.1) - (v1.1 - v0.1) * (v2.0 - v0.0);
+                assert!(
+                    cross > 0.0,
+                    "expected clockwise winding for {side:?}, got cross={cross}"
+                );
+                // 4. Tip pins directly to carrying `eff` edge & points outward from base.
+                match side {
+                    LabelPointerSide::Bottom => {
+                        assert_eq!(lp.tip.1, eff.bottom);
+                        assert!(v0.1 < lp.tip.1 && v1.1 < lp.tip.1);
+                        assert!(lp.content_box.bottom < v0.1);
+                    }
+                    LabelPointerSide::Top => {
+                        assert_eq!(lp.tip.1, eff.top);
+                        assert!(v0.1 > lp.tip.1 && v1.1 > lp.tip.1);
+                        assert!(lp.content_box.top > v0.1);
+                    }
+                    LabelPointerSide::Left => {
+                        assert_eq!(lp.tip.0, eff.left);
+                        assert!(v0.0 > lp.tip.0 && v1.0 > lp.tip.0);
+                        assert!(lp.content_box.left > v0.0);
+                    }
+                    LabelPointerSide::Right => {
+                        assert_eq!(lp.tip.0, eff.right);
+                        assert!(v0.0 < lp.tip.0 && v1.0 < lp.tip.0);
+                        assert!(lp.content_box.right < v0.0);
+                    }
+                }
+            };
+
+        // 1. All 8 directions with normal and narrow cards + straight & curved leader attachment.
+        let ax = 200.0;
+        let ay = 120.0;
+        for (content_w, content_h) in [(64.0, 18.0), (2.5, 10.0), (40.0, 3.0)] {
+            for dir in CalloutDirection::ALL {
+                let side = LabelPointerSide::for_direction(dir);
+                let (eff_w, eff_h) =
+                    candidate_box_size(content_w, content_h, CalloutPointer::Label, dir, &metrics);
+                let eff = dir.place_box(ax, ay, metrics.tiers[0], eff_w, eff_h);
+                let lp =
+                    compute_label_pointer_geom(eff, side, ax, ay, content_w, content_h, &metrics);
+                check_pointer_invariants(eff, lp, side);
+
+                // Verify exact pointer center clamping and horizontal shift toward `ax` on
+                // Bottom/Top diagonals (including narrow cards where `content_w <= 2 * half_w`),
+                // plus unclamped cardinal parity on N/S/E/W.
+                let hw = metrics.label_ptr_half_w;
+                let eff_cx = 0.5 * (eff.left + eff.right);
+                match dir {
+                    CalloutDirection::N => {
+                        assert!((lp.tip.0 - ax).abs() < 1e-12);
+                        assert!((lp.tip.1 - eff.bottom).abs() < 1e-12);
+                    }
+                    CalloutDirection::S => {
+                        assert!((lp.tip.0 - ax).abs() < 1e-12);
+                        assert!((lp.tip.1 - eff.top).abs() < 1e-12);
+                    }
+                    CalloutDirection::NE | CalloutDirection::SE => {
+                        let expected_x = ax.clamp(eff.left + hw, eff.right - hw);
+                        assert!(
+                            (lp.tip.0 - expected_x).abs() < 1e-12,
+                            "{dir:?}: expected tip.x={expected_x}, got {}",
+                            lp.tip.0
+                        );
+                        if content_w > 2.0 * hw {
+                            assert!(
+                                lp.tip.0 < eff_cx,
+                                "{dir:?}: expected tip.x ({}) < eff_cx ({eff_cx}) toward ax={ax}",
+                                lp.tip.0
+                            );
+                        } else {
+                            assert!((lp.tip.0 - eff_cx).abs() < 1e-12);
+                        }
+                    }
+                    CalloutDirection::NW | CalloutDirection::SW => {
+                        let expected_x = ax.clamp(eff.left + hw, eff.right - hw);
+                        assert!(
+                            (lp.tip.0 - expected_x).abs() < 1e-12,
+                            "{dir:?}: expected tip.x={expected_x}, got {}",
+                            lp.tip.0
+                        );
+                        if content_w > 2.0 * hw {
+                            assert!(
+                                lp.tip.0 > eff_cx,
+                                "{dir:?}: expected tip.x ({}) > eff_cx ({eff_cx}) toward ax={ax}",
+                                lp.tip.0
+                            );
+                        } else {
+                            assert!((lp.tip.0 - eff_cx).abs() < 1e-12);
+                        }
+                    }
+                    CalloutDirection::E => {
+                        assert!((lp.tip.0 - eff.left).abs() < 1e-12);
+                        assert!((lp.tip.1 - ay).abs() < 1e-12);
+                    }
+                    CalloutDirection::W => {
+                        assert!((lp.tip.0 - eff.right).abs() < 1e-12);
+                        assert!((lp.tip.1 - ay).abs() < 1e-12);
+                    }
+                }
+
+                // Both Card and Plain with CalloutPointer::Label attach leader directly to `lp.tip`
+                // (`end_trim == 0.0`) on both Straight and Curved leaders without crossing `content_box`.
+                for style in [CalloutStyle::Card, CalloutStyle::Plain] {
+                    for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
+                        let leader = compute_leader_geometry(LeaderGeomParams {
+                            ax,
+                            ay,
+                            bx: lp.tip.0,
+                            by: lp.tip.1,
+                            style,
+                            leader_style,
+                            pointer: CalloutPointer::Label,
+                            anchor_visual: super::stage0_anchor_visual(
+                                style,
+                                CalloutPointer::Label,
+                            ),
+                            series_trim_start: metrics.trim_start,
+                            plot_aabb,
+                            metrics: &metrics,
+                        });
+                        let end_pt = match leader.stroke.expect("expected emitted leader") {
+                            EmittedLeaderStroke::Straight { end, .. } => end,
+                            EmittedLeaderStroke::Curved { s2, .. } => s2,
+                        };
+                        assert!(
+                            (end_pt.0 - lp.tip.0).hypot(end_pt.1 - lp.tip.1) < 1e-9,
+                            "leader end {end_pt:?} != tip {:?} for {dir:?}/{style:?}/{leader_style:?}",
+                            lp.tip
+                        );
+                        let hard = leader.hard_geom.expect("expected hard_geom");
+                        assert!(
+                            !hard.overlaps_rect_interior(lp.content_box),
+                            "leader crossed content_box for {dir:?}/{style:?}/{leader_style:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. Plain + None/Anchor preserves `plain_leader_gap`, whereas Plain + Label uses `end_trim = 0`.
+        for (ptr, expected_gap) in [
+            (CalloutPointer::None, metrics.plain_leader_gap),
+            (CalloutPointer::Anchor, metrics.plain_leader_gap),
+            (CalloutPointer::Label, 0.0),
+        ] {
+            let leader = compute_leader_geometry(LeaderGeomParams {
+                ax: 100.0,
+                ay: 100.0,
+                bx: 100.0,
+                by: 70.0,
+                style: CalloutStyle::Plain,
+                leader_style: CalloutLeaderStyle::Straight,
+                pointer: ptr,
+                anchor_visual: CalloutAnchorVisual::None,
+                series_trim_start: 0.0,
+                plot_aabb,
+                metrics: &metrics,
+            });
+            let Some(EmittedLeaderStroke::Straight { end, .. }) = leader.stroke else {
+                panic!("expected straight leader");
+            };
+            assert!((end.1 - (70.0 + expected_gap)).abs() < 1e-9);
+        }
+
+        // 3. Clamped N/S near left edge shift pointer horizontally toward ax inside
+        //    [eff.left + hw, eff.right - hw]; clamped E/W near top edge shift pointer vertically
+        //    toward ay inside [eff.top + hw, eff.bottom - hw] (covering both boundary saturation
+        //    and interior tracking).
+        let empty_series = SeriesObstacles::default();
+        let families = ["Instrument Sans"];
+        let env = CanvasMarkEnv {
+            plot_aabb,
+            viewport_aabb,
+            family_refs: &families,
+            series_obstacles: &empty_series,
+        };
+        let scoring = CandidateScoringEnv {
+            content_w: 110.0,
+            content_h: 18.0,
+            style: CalloutStyle::Card,
+            leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::Label,
+            metrics: &metrics,
+            is_compact: false,
+            canvas_env: env,
+            series_obstacles: &empty_series,
+            placed_leaders: &[],
+        };
+        let clamped_n = score_callout_candidates(
+            pt(44.0),
+            pt(120.0),
+            CalloutAnchorVisual::Dot,
+            metrics.trim_start,
+            &[],
+            &scoring,
+        )
+        .expect("expected clamped N placement");
+        let lp_n = clamped_n.label_pointer.expect("expected label_pointer");
+        check_pointer_invariants(clamped_n.card_aabb, lp_n, LabelPointerSide::Bottom);
+        let card_cx = 0.5 * (clamped_n.card_aabb.left + clamped_n.card_aabb.right);
+        assert!(
+            lp_n.tip.0 < card_cx - 20.0,
+            "clamped N tip ({}) must shift left toward ax=44 away from card center ({card_cx})",
+            lp_n.tip.0
+        );
+        let expected_x = 44.0_f64.clamp(
+            clamped_n.card_aabb.left + metrics.label_ptr_half_w,
+            clamped_n.card_aabb.right - metrics.label_ptr_half_w,
+        );
+        assert!((lp_n.tip.0 - expected_x).abs() < 1e-9);
+
+        // Clamped S (`LabelPointerSide::Top`) near top-left with E/SE blocked: horizontal shift
+        // tracks interior `ax = 44.0` strictly inside `(eff.left + hw, card_cx)`.
+        let block_e_se = [Aabb::from_ltrb(50.0, 20.0, 380.0, 37.0)];
+        let clamped_s = score_callout_candidates(
+            pt(44.0),
+            pt(24.0),
+            CalloutAnchorVisual::Dot,
+            metrics.trim_start,
+            &block_e_se,
+            &scoring,
+        )
+        .expect("expected clamped S placement");
+        let lp_s = clamped_s.label_pointer.expect("expected label_pointer");
+        check_pointer_invariants(clamped_s.card_aabb, lp_s, LabelPointerSide::Top);
+        let s_card_cx = 0.5 * (clamped_s.card_aabb.left + clamped_s.card_aabb.right);
+        assert!(
+            lp_s.tip.0 < s_card_cx - 20.0,
+            "clamped S tip ({}) must shift left toward ax=44 away from card center ({s_card_cx})",
+            lp_s.tip.0
+        );
+        let expected_s_x = 44.0_f64.clamp(
+            clamped_s.card_aabb.left + metrics.label_ptr_half_w,
+            clamped_s.card_aabb.right - metrics.label_ptr_half_w,
+        );
+        assert!((lp_s.tip.0 - expected_s_x).abs() < 1e-9);
+
+        // Clamped E (`LabelPointerSide::Left`) near top-left edge at both saturated (`ay = 21`)
+        // and interior (`ay = 24`) vertical anchor offsets.
+        for ay_e in [21.0_f64, 24.0_f64] {
+            let clamped_e = score_callout_candidates(
+                pt(44.0),
+                pt(ay_e as f32),
+                CalloutAnchorVisual::Dot,
+                metrics.trim_start,
+                &[],
+                &scoring,
+            )
+            .expect("expected clamped E placement");
+            let lp_e = clamped_e.label_pointer.expect("expected label_pointer");
+            check_pointer_invariants(clamped_e.card_aabb, lp_e, LabelPointerSide::Left);
+            let card_cy = 0.5 * (clamped_e.card_aabb.top + clamped_e.card_aabb.bottom);
+            assert!(
+                lp_e.tip.1 < card_cy,
+                "clamped E (ay={ay_e}) tip.y ({}) must shift upward toward ay away from card center ({card_cy})",
+                lp_e.tip.1
+            );
+            let expected_y = ay_e.clamp(
+                clamped_e.card_aabb.top + metrics.label_ptr_half_w,
+                clamped_e.card_aabb.bottom - metrics.label_ptr_half_w,
+            );
+            assert!(
+                (lp_e.tip.1 - expected_y).abs() < 1e-9,
+                "clamped E (ay={ay_e}): expected tip.y={expected_y}, got {}",
+                lp_e.tip.1
+            );
+        }
+
+        // Clamped W (`LabelPointerSide::Right`) near top-right edge at both saturated (`ay = 21`)
+        // and interior (`ay = 24`) vertical anchor offsets.
+        for ay_w in [21.0_f64, 24.0_f64] {
+            let clamped_w = score_callout_candidates(
+                pt(376.0),
+                pt(ay_w as f32),
+                CalloutAnchorVisual::Dot,
+                metrics.trim_start,
+                &[],
+                &scoring,
+            )
+            .expect("expected clamped W placement");
+            let lp_w = clamped_w.label_pointer.expect("expected label_pointer");
+            check_pointer_invariants(clamped_w.card_aabb, lp_w, LabelPointerSide::Right);
+            let card_cy = 0.5 * (clamped_w.card_aabb.top + clamped_w.card_aabb.bottom);
+            assert!(
+                lp_w.tip.1 < card_cy,
+                "clamped W (ay={ay_w}) tip.y ({}) must shift upward toward ay away from card center ({card_cy})",
+                lp_w.tip.1
+            );
+            let expected_y = ay_w.clamp(
+                clamped_w.card_aabb.top + metrics.label_ptr_half_w,
+                clamped_w.card_aabb.bottom - metrics.label_ptr_half_w,
+            );
+            assert!(
+                (lp_w.tip.1 - expected_y).abs() < 1e-9,
+                "clamped W (ay={ay_w}): expected tip.y={expected_y}, got {}",
+                lp_w.tip.1
+            );
+        }
     }
 }

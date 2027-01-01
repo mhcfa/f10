@@ -12,24 +12,29 @@ use crate::charts::legend::{
     format_too_small_axis,
 };
 use crate::charts::scales::{
-    flatten_multiline_for_legend, validate_multiline_chart_text, validate_optional_chart_text,
-    validate_optional_multiline_chart_text,
+    CompensatedSum, flatten_multiline_for_legend, validate_multiline_chart_text,
+    validate_optional_chart_text, validate_optional_multiline_chart_text,
 };
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
-    ChartPolarStats, ChartPrimitive, ChartScene, ChartSliceLabelStats, ChartStroke, ChartViewport,
-    point_from_f64, pt_non_neg_from_f64,
+    ChartPolarStats, ChartPrimitive, ChartScene, ChartSliceLabelStats, ChartStroke,
+    ChartTooSmallInput, ChartViewport, point_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
-use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
+use crate::charts::theme::ChartTheme;
 use crate::diagnostic::{DiagnosticCode, Severity};
 use crate::format::ValueFormatSpec;
-use crate::geometry::{Pt, Rect, format_pt_f64};
+use crate::geometry::{Pt, format_pt_f64};
 use crate::spec::{PieLegendLoc, Rgba, SliceLabelMode, SliceLabelPlacement, StrokeStyle};
-use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle, format_missing_glyphs_message};
+use crate::text::{FontMeasurer, TextMeasureStyle, format_missing_glyphs_message};
 
 use self::geometry::{
-    SliceCardinality, WedgeSpec, build_donut_wedge_primitive, build_pie_wedge_primitive,
+    ARC_ANGLE_EPS, SliceCardinality, WedgeSpec, build_donut_wedge_primitive,
+    build_pie_wedge_primitive,
+};
+#[cfg(feature = "raster")]
+pub(crate) use self::geometry::{
+    circle_point, cw_angle_from_vec, for_each_quadrant_split_arc_cubic,
 };
 use self::labels::{
     PolarDensity, PolarLabelEmitEnv, PreparedCenterText, PreparedSlice, SLICE_LABEL_WEIGHT,
@@ -84,6 +89,7 @@ pub struct DonutInput {
 pub(crate) enum PolarSliceAccumErrorKind {
     SumOverflow,
     ShareUnderflow,
+    SweepUnderflow,
 }
 
 /// Structured accumulation error with exact offending slice index shared by Pass 1 and polar rendering.
@@ -93,20 +99,38 @@ pub(crate) struct PolarSliceAccumError {
     pub(crate) kind: PolarSliceAccumErrorKind,
 }
 
-/// Sums strictly positive finite slice values and validates every normalized share `value / total > 0`.
+/// Canonical validated slice shares and clockwise angular spans shared by Pass 1 and polar rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PolarSliceAccum {
+    pub(crate) shares: Vec<f64>,
+    pub(crate) angles_cw: Vec<(f64, f64)>,
+}
+
+/// Sums strictly positive finite slice values with Neumaier compensation, validates every
+/// normalized share `value / total > 0`, and computes canonical clockwise angular spans
+/// `(start_cw, end_cw)` ensuring every slice's unshifted and `FRAC_PI_2`-shifted angular sweep
+/// strictly exceeds `ARC_ANGLE_EPS`.
 pub(crate) fn accumulate_polar_slices(
     values: &[f64],
-) -> Result<(f64, Vec<f64>), PolarSliceAccumError> {
-    let mut total = 0.0_f64;
+) -> Result<PolarSliceAccum, PolarSliceAccumError> {
+    if values.is_empty() {
+        return Ok(PolarSliceAccum {
+            shares: Vec::new(),
+            angles_cw: Vec::new(),
+        });
+    }
+
+    let mut total_acc = CompensatedSum::default();
     for (idx, &val) in values.iter().enumerate() {
-        total += val;
-        if !total.is_finite() {
+        if total_acc.add(val).is_none() {
             return Err(PolarSliceAccumError {
                 slice_idx: idx,
                 kind: PolarSliceAccumErrorKind::SumOverflow,
             });
         }
     }
+    let total = total_acc.total();
+
     let mut shares = Vec::with_capacity(values.len());
     for (idx, &val) in values.iter().enumerate() {
         let share = val / total;
@@ -118,7 +142,37 @@ pub(crate) fn accumulate_polar_slices(
         }
         shares.push(share);
     }
-    Ok((total, shares))
+
+    let slice_count = values.len();
+    let mut angles_cw = Vec::with_capacity(slice_count);
+    let mut prefix_acc = CompensatedSum::default();
+    let mut prev_end = 0.0_f64;
+    for (idx, &val) in values.iter().enumerate() {
+        let Some(cum_val) = prefix_acc.add(val) else {
+            return Err(PolarSliceAccumError {
+                slice_idx: idx,
+                kind: PolarSliceAccumErrorKind::SumOverflow,
+            });
+        };
+        let start_cw = prev_end;
+        let end_cw = if idx + 1 == slice_count {
+            TAU
+        } else {
+            (TAU * (cum_val / total)).clamp(start_cw, TAU)
+        };
+        let start_theta = start_cw - FRAC_PI_2;
+        let end_theta = end_cw - FRAC_PI_2;
+        if end_cw - start_cw <= ARC_ANGLE_EPS || end_theta - start_theta <= ARC_ANGLE_EPS {
+            return Err(PolarSliceAccumError {
+                slice_idx: idx,
+                kind: PolarSliceAccumErrorKind::SweepUnderflow,
+            });
+        }
+        angles_cw.push((start_cw, end_cw));
+        prev_end = end_cw;
+    }
+
+    Ok(PolarSliceAccum { shares, angles_cw })
 }
 
 /// Renders a solid `pie` polar chart into a backend-neutral `ChartOutput`.
@@ -242,7 +296,7 @@ fn render_polar(
         raw_values.push(slice.value);
     }
 
-    let (total, shares) = accumulate_polar_slices(&raw_values).map_err(|err| match err.kind {
+    let accum = accumulate_polar_slices(&raw_values).map_err(|err| match err.kind {
         PolarSliceAccumErrorKind::SumOverflow => ChartError::InvalidInput {
             field: "slices",
             message: format!(
@@ -253,6 +307,13 @@ fn render_polar(
         PolarSliceAccumErrorKind::ShareUnderflow => ChartError::InvalidInput {
             field: "slices",
             message: format!("slices[{}] share underflows to 0", err.slice_idx),
+        },
+        PolarSliceAccumErrorKind::SweepUnderflow => ChartError::InvalidInput {
+            field: "slices",
+            message: format!(
+                "slices[{}] angular sweep underflows minimum representable arc",
+                err.slice_idx
+            ),
         },
     })?;
 
@@ -340,7 +401,7 @@ fn render_polar(
 
     let measured_slice_labels = format_and_measure_slice_labels(
         &common,
-        &shares,
+        &accum.shares,
         &slice_label_style,
         fonts,
         &mut missing_glyphs,
@@ -377,38 +438,28 @@ fn render_polar(
         } else {
             right_legend_too_tall_msg.unwrap_or_default()
         };
-        return Ok(too_small_output(
+        return Ok(ChartOutput::too_small(ChartTooSmallInput {
             viewport,
             plot_box,
-            resolved_viewport,
-            theme,
+            compact_mode: resolved_viewport.compact_mode(),
+            font_families: &theme.font_families,
+            domains: None,
             message,
-            &missing_glyphs,
-        ));
+            missing_glyphs: &missing_glyphs,
+        }));
     }
 
     // Build clockwise slices starting from 12 o'clock (-PI / 2) in exact input order.
     let slice_count = common.slices.len();
     let mut prepared_slices = Vec::with_capacity(slice_count);
-    let mut cum_val = 0.0_f64;
-    for (idx, ((slice, &color), label)) in common
+    for (idx, (((slice, &color), label), (start_cw, end_cw))) in common
         .slices
         .iter()
         .zip(&slice_colors)
         .zip(measured_slice_labels)
+        .zip(accum.angles_cw)
         .enumerate()
     {
-        let start_cw = if idx == 0 {
-            0.0
-        } else {
-            (TAU * (cum_val / total)).clamp(0.0, TAU)
-        };
-        cum_val += slice.value;
-        let end_cw = if idx + 1 == slice_count {
-            TAU
-        } else {
-            (TAU * (cum_val / total)).clamp(start_cw, TAU)
-        };
         let mid_cw = 0.5 * (start_cw + end_cw);
         prepared_slices.push(PreparedSlice {
             idx,
@@ -451,14 +502,15 @@ fn render_polar(
             "polar chart diameter {actual_str}pt below minimum {}pt",
             format_pt_f64(min_diameter),
         );
-        return Ok(too_small_output(
+        return Ok(ChartOutput::too_small(ChartTooSmallInput {
             viewport,
             plot_box,
-            resolved_viewport,
-            theme,
+            compact_mode: resolved_viewport.compact_mode(),
+            font_families: &theme.font_families,
+            domains: None,
             message,
-            &missing_glyphs,
-        ));
+            missing_glyphs: &missing_glyphs,
+        }));
     }
 
     let cardinality = SliceCardinality::from_count(slice_count);
@@ -587,48 +639,4 @@ fn render_polar(
         },
         diagnostics,
     })
-}
-
-fn too_small_output(
-    viewport: ChartViewport,
-    plot_box: Rect,
-    resolved_viewport: ResolvedChartViewport,
-    theme: &ChartTheme,
-    message: String,
-    missing_glyphs: &[MissingGlyph],
-) -> ChartOutput {
-    let mut diagnostics = vec![ChartDiagnostic {
-        code: DiagnosticCode::ChartTooSmall,
-        severity: Severity::Error,
-        message,
-    }];
-    if let Some(missing_msg) = format_missing_glyphs_message(missing_glyphs) {
-        diagnostics.push(ChartDiagnostic {
-            code: DiagnosticCode::MissingGlyph,
-            severity: Severity::Error,
-            message: missing_msg,
-        });
-    }
-    ChartOutput {
-        scene: ChartScene {
-            viewport,
-            plot_box,
-            font_families: theme.font_families.clone(),
-            primitives: Vec::new(),
-            zero_baseline: None,
-            compact_mode: resolved_viewport.compact_mode(),
-            clip_state: ChartClipState::Unclipped,
-            domains: None,
-            category_ticks: None,
-            legend: None,
-            value_labels: None,
-            segment_labels: None,
-            end_labels: None,
-            stacked_area: None,
-            polar: None,
-            sankey: None,
-            treemap: None,
-        },
-        diagnostics,
-    }
 }

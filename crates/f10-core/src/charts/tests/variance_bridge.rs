@@ -375,7 +375,9 @@ fn c02_scenario_3_edge_step_geometries_and_auto_domain_headroom() {
         out.scene.plot_box,
         theme.muted_label_color,
     );
-    assert_eq!(conns.len(), 6);
+    // Discontinuous Total resets (Sub=30 != 25, NegTot=-40 != 30, Close=11 != 10.4) suppress
+    // incoming connectors; only Delta transitions (0->1, 1->2, 4->5) emit connectors.
+    assert_eq!(conns.len(), 3);
     // Negative total `-40` has label Below (`Hanging`) and weight 600.
     let neg_tot_lbl: Vec<&ChartText> = find_texts(&out.scene.primitives, "-40")
         .into_iter()
@@ -403,13 +405,14 @@ fn c02_scenario_3_edge_step_geometries_and_auto_domain_headroom() {
     // Only `Pos` and `Neg` draw bar rects (3 zero steps omit rects).
     let zero_bars = extract_bar_rects(&zero_out.scene.primitives, zero_out.scene.plot_box);
     assert_eq!(zero_bars.len(), 2);
-    // All 4 adjacent step connectors still emit at ends [0, 40, 40, -40].
+    // Only continuous Delta transitions (Pos->ZPosD at 40, Neg->ZNegD at -40) emit connectors;
+    // discontinuous Total resets (ZTot=0 -> Pos=40, ZPosD=40 -> Neg=-40) suppress connectors.
     let zero_conns = extract_dotted_connectors(
         &zero_out.scene.primitives,
         zero_out.scene.plot_box,
         theme.muted_label_color,
     );
-    assert_eq!(zero_conns.len(), 4);
+    assert_eq!(zero_conns.len(), 2);
     // Check unsigned zero labels (`$0`, never `+$0` or `-$0`).
     let zero_labels = find_texts(&zero_out.scene.primitives, "$0");
     // Expect 3 zero step labels + 1 value-axis tick `$0`. Filter by middle anchor.
@@ -1968,4 +1971,236 @@ fn editorial_tier_1a_auto_domain_lo_zero_below_delta_compact_with_visible_tick_m
             cmp_val_aabb.bottom().unwrap().get()
         );
     }
+}
+
+#[test]
+fn phase2_scenario_6_variance_bridge_discontinuous_total_connector_suppression_and_continuity() {
+    use serde_json::json;
+
+    use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+    use crate::compiler::{TargetNodeDetail, compile};
+    use crate::images::ImageAssets;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(460.0), pt(260.0)).unwrap();
+
+    fn connector_targets(primitives: &[ChartPrimitive]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for prim in primitives {
+            match prim {
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target {
+                        target: ChartTarget::BridgeStep { step_index },
+                        part: ChartPart::Connector,
+                        ..
+                    } = tag
+                    {
+                        out.push(*step_index);
+                    }
+                    out.extend(connector_targets(children));
+                }
+                ChartPrimitive::ClipRect { children, .. } => {
+                    out.extend(connector_targets(children));
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+        out
+    }
+
+    // 1. Discontinuous downward reset: [Total(100), Delta(20), Total(50)] -> only step 1 connects.
+    let reset_spec = base_bridge_input(vec![
+        total_step("Start", 100.0),
+        delta_step("Gain", 20.0),
+        total_step("Reset", 50.0),
+    ]);
+    let reset_out = render_variance_bridge(&reset_spec, vp, &theme, &shaper).unwrap();
+    assert!(reset_out.diagnostics.is_empty());
+    assert_eq!(connector_targets(&reset_out.scene.primitives), vec![1]);
+
+    // 2. Discontinuous upward jump: [Total(50), Delta(20), Total(100)] -> only step 1 connects.
+    let jump_spec = base_bridge_input(vec![
+        total_step("Start", 50.0),
+        delta_step("Gain", 20.0),
+        total_step("Jump", 100.0),
+    ]);
+    let jump_out = render_variance_bridge(&jump_spec, vp, &theme, &shaper).unwrap();
+    assert!(jump_out.diagnostics.is_empty());
+    assert_eq!(connector_targets(&jump_out.scene.primitives), vec![1]);
+
+    // 3. Consecutive differing totals: [Total(30), Total(-40)] -> 0 connectors.
+    let diff_tot = base_bridge_input(vec![total_step("A", 30.0), total_step("B", -40.0)]);
+    let diff_out = render_variance_bridge(&diff_tot, vp, &theme, &shaper).unwrap();
+    assert!(diff_out.diagnostics.is_empty());
+    assert!(connector_targets(&diff_out.scene.primitives).is_empty());
+
+    // 4. Matching continuous waterfalls preserve all expected connectors:
+    //    (a) IEEE-754 sum drift: 0.1 + 0.2 -> Total(0.3)
+    let drift_spec = base_bridge_input(vec![
+        total_step("A", 0.1),
+        delta_step("B", 0.2),
+        total_step("C", 0.3),
+    ]);
+    let drift_out = render_variance_bridge(&drift_spec, vp, &theme, &shaper).unwrap();
+    assert_eq!(connector_targets(&drift_out.scene.primitives), vec![1, 2]);
+
+    //    (b) Zero cancellation: 0.1 + 0.2 - 0.3 -> Total(0.0)
+    let cancel_spec = base_bridge_input(vec![
+        total_step("A", 0.1),
+        delta_step("B", 0.2),
+        delta_step("C", -0.3),
+        total_step("D", 0.0),
+    ]);
+    let cancel_out = render_variance_bridge(&cancel_spec, vp, &theme, &shaper).unwrap();
+    assert_eq!(
+        connector_targets(&cancel_out.scene.primitives),
+        vec![1, 2, 3]
+    );
+
+    //    (c) Consecutive equal totals: Total(50) -> Total(50) and Total(0) -> Total(0)
+    let eq_pos = base_bridge_input(vec![total_step("A", 50.0), total_step("B", 50.0)]);
+    assert_eq!(
+        connector_targets(
+            &render_variance_bridge(&eq_pos, vp, &theme, &shaper)
+                .unwrap()
+                .scene
+                .primitives
+        ),
+        vec![1]
+    );
+    let eq_zero = base_bridge_input(vec![total_step("Z1", 0.0), total_step("Z2", 0.0)]);
+    assert_eq!(
+        connector_targets(
+            &render_variance_bridge(&eq_zero, vp, &theme, &shaper)
+                .unwrap()
+                .scene
+                .primitives
+        ),
+        vec![1]
+    );
+
+    //    (d) Tiny 1e-105 and 1e-307 scales preserve matching Total and suppress discontinuous Total.
+    for scale in [1e-105, 1e-307] {
+        let mut tiny_match = base_bridge_input(vec![
+            total_step("A", 1.0 * scale),
+            delta_step("B", 2.0 * scale),
+            total_step("C", 3.0 * scale),
+        ]);
+        tiny_match.value_label_mode = crate::charts::ValueLabelMode::None;
+        let out_m = render_variance_bridge(&tiny_match, vp, &theme, &shaper).unwrap();
+        assert_eq!(connector_targets(&out_m.scene.primitives), vec![1, 2]);
+
+        let mut tiny_reset = base_bridge_input(vec![
+            total_step("A", 1.0 * scale),
+            delta_step("B", 2.0 * scale),
+            total_step("Reset", 1.5 * scale),
+        ]);
+        tiny_reset.value_label_mode = crate::charts::ValueLabelMode::None;
+        let out_r = render_variance_bridge(&tiny_reset, vp, &theme, &shaper).unwrap();
+        assert_eq!(connector_targets(&out_r.scene.primitives), vec![1]);
+    }
+
+    // 5. E2E `compile()` + `targets()`: Reset(50) target rect tightly bounds Reset(50) bar without
+    //    extending upward to y = 120.
+    let doc_json = json!({
+        "defaultPageSize": { "width": 460.0, "height": 260.0 },
+        "defaultTheme": "light",
+        "themes": {
+            "light": {
+                "colors": { "canvas": "#FFFFFF", "ink": "#0F172A", "accent": "#2563EB" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 1.3, "color": "ink" }
+                },
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "sans",
+                    "series": ["accent", "#10B981"],
+                    "actualColor": "#1E3A8A",
+                    "forecastColor": "#93C5FD",
+                    "positiveColor": "#166534",
+                    "negativeColor": "#991B1B",
+                    "mutedBarColor": "#A1A1A1",
+                    "axisColor": "#64748B",
+                    "gridColor": "#E2E8F0",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "#475569",
+                    "forecastZoneFill": "#F1F5F9B4",
+                    "legendCardFill": "#FFFFFFEB",
+                    "legendCardBorder": "#CBD5E1",
+                    "calloutFill": "#FFFFFF",
+                    "referenceLineColor": "#64748B",
+                    "markerHaloColor": "#FFFFFF",
+                    "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+                    "minPlotSize": { "width": 80.0, "height": 50.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                        "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+                    }
+                }
+            }
+        },
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "fill": { "type": "solid", "color": "canvas" },
+            "root": {
+                "type": "chart",
+                "id": "ch1",
+                "spec": {
+                    "type": "varianceBridge",
+                    "showValues": false,
+                    "steps": [
+                        { "label": "Start", "kind": "total", "value": 100.0 },
+                        { "label": "Gain", "kind": "delta", "value": 20.0 },
+                        { "label": "Reset", "kind": "total", "value": 50.0 }
+                    ]
+                }
+            }
+        }]
+    })
+    .to_string();
+    let compiled = compile(&doc_json, &fonts, &ImageAssets::new()).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+    let targets = compiled.targets();
+    let ch = targets.pages[0]
+        .nodes
+        .iter()
+        .find_map(|n| match &n.detail {
+            Some(TargetNodeDetail::Chart(c)) => Some(c),
+            _ => None,
+        })
+        .expect("expected chart targets");
+    let start_rect = ch
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::BridgeStep { step_index: 0 })
+        .and_then(|e| e.rect)
+        .expect("Start rect");
+    let reset_rect = ch
+        .targets
+        .iter()
+        .find(|e| e.target == ChartTarget::BridgeStep { step_index: 2 })
+        .and_then(|e| e.rect)
+        .expect("Reset rect");
+    // Reset(50) height must be half of Start(100) height (not inflated to 120 by a dangling connector).
+    assert!(
+        (reset_rect.height().get() - 0.5 * start_rect.height().get()).abs() < 0.5,
+        "Reset target rect height ({}) must equal half Start height ({})",
+        reset_rect.height().get(),
+        start_rect.height().get()
+    );
+    assert!(
+        reset_rect.y().get() > start_rect.y().get() + 0.4 * start_rect.height().get(),
+        "Reset target top ({}) must stay at y=50, well below Start top ({})",
+        reset_rect.y().get(),
+        start_rect.y().get()
+    );
 }

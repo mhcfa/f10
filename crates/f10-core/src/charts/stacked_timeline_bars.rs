@@ -8,9 +8,9 @@ use crate::charts::bars::{
     VALUE_LABEL_WEIGHT, ValueLabelHeadroom, VerticalBarLabel, VerticalBarRect, VerticalLabelPads,
     VerticalLabelPlacement, VerticalPlotBounds, VerticalPremeasureArgs, accumulate_stacked_bars,
     apply_vertical_bar_frame_pads, box_legend_entries, compute_bar_label_headroom,
-    emit_vertical_bar_label, has_multiline_override, is_valid_explicit_lim,
-    premeasure_segment_labels, premeasure_vertical_bar_labels, prepare_bar_series,
-    resolve_bar_label, resolve_override_or_format, stacked_collision_prefix,
+    emit_vertical_bar_label, format_bare_numeric_label, has_multiline_override,
+    is_valid_explicit_lim, premeasure_segment_labels, premeasure_vertical_bar_labels,
+    prepare_bar_series, resolve_bar_label, resolve_override_or_format, stacked_collision_prefix,
     try_emit_inside_segment_label, validate_optional_label_overrides,
 };
 use crate::charts::cartesian::{
@@ -27,17 +27,17 @@ use crate::charts::marks::{
 };
 use crate::charts::multi_scenario_lines::{
     END_LABEL_WEIGHT, RightEdgeEndLabelItem, RightEdgeLabelParams, RightEdgeTieBreak,
-    cap_center_offsets, emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
+    emit_right_edge_end_labels, end_label_gap_pt, end_label_min_gap_pt,
 };
-use crate::charts::scales::{CompensatedSum, normalize_f64_zero, validate_categories};
+use crate::charts::scales::{CompensatedSum, validate_categories};
 use crate::charts::scene::{
-    ChartClipState, ChartEndLabelStats, ChartError, ChartOutput, ChartPrimitive,
-    ChartSegmentLabelStats, ChartStroke, ChartViewport, TextBoxMetrics, pt_from_f64,
-    pt_non_neg_from_f64,
+    ChartClipState, ChartEndLabelStats, ChartError, ChartNumericText, ChartOutput, ChartPrimitive,
+    ChartSegmentLabelStats, ChartStroke, ChartViewport, ResolvedChartLabelText, TextBoxMetrics,
+    cap_center_offsets, pt_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt};
 use crate::spec::{EndLabelMode, Rgba, SegmentLabelMode, SeriesEmphasis, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
@@ -72,6 +72,13 @@ struct DrawnSegment {
     did_label: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct VisibleLastCategorySegment {
+    series_idx: usize,
+    val: f64,
+    drawn_rect: Aabb,
+}
+
 fn total_label_placement(pos_sum: f64, neg_sum: f64) -> VerticalLabelPlacement {
     if pos_sum == 0.0 && neg_sum < 0.0 {
         VerticalLabelPlacement::Below
@@ -81,7 +88,7 @@ fn total_label_placement(pos_sum: f64, neg_sum: f64) -> VerticalLabelPlacement {
 }
 
 struct PreparedStackedEndLabel {
-    text: String,
+    label: ResolvedChartLabelText,
     metrics: TextBoxMetrics,
     top_offset: f64,
     bottom_offset: f64,
@@ -141,25 +148,61 @@ fn premeasure_stacked_end_labels(
     let mut max_right_top_offset = 0.0_f64;
     let mut max_right_bot_offset = 0.0_f64;
     let mut any_end_label = false;
+    let mut pos_cursor = CompensatedSum::default();
+    let mut neg_cursor = CompensatedSum::default();
 
-    for s in series {
+    for (s_idx, s) in series.iter().enumerate() {
         let last_val = s.values.get(last_cat_idx).copied().unwrap_or(0.0);
         if last_val == 0.0 {
             labels.push(None);
             continue;
         }
-        let content = match end_labels {
+        let (seg_lo, seg_hi) = if last_val > 0.0 {
+            let lo = pos_cursor.total();
+            let hi = pos_cursor.add(last_val).ok_or_else(|| ChartError::InvalidInput {
+                field: "series",
+                message: format!(
+                    "series[{s_idx}].values[{last_cat_idx}] causes cumulative positive sum overflow at category {last_cat_idx}"
+                ),
+            })?;
+            (lo, hi.max(lo))
+        } else {
+            let hi = neg_cursor.total();
+            let lo = neg_cursor.add(last_val).ok_or_else(|| ChartError::InvalidInput {
+                field: "series",
+                message: format!(
+                    "series[{s_idx}].values[{last_cat_idx}] causes cumulative negative sum overflow at category {last_cat_idx}"
+                ),
+            })?;
+            (lo.min(hi), hi)
+        };
+        if seg_hi <= seg_lo {
+            labels.push(None);
+            continue;
+        }
+        if let Some((d_min, d_max)) = y_lim
+            && (seg_hi <= d_min || seg_lo >= d_max)
+        {
+            labels.push(None);
+            continue;
+        }
+        let label = match end_labels {
             EndLabelMode::None => {
                 labels.push(None);
                 continue;
             }
-            EndLabelMode::Name => s.name.clone(),
+            EndLabelMode::Name => ResolvedChartLabelText::plain(s.name.clone()),
             EndLabelMode::NameAndValue => {
-                let formatted = format_number(last_val, value_fmt)?;
-                format!("{} {formatted}", s.name)
+                ResolvedChartLabelText::from_numeric(ChartNumericText::single(
+                    format!("{} ", s.name),
+                    last_val,
+                    value_fmt.cloned(),
+                    NumericSignMode::Standard,
+                    String::new(),
+                )?)?
             }
         };
-        let measured = fonts.measure_text(&content, &end_label_style);
+        let measured = fonts.measure_text(&label.text, &end_label_style);
         missing_glyphs.extend(measured.missing_glyphs.iter().copied());
         let metrics = TextBoxMetrics::from_measured(&measured);
         let (top_offset, bottom_offset) = cap_center_offsets(metrics);
@@ -168,7 +211,7 @@ fn premeasure_stacked_end_labels(
         max_right_top_offset = max_right_top_offset.max(top_offset);
         max_right_bot_offset = max_right_bot_offset.max(bottom_offset);
         labels.push(Some(PreparedStackedEndLabel {
-            text: content,
+            label,
             metrics,
             top_offset,
             bottom_offset,
@@ -300,8 +343,12 @@ pub fn render_stacked_timeline_bars(
                             VerticalLabelPlacement::Above => pos_sum,
                         };
                         Ok(PremeasureLabelEntry {
-                            text: resolve_override_or_format(total_overrides, c_idx, || {
-                                Ok(format_number(net_total, value_fmt)?)
+                            label: resolve_override_or_format(total_overrides, c_idx, || {
+                                format_bare_numeric_label(
+                                    net_total,
+                                    value_fmt,
+                                    NumericSignMode::Standard,
+                                )
                             })?,
                             anchor_val,
                             placement,
@@ -343,10 +390,9 @@ pub fn render_stacked_timeline_bars(
         .missing_glyphs
         .extend(premeasured_end_labels.missing_glyphs.iter().copied());
 
-    let all_nonzero_last = prepared_series
-        .iter()
-        .all(|s| s.values.get(last_cat_idx).copied().unwrap_or(0.0) != 0.0);
-    let legend_default = if spec.end_labels != EndLabelMode::None && all_nonzero_last {
+    let all_end_labeled = !premeasured_end_labels.labels.is_empty()
+        && premeasured_end_labels.labels.iter().all(Option::is_some);
+    let legend_default = if all_end_labeled {
         PresetLegendDefault::SuppressByDefault
     } else {
         PresetLegendDefault::ShowWhenNonEmpty
@@ -460,7 +506,7 @@ pub fn render_stacked_timeline_bars(
             let mut series_obstacles = SeriesObstacles::default();
             let mut seg_stats = ChartSegmentLabelStats::ZERO;
             let mut last_bar_right: Option<f64> = None;
-            let mut last_cat_segments: Vec<(usize, f64, f64, f64)> = Vec::new();
+            let mut last_cat_segments: Vec<VisibleLastCategorySegment> = Vec::new();
 
             for (c_idx, ((&pos_sum, &neg_sum), &net_total)) in stacked
                 .pos_sums
@@ -525,10 +571,6 @@ pub fn render_stacked_timeline_bars(
                         (lo.min(hi), hi, StackSign::Negative)
                     };
 
-                    if c_idx == last_cat_idx {
-                        last_cat_segments.push((s_idx, val, seg_lo, seg_hi));
-                    }
-
                     if has_explicit_ylim && (seg_lo < bounds.d_min || seg_hi > bounds.d_max) {
                         ctx.clip_state = ChartClipState::Clipped;
                     }
@@ -554,6 +596,14 @@ pub fn render_stacked_timeline_bars(
                         continue;
                     };
 
+                    if c_idx == last_cat_idx {
+                        last_cat_segments.push(VisibleLastCategorySegment {
+                            series_idx: s_idx,
+                            val,
+                            drawn_rect,
+                        });
+                    }
+
                     let did_label = match spec.segment_labels {
                         SegmentLabelMode::None => false,
                         SegmentLabelMode::Fit => {
@@ -563,7 +613,13 @@ pub fn render_stacked_timeline_bars(
                                     resolve_override_or_format(
                                         s.value_labels.as_deref(),
                                         c_idx,
-                                        || Ok(format_number(val, spec.value_fmt.as_ref())?),
+                                        || {
+                                            format_bare_numeric_label(
+                                                val,
+                                                spec.value_fmt.as_ref(),
+                                                NumericSignMode::Standard,
+                                            )
+                                        },
                                     )
                                 },
                                 ctx,
@@ -656,7 +712,11 @@ pub fn render_stacked_timeline_bars(
                         premeasured_labels.get(c_idx),
                         || {
                             resolve_override_or_format(spec.total_labels.as_deref(), c_idx, || {
-                                Ok(format_number(net_total, spec.value_fmt.as_ref())?)
+                                format_bare_numeric_label(
+                                    net_total,
+                                    spec.value_fmt.as_ref(),
+                                    NumericSignMode::Standard,
+                                )
                             })
                         },
                         ctx,
@@ -708,34 +768,33 @@ pub fn render_stacked_timeline_bars(
                 && !last_cat_segments.is_empty()
             {
                 let mut right_edge_items = Vec::with_capacity(last_cat_segments.len());
-                for &(s_idx, val, seg_lo, seg_hi) in &last_cat_segments {
+                for &seg in &last_cat_segments {
                     let Some(label) = premeasured_end_labels
                         .labels
-                        .get(s_idx)
+                        .get(seg.series_idx)
                         .and_then(Option::as_ref)
                     else {
                         continue;
                     };
-                    let vis_lo = seg_lo.clamp(bounds.d_min, bounds.d_max);
-                    let vis_hi = seg_hi.clamp(bounds.d_min, bounds.d_max);
-                    let mid_val = normalize_f64_zero(vis_lo + 0.5 * (vis_hi - vis_lo));
-                    let target_y = f64::from(ctx.value_scale.map(mid_val)?.get());
-                    let tie_key = if val > 0.0 {
-                        -(s_idx as isize) - 1
+                    let target_y = 0.5 * (seg.drawn_rect.top + seg.drawn_rect.bottom);
+                    let tie_key = if seg.val > 0.0 {
+                        -(seg.series_idx as isize) - 1
                     } else {
-                        (s_idx as isize) + 1
+                        (seg.series_idx as isize) + 1
                     };
                     let color = prepared_series
-                        .get(s_idx)
+                        .get(seg.series_idx)
                         .map_or(ctx.theme.label_color, |s| s.color);
                     right_edge_items.push(RightEdgeEndLabelItem {
-                        series_idx: s_idx,
+                        series_idx: seg.series_idx,
                         target: ChartTarget::StackedSegment {
                             category_index: last_cat_idx,
-                            series_index: s_idx,
+                            series_index: seg.series_idx,
                         },
                         tie_key,
-                        text: &label.text,
+                        text: &label.label.text,
+                        #[cfg(any(feature = "raster", test))]
+                        numeric: label.label.numeric.as_ref(),
                         color,
                         emphasis: SeriesEmphasis::Secondary,
                         metrics: label.metrics,

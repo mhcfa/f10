@@ -3635,3 +3635,593 @@ fn stage1_crown_relocation_rejects_line_overlay_backdrop_overlapping_adjacent_ba
         "middle bar `1` must NOT relocate into crown when its expanded backdrop pill overlaps adjacent bars"
     );
 }
+
+#[test]
+fn phase2_scenario_1_and_2_callout_label_pointer_clamped_narrow_and_all_directions() {
+    use crate::charts::marks::{XyCalloutMark, XyChartMark};
+    use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+    use crate::charts::{
+        ChartText, ScatterInput, ScatterPointInput, ScatterSeriesInput, ValueDomainMode,
+        render_scatter,
+    };
+    use crate::spec::{CalloutLeaderStyle, CalloutPointer, CalloutStyle, NumericScaleKind};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(420.0), pt(260.0)).unwrap();
+    let accent = rgb(220, 38, 38);
+
+    fn collect_mark_parts(
+        primitives: &[ChartPrimitive],
+        mark_index: usize,
+    ) -> Vec<(ChartPart, &[ChartPrimitive])> {
+        let mut out = Vec::new();
+        for prim in primitives {
+            match prim {
+                ChartPrimitive::Tagged { tag, children } => {
+                    if let ChartTag::Target {
+                        target: ChartTarget::Mark { mark_index: idx },
+                        part,
+                        ..
+                    } = tag
+                        && *idx == mark_index
+                    {
+                        out.push((*part, children.as_slice()));
+                    }
+                    out.extend(collect_mark_parts(children, mark_index));
+                }
+                ChartPrimitive::ClipRect { children, .. } => {
+                    out.extend(collect_mark_parts(children, mark_index));
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+        out
+    }
+
+    fn extract_leader_end(parts: &[(ChartPart, &[ChartPrimitive])]) -> (f64, f64) {
+        let (_, children) = parts
+            .iter()
+            .find(|(p, _)| *p == ChartPart::Leader)
+            .expect("expected ChartPart::Leader");
+        match children.first().expect("leader leaf") {
+            ChartPrimitive::Line { end, .. } => (f64::from(end.x.get()), f64::from(end.y.get())),
+            ChartPrimitive::Path { commands, .. } => match commands.last().expect("path cmd") {
+                PathCommand::CubicTo { to, .. } => (f64::from(to.x.get()), f64::from(to.y.get())),
+                other => panic!("unexpected leader path command: {other:?}"),
+            },
+            other => panic!("unexpected leader primitive: {other:?}"),
+        }
+    }
+
+    fn extract_arrowhead_verts(parts: &[(ChartPart, &[ChartPrimitive])]) -> [(f64, f64); 3] {
+        let (_, children) = parts
+            .iter()
+            .find(|(p, _)| *p == ChartPart::Arrowhead)
+            .expect("expected ChartPart::Arrowhead");
+        let Some(ChartPrimitive::Polygon { points, .. }) = children.first() else {
+            panic!("expected Polygon for ChartPart::Arrowhead");
+        };
+        assert_eq!(points.len(), 3);
+        [
+            (f64::from(points[0].x.get()), f64::from(points[0].y.get())),
+            (f64::from(points[1].x.get()), f64::from(points[1].y.get())),
+            (f64::from(points[2].x.get()), f64::from(points[2].y.get())),
+        ]
+    }
+
+    fn extract_backdrop_aabb(parts: &[(ChartPart, &[ChartPrimitive])]) -> Option<Aabb> {
+        parts.iter().find_map(|(p, children)| {
+            if *p == ChartPart::Backdrop
+                && let Some(ChartPrimitive::Rect { rect, .. }) = children.first()
+            {
+                Some(Aabb::from_rect(*rect))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn extract_label_text<'a>(parts: &'a [(ChartPart, &'a [ChartPrimitive])]) -> &'a ChartText {
+        parts
+            .iter()
+            .find_map(|(p, children)| {
+                if *p == ChartPart::Label
+                    && let Some(ChartPrimitive::Text(t)) = children.first()
+                {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .expect("expected ChartPart::Label")
+    }
+
+    let assert_leader_attaches_to_tip = |parts: &[(ChartPart, &[ChartPrimitive])],
+                                         ctx_msg: &str| {
+        let verts = extract_arrowhead_verts(parts);
+        let tip = verts[2];
+        let leader_end = extract_leader_end(parts);
+        let dist = (leader_end.0 - tip.0).hypot(leader_end.1 - tip.1);
+        assert!(
+            dist < 1e-3,
+            "{ctx_msg}: leader end {leader_end:?} diverged from arrowhead tip {tip:?} by {dist}pt"
+        );
+        // Verify z-order: Leader -> [Marker] -> [Backdrop] -> Arrowhead -> Label.
+        let part_seq: Vec<ChartPart> = parts.iter().map(|(p, _)| *p).collect();
+        let pos = |p: ChartPart| part_seq.iter().position(|&x| x == p);
+        let i_lead = pos(ChartPart::Leader).expect("missing Leader");
+        let i_arrow = pos(ChartPart::Arrowhead).expect("missing Arrowhead");
+        let i_label = pos(ChartPart::Label).expect("missing Label");
+        assert!(
+            i_lead < i_arrow && i_arrow < i_label,
+            "{ctx_msg}: bad z-order {part_seq:?}"
+        );
+        if let Some(i_bg) = pos(ChartPart::Backdrop) {
+            assert!(
+                i_lead < i_bg && i_bg < i_arrow,
+                "{ctx_msg}: bad backdrop z-order {part_seq:?}"
+            );
+        }
+        verts
+    };
+
+    // Scenario 1: Clamped N near left & right plot edges (Card & Plain) + narrow 1-char Plain card.
+    for (x_pos, side_label) in [(2.0, "left_edge"), (98.0, "right_edge")] {
+        for style in [CalloutStyle::Card, CalloutStyle::Plain] {
+            let spec = ScatterInput {
+                series: vec![ScatterSeriesInput {
+                    name: "Data".to_owned(),
+                    points: vec![ScatterPointInput {
+                        x: 50.0,
+                        y: 10.0,
+                        label: None,
+                    }],
+                    color: None,
+                    shape: None,
+                }],
+                x_axis_label: None,
+                y_axis_label: None,
+                x_value_fmt: None,
+                y_value_fmt: None,
+                x_lim: Some((0.0, 100.0)),
+                y_lim: Some((0.0, 100.0)),
+                x_domain_mode: Some(ValueDomainMode::AutoFit),
+                y_domain_mode: Some(ValueDomainMode::AutoFit),
+                x_scale: NumericScaleKind::Linear,
+                y_scale: NumericScaleKind::Linear,
+                legend_loc: Some(ChartLegendLoc::None),
+                legend_ncol: None,
+                chrome: crate::charts::XyChrome::default(),
+                marks: vec![XyChartMark::Callout(XyCalloutMark {
+                    x: x_pos,
+                    y: 50.0,
+                    text: "Wide Clamped Edge Callout Note".to_owned(),
+                    color: Some(accent),
+                    style,
+                    leader_style: CalloutLeaderStyle::Straight,
+                    pointer: CalloutPointer::Label,
+                })],
+            };
+            let out = render_scatter(&spec, vp, &theme, &shaper).unwrap();
+            assert!(
+                out.diagnostics.is_empty(),
+                "{side_label}/{style:?}: {:?}",
+                out.diagnostics
+            );
+            let parts = collect_mark_parts(&out.scene.primitives, 0);
+            let verts =
+                assert_leader_attaches_to_tip(&parts, &format!("clamped_n/{side_label}/{style:?}"));
+            // Downward triangle on bottom edge: tip.y > base.y.
+            assert!(verts[2].1 > verts[0].1 && verts[2].1 > verts[1].1);
+            let label_aabb = measure_text_aabb(extract_label_text(&parts), &theme, &shaper);
+            let card_box = extract_backdrop_aabb(&parts).unwrap_or(label_aabb);
+            let card_cx = 0.5 * (card_box.left + card_box.right);
+            // Pointer shifted horizontally toward plot edge (away from card center) while staying inside card x bounds.
+            assert!(verts[0].0 >= card_box.left - 0.01 && verts[1].0 <= card_box.right + 0.01);
+            if x_pos < 50.0 {
+                assert!(
+                    verts[2].0 < card_cx - 10.0,
+                    "left-clamped pointer must shift left"
+                );
+            } else {
+                assert!(
+                    verts[2].0 > card_cx + 10.0,
+                    "right-clamped pointer must shift right"
+                );
+            }
+        }
+    }
+
+    // Narrow 1-char Plain card (`"I"` where `content_w < 2 * half_w`) stays centered & attaches cleanly.
+    let narrow_spec = ScatterInput {
+        series: vec![ScatterSeriesInput {
+            name: "Data".to_owned(),
+            points: vec![ScatterPointInput {
+                x: 50.0,
+                y: 10.0,
+                label: None,
+            }],
+            color: None,
+            shape: None,
+        }],
+        x_axis_label: None,
+        y_axis_label: None,
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: Some((0.0, 100.0)),
+        y_lim: Some((0.0, 100.0)),
+        x_domain_mode: Some(ValueDomainMode::AutoFit),
+        y_domain_mode: Some(ValueDomainMode::AutoFit),
+        x_scale: NumericScaleKind::Linear,
+        y_scale: NumericScaleKind::Linear,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        chrome: crate::charts::XyChrome::default(),
+        marks: vec![XyChartMark::Callout(XyCalloutMark {
+            x: 50.0,
+            y: 50.0,
+            text: "I".to_owned(),
+            color: Some(accent),
+            style: CalloutStyle::Plain,
+            leader_style: CalloutLeaderStyle::Straight,
+            pointer: CalloutPointer::Label,
+        })],
+    };
+    let narrow_out = render_scatter(&narrow_spec, vp, &theme, &shaper).unwrap();
+    assert!(
+        narrow_out.diagnostics.is_empty(),
+        "{:?}",
+        narrow_out.diagnostics
+    );
+    let narrow_parts = collect_mark_parts(&narrow_out.scene.primitives, 0);
+    let narrow_verts = assert_leader_attaches_to_tip(&narrow_parts, "narrow_plain");
+    let narrow_lbl = extract_label_text(&narrow_parts);
+    assert!((narrow_verts[2].0 - f64::from(narrow_lbl.position.x.get())).abs() < 0.05);
+
+    // Scenario 2: Force callouts into S, E (including vertically clamped near top), W (near top/right),
+    // and diagonal NE/NW/SE/SW placements across Card/Plain and Straight/Curved styles.
+    let render_xy_case = |x: f64,
+                          y: f64,
+                          text: &str,
+                          style: CalloutStyle,
+                          leader_style: CalloutLeaderStyle,
+                          blockers: Vec<ScatterPointInput>| {
+        let mut pts = vec![ScatterPointInput {
+            x: 50.0,
+            y: 50.0,
+            label: None,
+        }];
+        pts.extend(blockers);
+        let spec = ScatterInput {
+            series: vec![ScatterSeriesInput {
+                name: "S".to_owned(),
+                points: pts,
+                color: None,
+                shape: None,
+            }],
+            x_axis_label: None,
+            y_axis_label: None,
+            x_value_fmt: None,
+            y_value_fmt: None,
+            x_lim: Some((0.0, 100.0)),
+            y_lim: Some((0.0, 100.0)),
+            x_domain_mode: Some(ValueDomainMode::AutoFit),
+            y_domain_mode: Some(ValueDomainMode::AutoFit),
+            x_scale: NumericScaleKind::Linear,
+            y_scale: NumericScaleKind::Linear,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            chrome: crate::charts::XyChrome::default(),
+            marks: vec![XyChartMark::Callout(XyCalloutMark {
+                x,
+                y,
+                text: text.to_owned(),
+                color: Some(accent),
+                style,
+                leader_style,
+                pointer: CalloutPointer::Label,
+            })],
+        };
+        render_scatter(&spec, vp, &theme, &shaper).unwrap()
+    };
+
+    // Helper: points dense along a grid rectangle to block specific directions.
+    let blocker_grid = |xs: &[f64], ys: &[f64]| -> Vec<ScatterPointInput> {
+        let mut out = Vec::new();
+        for &bx in xs {
+            for &by in ys {
+                out.push(ScatterPointInput {
+                    x: bx,
+                    y: by,
+                    label: None,
+                });
+            }
+        }
+        out
+    };
+
+    // (a) Forced `E` (anchor near top-left edge -> N/NE/NW overflow top, W overflows left -> E chosen
+    //     and vertically clamped!).
+    for style in [CalloutStyle::Card, CalloutStyle::Plain] {
+        for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
+            let out = render_xy_case(2.0, 99.0, "East", style, leader_style, Vec::new());
+            assert!(
+                out.diagnostics.is_empty(),
+                "E/{style:?}/{leader_style:?}: {:?}",
+                out.diagnostics
+            );
+            let parts = collect_mark_parts(&out.scene.primitives, 0);
+            let verts =
+                assert_leader_attaches_to_tip(&parts, &format!("E/{style:?}/{leader_style:?}"));
+            let card_box = extract_backdrop_aabb(&parts)
+                .unwrap_or_else(|| measure_text_aabb(extract_label_text(&parts), &theme, &shaper));
+            let card_cy = 0.5 * (card_box.top + card_box.bottom);
+            // Left-pointing triangle on left edge of content_box: tip.x < base.x < card_box.left.
+            assert!(
+                verts[2].0 < verts[0].0 && verts[0].0 < card_box.left + 0.05,
+                "E/{style:?}/{leader_style:?}: expected left-pointing triangle on left of {card_box:?}, got {verts:?}"
+            );
+            // Vertically clamped near top edge: base stays within card vertical bounds and tip shifts upward toward ay.
+            assert!(
+                verts[0].1 >= card_box.top - 0.01
+                    && verts[0].1 <= card_box.bottom + 0.01
+                    && verts[1].1 >= card_box.top - 0.01
+                    && verts[1].1 <= card_box.bottom + 0.01,
+                "E/{style:?}/{leader_style:?}: pointer base y ({}, {}) outside card y bounds [{}, {}]",
+                verts[0].1,
+                verts[1].1,
+                card_box.top,
+                card_box.bottom
+            );
+            assert!(
+                verts[2].1 < card_cy,
+                "E/{style:?}/{leader_style:?}: vertically clamped tip.y ({}) must shift above card center ({card_cy})",
+                verts[2].1
+            );
+        }
+    }
+
+    // (b) Forced `W` (anchor near top-right edge -> N/NE/NW overflow top, E overflows right -> W chosen
+    //     and vertically clamped!).
+    for style in [CalloutStyle::Card, CalloutStyle::Plain] {
+        for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
+            let out = render_xy_case(98.0, 99.0, "West", style, leader_style, Vec::new());
+            assert!(
+                out.diagnostics.is_empty(),
+                "W/{style:?}/{leader_style:?}: {:?}",
+                out.diagnostics
+            );
+            let parts = collect_mark_parts(&out.scene.primitives, 0);
+            let verts =
+                assert_leader_attaches_to_tip(&parts, &format!("W/{style:?}/{leader_style:?}"));
+            let card_box = extract_backdrop_aabb(&parts)
+                .unwrap_or_else(|| measure_text_aabb(extract_label_text(&parts), &theme, &shaper));
+            let card_cy = 0.5 * (card_box.top + card_box.bottom);
+            // Right-pointing triangle on right edge of content_box: tip.x > base.x > card_box.right.
+            assert!(
+                verts[2].0 > verts[0].0 && verts[0].0 > card_box.right - 0.05,
+                "W/{style:?}/{leader_style:?}: expected right-pointing triangle on right of {card_box:?}, got {verts:?}"
+            );
+            // Vertically clamped near top edge: base stays within card vertical bounds and tip shifts upward toward ay.
+            assert!(
+                verts[0].1 >= card_box.top - 0.01
+                    && verts[0].1 <= card_box.bottom + 0.01
+                    && verts[1].1 >= card_box.top - 0.01
+                    && verts[1].1 <= card_box.bottom + 0.01,
+                "W/{style:?}/{leader_style:?}: pointer base y ({}, {}) outside card y bounds [{}, {}]",
+                verts[0].1,
+                verts[1].1,
+                card_box.top,
+                card_box.bottom
+            );
+            assert!(
+                verts[2].1 < card_cy,
+                "W/{style:?}/{leader_style:?}: vertically clamped tip.y ({}) must shift above card center ({card_cy})",
+                verts[2].1
+            );
+        }
+    }
+
+    // (c) Forced `S` (anchor at top center with E and W blocked -> S chosen!).
+    let s_blockers = blocker_grid(&[20.0, 30.0, 40.0, 60.0, 70.0, 80.0], &[90.0, 95.0, 99.0]);
+    for style in [CalloutStyle::Card, CalloutStyle::Plain] {
+        for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
+            let out = render_xy_case(50.0, 99.0, "South", style, leader_style, s_blockers.clone());
+            assert!(
+                out.diagnostics.is_empty(),
+                "S/{style:?}/{leader_style:?}: {:?}",
+                out.diagnostics
+            );
+            let parts = collect_mark_parts(&out.scene.primitives, 0);
+            let verts =
+                assert_leader_attaches_to_tip(&parts, &format!("S/{style:?}/{leader_style:?}"));
+            let card_box = extract_backdrop_aabb(&parts)
+                .unwrap_or_else(|| measure_text_aabb(extract_label_text(&parts), &theme, &shaper));
+            // Upward triangle on top edge of content_box: tip.y < base.y < card_box.top.
+            assert!(
+                verts[2].1 < verts[0].1 && verts[0].1 < card_box.top + 0.05,
+                "S/{style:?}/{leader_style:?}: expected up-pointing triangle above {card_box:?}, got {verts:?}"
+            );
+        }
+    }
+
+    // (d) Forced diagonal `NE` (block directly above N at x=50 so NE wins at tier 0).
+    let ne_blockers = blocker_grid(&[50.0], &[58.0, 63.0, 68.0]);
+    for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
+        let out = render_xy_case(
+            50.0,
+            50.0,
+            "NE",
+            CalloutStyle::Card,
+            leader_style,
+            ne_blockers.clone(),
+        );
+        assert!(
+            out.diagnostics.is_empty(),
+            "NE/{leader_style:?}: {:?}",
+            out.diagnostics
+        );
+        let parts = collect_mark_parts(&out.scene.primitives, 0);
+        let verts = assert_leader_attaches_to_tip(&parts, &format!("NE/{leader_style:?}"));
+        let card_box = extract_backdrop_aabb(&parts).expect("Card backdrop");
+        // NE sits strictly right of anchor (x > plot_mid) and above, with downward bottom pointer
+        // clamped left toward ax.
+        let card_cx = 0.5 * (card_box.left + card_box.right);
+        assert!(verts[2].1 > verts[0].1 && verts[0].1 > card_box.bottom - 0.05);
+        assert!(
+            verts[0].0 >= card_box.left - 0.01
+                && verts[0].0 <= card_box.right + 0.01
+                && verts[1].0 >= card_box.left - 0.01
+                && verts[1].0 <= card_box.right + 0.01
+        );
+        assert!(
+            verts[2].0 < card_cx,
+            "NE/{leader_style:?}: expected pointer tip.x ({}) < card_cx ({card_cx})",
+            verts[2].0
+        );
+        assert!(
+            card_box.left
+                > f64::from(out.scene.plot_box.x().get())
+                    + 0.5 * f64::from(out.scene.plot_box.width().get())
+        );
+    }
+
+    // (e) Forced diagonal `NW` (block N and NE so NW wins at tier 0).
+    let nw_blockers = [
+        blocker_grid(&[50.0], &[58.0, 63.0, 68.0]),
+        blocker_grid(&[55.0, 60.0], &[58.0, 63.0, 68.0]),
+    ]
+    .concat();
+    for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
+        let out = render_xy_case(
+            50.0,
+            50.0,
+            "NW",
+            CalloutStyle::Card,
+            leader_style,
+            nw_blockers.clone(),
+        );
+        assert!(
+            out.diagnostics.is_empty(),
+            "NW/{leader_style:?}: {:?}",
+            out.diagnostics
+        );
+        let parts = collect_mark_parts(&out.scene.primitives, 0);
+        let verts = assert_leader_attaches_to_tip(&parts, &format!("NW/{leader_style:?}"));
+        let card_box = extract_backdrop_aabb(&parts).expect("Card backdrop");
+        // NW sits strictly left of anchor and above, with downward bottom pointer clamped right toward ax.
+        let card_cx = 0.5 * (card_box.left + card_box.right);
+        assert!(verts[2].1 > verts[0].1 && verts[0].1 > card_box.bottom - 0.05);
+        assert!(
+            verts[0].0 >= card_box.left - 0.01
+                && verts[0].0 <= card_box.right + 0.01
+                && verts[1].0 >= card_box.left - 0.01
+                && verts[1].0 <= card_box.right + 0.01
+        );
+        assert!(
+            verts[2].0 > card_cx,
+            "NW/{leader_style:?}: expected pointer tip.x ({}) > card_cx ({card_cx})",
+            verts[2].0
+        );
+        assert!(
+            card_box.right
+                < f64::from(out.scene.plot_box.x().get())
+                    + 0.5 * f64::from(out.scene.plot_box.width().get())
+        );
+    }
+
+    // (f) Forced diagonal `SE` (top edge + E + W blocked, leaving SE clear!).
+    let se_blockers = [
+        blocker_grid(&[20.0, 30.0, 40.0, 60.0, 70.0, 80.0], &[90.0, 95.0, 99.0]),
+        blocker_grid(&[50.0], &[75.0, 82.0, 88.0]),
+    ]
+    .concat();
+    for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
+        let out = render_xy_case(
+            50.0,
+            99.0,
+            "SE",
+            CalloutStyle::Card,
+            leader_style,
+            se_blockers.clone(),
+        );
+        assert!(
+            out.diagnostics.is_empty(),
+            "SE/{leader_style:?}: {:?}",
+            out.diagnostics
+        );
+        let parts = collect_mark_parts(&out.scene.primitives, 0);
+        let verts = assert_leader_attaches_to_tip(&parts, &format!("SE/{leader_style:?}"));
+        let card_box = extract_backdrop_aabb(&parts).expect("Card backdrop");
+        // SE sits below & right of anchor, so pointer is upward on top edge clamped left toward ax.
+        let card_cx = 0.5 * (card_box.left + card_box.right);
+        assert!(verts[2].1 < verts[0].1 && verts[0].1 < card_box.top + 0.05);
+        assert!(
+            verts[0].0 >= card_box.left - 0.01
+                && verts[0].0 <= card_box.right + 0.01
+                && verts[1].0 >= card_box.left - 0.01
+                && verts[1].0 <= card_box.right + 0.01
+        );
+        assert!(
+            verts[2].0 < card_cx,
+            "SE/{leader_style:?}: expected pointer tip.x ({}) < card_cx ({card_cx})",
+            verts[2].0
+        );
+        assert!(
+            card_box.left
+                > f64::from(out.scene.plot_box.x().get())
+                    + 0.5 * f64::from(out.scene.plot_box.width().get())
+        );
+    }
+
+    // (g) Forced diagonal `SW` (top edge + E + W + SE blocked, leaving SW clear!).
+    let sw_blockers = [
+        blocker_grid(&[20.0, 30.0, 40.0, 60.0, 70.0, 80.0], &[90.0, 95.0, 99.0]),
+        blocker_grid(&[50.0, 55.0, 60.0], &[75.0, 82.0, 88.0]),
+    ]
+    .concat();
+    for leader_style in [CalloutLeaderStyle::Straight, CalloutLeaderStyle::Curved] {
+        let out = render_xy_case(
+            50.0,
+            99.0,
+            "SW",
+            CalloutStyle::Card,
+            leader_style,
+            sw_blockers.clone(),
+        );
+        assert!(
+            out.diagnostics.is_empty(),
+            "SW/{leader_style:?}: {:?}",
+            out.diagnostics
+        );
+        let parts = collect_mark_parts(&out.scene.primitives, 0);
+        let verts = assert_leader_attaches_to_tip(&parts, &format!("SW/{leader_style:?}"));
+        let card_box = extract_backdrop_aabb(&parts).expect("Card backdrop");
+        // SW sits below & left of anchor, so pointer is upward on top edge clamped right toward ax.
+        let card_cx = 0.5 * (card_box.left + card_box.right);
+        assert!(verts[2].1 < verts[0].1 && verts[0].1 < card_box.top + 0.05);
+        assert!(
+            verts[0].0 >= card_box.left - 0.01
+                && verts[0].0 <= card_box.right + 0.01
+                && verts[1].0 >= card_box.left - 0.01
+                && verts[1].0 <= card_box.right + 0.01
+        );
+        assert!(
+            verts[2].0 > card_cx,
+            "SW/{leader_style:?}: expected pointer tip.x ({}) > card_cx ({card_cx})",
+            verts[2].0
+        );
+        assert!(
+            card_box.right
+                < f64::from(out.scene.plot_box.x().get())
+                    + 0.5 * f64::from(out.scene.plot_box.width().get())
+        );
+    }
+}

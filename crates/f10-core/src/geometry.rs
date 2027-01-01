@@ -41,6 +41,8 @@ pub struct Pt(f32);
 
 impl Pt {
     pub const ZERO: Self = Self(0.0);
+    pub(crate) const MIN: Self = Self(-f32::MAX);
+    pub(crate) const MAX: Self = Self(f32::MAX);
 
     /// Constructs a finite `Pt` value, normalizing `-0.0` to `+0.0`.
     pub fn new(field: &'static str, value: f32) -> Result<Self, GeometryError> {
@@ -51,7 +53,7 @@ impl Pt {
                 kind: GeometryErrorKind::NonFinite,
             });
         }
-        Ok(Self(normalize_zero(value)))
+        Ok(Self(normalize_f32_zero(value)))
     }
 
     /// Constructs a finite non-negative (`>= 0.0`) `Pt` value, normalizing `-0.0` to `+0.0`.
@@ -116,19 +118,46 @@ impl Pt {
             return lo;
         }
         let clamped = value.clamp(f64::from(lo.0), f64::from(hi.0));
-        Self(normalize_zero(clamped as f32))
+        Self(normalize_f32_zero(clamped as f32))
+    }
+
+    /// Converts an `f64` coordinate into a finite `-0.0`-normalized `Pt`, mapping `NaN` to `0.0`
+    /// and saturating out-of-range magnitudes to `[Pt::MIN, Pt::MAX]`.
+    pub(crate) fn from_f64_saturated(value: f64) -> Self {
+        if value.is_nan() {
+            return Self::ZERO;
+        }
+        if value >= f64::from(f32::MAX) {
+            return Self::MAX;
+        }
+        if value <= f64::from(-f32::MAX) {
+            return Self::MIN;
+        }
+        Self(normalize_f32_zero(value as f32))
+    }
+
+    /// Converts an `f64` extent into a finite non-negative `-0.0`-normalized `Pt`, mapping `NaN`
+    /// and non-positive values to `0.0` and saturating `>= f32::MAX` to `Pt::MAX`.
+    pub(crate) fn non_negative_from_f64_saturated(value: f64) -> Self {
+        if value.is_nan() || value <= 0.0 {
+            return Self::ZERO;
+        }
+        if value >= f64::from(f32::MAX) {
+            return Self::MAX;
+        }
+        Self(normalize_f32_zero(value as f32))
     }
 
     /// Adds two point values, returning `None` if the result overflows to non-finite.
     pub fn checked_add(self, rhs: Self) -> Option<Self> {
         let sum = self.0 + rhs.0;
-        sum.is_finite().then(|| Self(normalize_zero(sum)))
+        sum.is_finite().then(|| Self(normalize_f32_zero(sum)))
     }
 
     /// Subtracts `rhs` from `self`, returning `None` if the result overflows to non-finite.
     pub fn checked_sub(self, rhs: Self) -> Option<Self> {
         let diff = self.0 - rhs.0;
-        diff.is_finite().then(|| Self(normalize_zero(diff)))
+        diff.is_finite().then(|| Self(normalize_f32_zero(diff)))
     }
 
     /// Multiplies `self` by a finite scalar, returning `None` on non-finite input or overflow.
@@ -137,11 +166,19 @@ impl Pt {
             return None;
         }
         let product = self.0 * factor;
-        product.is_finite().then(|| Self(normalize_zero(product)))
+        product
+            .is_finite()
+            .then(|| Self(normalize_f32_zero(product)))
     }
 }
 
-fn normalize_zero(value: f32) -> f32 {
+/// Normalizes `-0.0_f32` to `+0.0_f32`, leaving all other values (including `NaN`) unchanged.
+pub(crate) const fn normalize_f32_zero(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
+}
+
+/// Normalizes `-0.0_f64` to `+0.0_f64`, leaving all other values (including `NaN`) unchanged.
+pub(crate) const fn normalize_f64_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
 
@@ -314,8 +351,7 @@ pub(crate) fn format_pt_f64(value: f64) -> String {
     }
     let scaled = (value * 10.0).round();
     if !scaled.is_finite() {
-        let rounded = value.round();
-        let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+        let normalized = normalize_f64_zero(value.round());
         return format!("{normalized:.0}");
     }
     if scaled == 0.0 {
@@ -333,8 +369,7 @@ pub(crate) fn format_pt_f64(value: f64) -> String {
             format!("{sign}{whole}.{frac}")
         }
     } else {
-        let rounded = value.round();
-        let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+        let normalized = normalize_f64_zero(value.round());
         format!("{normalized:.0}")
     }
 }
@@ -345,7 +380,10 @@ mod tests {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
-    use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
+    use crate::geometry::{
+        GeometryError, GeometryErrorKind, Point, Pt, Rect, Size, normalize_f32_zero,
+        normalize_f64_zero,
+    };
 
     fn hash_of<T: Hash>(value: &T) -> u64 {
         let mut hasher = DefaultHasher::new();
@@ -567,5 +605,76 @@ mod tests {
             0.0_f32.to_bits()
         );
         assert_eq!(Pt::clamp_f64(5.0, hi, lo), Pt::new("swapped", 5.0).unwrap());
+    }
+
+    #[test]
+    fn pt_saturated_f64_conversions_and_zero_normalization_cover_boundaries() {
+        let max_f64 = f64::from(f32::MAX);
+        let min_f64 = f64::from(-f32::MAX);
+
+        assert_eq!(normalize_f32_zero(-0.0_f32).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(normalize_f32_zero(0.0_f32).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(normalize_f32_zero(-3.5_f32).to_bits(), (-3.5_f32).to_bits());
+        assert!(normalize_f32_zero(f32::NAN).is_nan());
+
+        assert_eq!(normalize_f64_zero(-0.0_f64).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(normalize_f64_zero(0.0_f64).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(normalize_f64_zero(-3.5_f64).to_bits(), (-3.5_f64).to_bits());
+        assert!(normalize_f64_zero(f64::NAN).is_nan());
+
+        // Signed saturation: NaN -> +0.0, underflow/-0.0 -> +0.0, boundaries -> MIN/MAX.
+        for zero_input in [-0.0_f64, -1e-100, 1e-100, f64::NAN, -f64::NAN] {
+            let signed = Pt::from_f64_saturated(zero_input);
+            assert_eq!(
+                signed.get().to_bits(),
+                0.0_f32.to_bits(),
+                "from_f64_saturated({zero_input:?}) must normalize to +0.0"
+            );
+            let non_neg = Pt::non_negative_from_f64_saturated(zero_input);
+            assert_eq!(
+                non_neg.get().to_bits(),
+                0.0_f32.to_bits(),
+                "non_negative_from_f64_saturated({zero_input:?}) must normalize to +0.0"
+            );
+        }
+
+        for high in [
+            max_f64.next_down(),
+            max_f64,
+            max_f64.next_up(),
+            4e38_f64,
+            f64::INFINITY,
+        ] {
+            assert_eq!(Pt::from_f64_saturated(high), Pt::MAX);
+            assert_eq!(Pt::non_negative_from_f64_saturated(high), Pt::MAX);
+        }
+
+        for low in [
+            min_f64.next_up(),
+            min_f64,
+            min_f64.next_down(),
+            -4e38_f64,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(Pt::from_f64_saturated(low), Pt::MIN);
+            assert_eq!(
+                Pt::non_negative_from_f64_saturated(low).get().to_bits(),
+                0.0_f32.to_bits()
+            );
+        }
+
+        assert_eq!(
+            Pt::from_f64_saturated(12.25),
+            Pt::new("pos", 12.25).unwrap()
+        );
+        assert_eq!(Pt::from_f64_saturated(-7.5), Pt::new("neg", -7.5).unwrap());
+        assert_eq!(
+            Pt::non_negative_from_f64_saturated(12.25),
+            Pt::new("pos", 12.25).unwrap()
+        );
+        assert_eq!(
+            Pt::non_negative_from_f64_saturated(-7.5).get().to_bits(),
+            0.0_f32.to_bits()
+        );
     }
 }

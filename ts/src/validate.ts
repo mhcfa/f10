@@ -1,4 +1,4 @@
-import { F10Error, describeError, formatUnknownValue } from "./errors.js";
+import { F10Error, describeError, formatUnknownValue, isF10Error } from "./errors.js";
 import type {
   BandSpanSpec,
   CellFillSpec,
@@ -389,7 +389,8 @@ export function assertNeverTag(variant: never, astPath: string): never {
   );
 }
 
-function isControlCodePoint(cp: number): boolean {
+/** @internal */
+export function isControlCodePoint(cp: number): boolean {
   return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f);
 }
 
@@ -809,12 +810,7 @@ function walkFiniteValue(
     }
     return value === 0 ? 0 : value;
   }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === "boolean" ||
-    typeof value === "string"
-  ) {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
     return value;
   }
   if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") {
@@ -844,7 +840,16 @@ function walkFiniteValue(
             { astPath: itemPath },
           );
         }
-        out.push(walkFiniteValue(value[idx], path, itemCtx, seen));
+        const item: unknown = value[idx];
+        if (item === undefined) {
+          const itemPath = formatLazyPath(path);
+          throw new F10Error(
+            "INVALID_VALUE",
+            `invalid value at \`${itemPath}\`: undefined array elements are not allowed`,
+            { astPath: itemPath },
+          );
+        }
+        out.push(walkFiniteValue(item, path, itemCtx, seen));
         popPathSegment(path);
       }
       return out;
@@ -910,12 +915,7 @@ function validateFiniteValue(
     }
     return;
   }
-  if (
-    value === null ||
-    value === undefined ||
-    typeof value === "boolean" ||
-    typeof value === "string"
-  ) {
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
     return;
   }
   if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") {
@@ -944,7 +944,16 @@ function validateFiniteValue(
             { astPath: itemPath },
           );
         }
-        validateFiniteValue(value[idx], path, itemCtx, seen);
+        const item: unknown = value[idx];
+        if (item === undefined) {
+          const itemPath = formatLazyPath(path);
+          throw new F10Error(
+            "INVALID_VALUE",
+            `invalid value at \`${itemPath}\`: undefined array elements are not allowed`,
+            { astPath: itemPath },
+          );
+        }
+        validateFiniteValue(item, path, itemCtx, seen);
         popPathSegment(path);
       }
     } finally {
@@ -1655,4 +1664,83 @@ export function serializeDocumentValue(spec: unknown): string {
  */
 export function serializeDocumentSpec(spec: DocumentSpec): string {
   return serializeDocumentValue(spec);
+}
+
+function isBoxedNumber(val: object): boolean {
+  if (Array.isArray(val)) {
+    return false;
+  }
+  if (
+    isPlainRecord(val) &&
+    !(Symbol.toStringTag in val) &&
+    Object.prototype.toString.call(val) !== "[object Number]"
+  ) {
+    return false;
+  }
+  try {
+    Number.prototype.valueOf.call(val);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Single-pass JSON serializer that rejects non-finite JS numbers (including boxed `Number`
+ * instances and nested values returned by `toJSON()`) via `onNonFinite(num, astPath)` while
+ * preserving exact AST path attribution and evaluating getters / `toJSON()` hooks strictly once.
+ *
+ * @internal
+ */
+export function serializeFiniteJson(
+  value: unknown,
+  context: string,
+  onNonFinite: (num: number, astPath: string) => never,
+): string {
+  const holderPaths = new WeakMap<object, string>();
+  try {
+    const json = JSON.stringify(
+      value,
+      function (this: unknown, key: string, val: unknown): unknown {
+        let currentPath: string;
+        if (typeof this === "object" && this !== null && holderPaths.has(this)) {
+          const parentPath = holderPaths.get(this) ?? "";
+          currentPath = Array.isArray(this)
+            ? `${parentPath}[${key}]`
+            : formatPropertyPath(parentPath, key);
+        } else {
+          currentPath = key === "" ? "" : formatPropertyPath("", key);
+        }
+
+        if (typeof val === "number") {
+          if (!Number.isFinite(val)) {
+            onNonFinite(val, currentPath);
+          }
+          return val;
+        }
+
+        if (typeof val === "object" && val !== null) {
+          if (isBoxedNumber(val)) {
+            const coerced = Number(val);
+            if (!Number.isFinite(coerced)) {
+              onNonFinite(coerced, currentPath);
+            }
+            return coerced;
+          }
+          holderPaths.set(val, currentPath);
+        }
+
+        return val;
+      },
+    );
+    if (typeof json !== "string") {
+      throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`);
+    }
+    return json;
+  } catch (err: unknown) {
+    if (isF10Error(err)) {
+      throw err;
+    }
+    throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
+  }
 }

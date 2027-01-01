@@ -21,7 +21,7 @@ use crate::compiler::ingest::{
     ValidatedText, ValidatedTextStyle, ValidatedTheme,
 };
 use crate::error::{F10Error, NestedInlineKind};
-use crate::geometry::{Pt, Size};
+use crate::geometry::{Pt, Size, normalize_f32_zero};
 use crate::id::NodeId;
 use crate::spec::{
     AnchorId, AssetKey, BoxSpec, BoxStrokeSpec, BusBranchSpec, BusConnectorSpec, ColorId,
@@ -1109,15 +1109,8 @@ impl<'a> IngestBuilder<'a> {
             &format!("{ast_path}.textStyle"),
         )?;
 
-        let color = match &spec.color {
-            Some(raw_color) => Some(validate_color_spec(
-                raw_color,
-                active_theme.id,
-                &active_theme.theme.colors,
-                &format!("{ast_path}.color"),
-            )?),
-            None => None,
-        };
+        let color =
+            validate_optional_color_spec(spec.color.as_deref(), active_theme, ast_path, "color")?;
 
         let mut span_registry = PageSpanRegistry {
             page: page_number_1based(page_index),
@@ -1156,27 +1149,17 @@ impl<'a> IngestBuilder<'a> {
             &format!("{ast_path}.textStyle"),
         )?;
 
-        let color = match &spec.color {
-            Some(raw_color) => Some(validate_color_spec(
-                raw_color,
-                active_theme.id,
-                &active_theme.theme.colors,
-                &format!("{ast_path}.color"),
-            )?),
-            None => None,
-        };
+        let color =
+            validate_optional_color_spec(spec.color.as_deref(), active_theme, ast_path, "color")?;
 
         let marker = validate_list_marker(&spec.marker, &format!("{ast_path}.marker"))?;
 
-        let marker_color = match &spec.marker_color {
-            Some(raw_color) => Some(validate_color_spec(
-                raw_color,
-                active_theme.id,
-                &active_theme.theme.colors,
-                &format!("{ast_path}.markerColor"),
-            )?),
-            None => None,
-        };
+        let marker_color = validate_optional_color_spec(
+            spec.marker_color.as_deref(),
+            active_theme,
+            ast_path,
+            "markerColor",
+        )?;
 
         let marker_text_style = match &spec.marker_text_style {
             Some(raw_style) => Some(validate_text_style_ref(
@@ -1788,15 +1771,8 @@ fn validate_span_style(
         )?),
         None => None,
     };
-    let color = match &spec.color {
-        Some(raw_color) => Some(validate_color_spec(
-            raw_color,
-            active_theme.id,
-            &active_theme.theme.colors,
-            &format!("{style_path}.color"),
-        )?),
-        None => None,
-    };
+    let color =
+        validate_optional_color_spec(spec.color.as_deref(), active_theme, style_path, "color")?;
 
     Ok(ValidatedSpanStyle {
         text_style,
@@ -2127,15 +2103,6 @@ const fn opposite_port_side(side: PortSide) -> PortSide {
     }
 }
 
-const fn port_side_str(side: PortSide) -> &'static str {
-    match side {
-        PortSide::Top => "top",
-        PortSide::Right => "right",
-        PortSide::Bottom => "bottom",
-        PortSide::Left => "left",
-    }
-}
-
 fn validate_bus_branch_ports(
     branches: &[BusBranchSpec],
     from_side: PortSide,
@@ -2160,7 +2127,7 @@ fn validate_bus_branch_ports(
                 ast_path: format!("{to_path}.side"),
                 reason: format!(
                     "bus branch `to.side` must be opposite to `from.side` (expected `{}`)",
-                    port_side_str(expected_side)
+                    expected_side.as_str()
                 ),
             });
         }
@@ -2280,6 +2247,23 @@ pub(super) fn validate_color_spec(
     Ok(ColorSpec::Token(ColorId::new_unchecked(raw.to_owned())))
 }
 
+pub(super) fn validate_optional_color_spec(
+    raw: Option<&str>,
+    active_theme: ActiveTheme<'_>,
+    parent_path: &str,
+    field: &str,
+) -> Result<Option<ColorSpec>, F10Error> {
+    match raw {
+        Some(color) => Ok(Some(validate_color_spec(
+            color,
+            active_theme.id,
+            &active_theme.theme.colors,
+            &format!("{parent_path}.{field}"),
+        )?)),
+        None => Ok(None),
+    }
+}
+
 pub(super) fn check_control_chars(
     value: &str,
     policy: NewlinePolicy,
@@ -2334,7 +2318,7 @@ pub(super) fn validate_positive_f32(value: f32, ast_path: &str) -> Result<f32, F
             reason: format!("value ({value}) must be positive"),
         });
     }
-    Ok(normalize_zero(value))
+    Ok(normalize_f32_zero(value))
 }
 
 pub(super) fn validate_unit_interval(value: f32, ast_path: &str) -> Result<f32, F10Error> {
@@ -2350,7 +2334,7 @@ pub(super) fn validate_unit_interval(value: f32, ast_path: &str) -> Result<f32, 
             reason: format!("value ({value}) must be within 0.0..=1.0"),
         });
     }
-    Ok(normalize_zero(value))
+    Ok(normalize_f32_zero(value))
 }
 
 fn validate_font_weight(weight: u16, ast_path: &str) -> Result<u16, F10Error> {
@@ -2376,8 +2360,4 @@ fn validate_grid_spans(
         reason: "grid `rowSpan` must be >= 1".to_owned(),
     })?;
     Ok((col_span, row_span))
-}
-
-fn normalize_zero(value: f32) -> f32 {
-    if value == 0.0 { 0.0 } else { value }
 }

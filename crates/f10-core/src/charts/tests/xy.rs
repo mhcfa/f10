@@ -2600,3 +2600,537 @@ fn editorial_2b_log10_auto_headroom_unit_checks() {
         .is_err()
     );
 }
+
+#[test]
+fn phase2_scenario_3_bubble_inside_label_avoids_point_marker() {
+    use crate::charts::marks::{
+        DEFAULT_POINT_MARKER_SHAPE, XyChartMark, XyPointMarkerMark, point_marker_obstacle_aabb,
+        point_marker_radius_f64,
+    };
+    use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+    use crate::spec::{MarkLabelPlacement, NumericScaleKind};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let reg_vp = ChartViewport::new(pt(460.0), pt(280.0)).unwrap();
+    let compact_vp = ChartViewport::new(pt(260.0), pt(160.0)).unwrap();
+
+    fn find_tagged_xy_point(
+        primitives: &[ChartPrimitive],
+        expected_part: ChartPart,
+    ) -> Vec<&ChartPrimitive> {
+        let mut out = Vec::new();
+        for prim in primitives {
+            match prim {
+                ChartPrimitive::Tagged { tag, children } => {
+                    if matches!(
+                        tag,
+                        ChartTag::Target {
+                            target: ChartTarget::XyPoint {
+                                series_index: 0,
+                                point_index: 0,
+                            },
+                            part,
+                            ..
+                        } if *part == expected_part
+                    ) {
+                        out.extend(children.iter());
+                    }
+                    out.extend(find_tagged_xy_point(children, expected_part));
+                }
+                ChartPrimitive::ClipRect { children, .. } => {
+                    out.extend(find_tagged_xy_point(children, expected_part));
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+        out
+    }
+
+    fn bubble_center_and_label(
+        out: &crate::charts::ChartOutput,
+    ) -> ((f64, f64), &crate::charts::ChartText) {
+        let shapes = find_tagged_xy_point(&out.scene.primitives, ChartPart::Shape);
+        let center = shapes
+            .into_iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Circle { center, .. } => {
+                    Some((f64::from(center.x.get()), f64::from(center.y.get())))
+                }
+                _ => None,
+            })
+            .expect("expected bubble Circle shape");
+        let labels = find_tagged_xy_point(&out.scene.primitives, ChartPart::Label);
+        let txt = labels
+            .into_iter()
+            .find_map(|p| match p {
+                ChartPrimitive::Text(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected bubble label");
+        (center, txt)
+    }
+
+    let make_bubble = |x_scale: NumericScaleKind,
+                       y_scale: NumericScaleKind,
+                       x_lim: Option<(f64, f64)>,
+                       y_lim: Option<(f64, f64)>,
+                       pt_xy: (f64, f64),
+                       marks: Vec<XyChartMark>| BubbleInput {
+        series: vec![BubbleSeriesInput {
+            name: "Core".to_owned(),
+            points: vec![BubblePointInput {
+                x: pt_xy.0,
+                y: pt_xy.1,
+                size: 100.0,
+                label: Some("A".to_owned()),
+            }],
+            color: None,
+        }],
+        x_axis_label: None,
+        y_axis_label: None,
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim,
+        y_lim,
+        x_domain_mode: Some(ValueDomainMode::AutoFit),
+        y_domain_mode: Some(ValueDomainMode::AutoFit),
+        x_scale,
+        y_scale,
+        size_label: None,
+        size_fmt: None,
+        size_max: Some(100.0),
+        size_legend_loc: Some(BubbleSizeLegendLoc::None),
+        size_legend_style: None,
+        fill_opacity: None,
+        legend_loc: Some(ChartLegendLoc::None),
+        legend_ncol: None,
+        chrome: crate::charts::XyChrome::default(),
+        marks,
+    };
+
+    // 1. Control without PointMarker: short label `"A"` renders centered INSIDE the large bubble.
+    let ctrl_spec = make_bubble(
+        NumericScaleKind::Linear,
+        NumericScaleKind::Linear,
+        Some((0.0, 100.0)),
+        Some((0.0, 100.0)),
+        (50.0, 50.0),
+        Vec::new(),
+    );
+    let ctrl_out = render_bubble(&ctrl_spec, reg_vp, &theme, &shaper).unwrap();
+    assert!(ctrl_out.diagnostics.is_empty());
+    let (ctrl_c, ctrl_lbl) = bubble_center_and_label(&ctrl_out);
+    assert!(
+        (f64::from(ctrl_lbl.position.x.get()) - ctrl_c.0)
+            .hypot(f64::from(ctrl_lbl.position.y.get()) - ctrl_c.1)
+            < 0.1,
+        "control label must render inside bubble center"
+    );
+
+    // 2. Centered PointMarker (regular & compact, default Diamond & explicit Square, inline label).
+    let mut reg_n_slot = None;
+    for (case_name, vp, shape, inline_label, pm_xy) in [
+        ("reg_default_center", reg_vp, None, None, (50.0, 50.0)),
+        ("compact_center", compact_vp, None, None, (50.0, 50.0)),
+        (
+            "explicit_square_inline_label",
+            reg_vp,
+            Some(ChartMarkerShape::Square),
+            Some("Target"),
+            (50.0, 50.0),
+        ),
+        (
+            "edge_adjacent_triangle",
+            reg_vp,
+            Some(ChartMarkerShape::TriangleUp),
+            None,
+            (51.0, 50.5),
+        ),
+    ] {
+        let pm = XyPointMarkerMark {
+            x: pm_xy.0,
+            y: pm_xy.1,
+            shape,
+            label: inline_label.map(str::to_owned),
+            label_placement: inline_label.map(|_| MarkLabelPlacement::Inline),
+            color: Some(rgb(220, 38, 38)),
+        };
+        let spec = make_bubble(
+            NumericScaleKind::Linear,
+            NumericScaleKind::Linear,
+            Some((0.0, 100.0)),
+            Some((0.0, 100.0)),
+            (50.0, 50.0),
+            vec![XyChartMark::PointMarker(pm)],
+        );
+        let out = render_bubble(&spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "{case_name}: unexpected diagnostics {:?}",
+            out.diagnostics
+        );
+        let (center, lbl) = bubble_center_and_label(&out);
+        let dist_from_center = (f64::from(lbl.position.x.get()) - center.0)
+            .hypot(f64::from(lbl.position.y.get()) - center.1);
+        assert!(
+            dist_from_center > 5.0,
+            "{case_name}: bubble label must displace to perimeter, dist={dist_from_center}"
+        );
+        // Compute PointMarker optical AABB and verify displaced bubble label clears it completely.
+        let is_compact = theme.resolve_viewport(vp).unwrap().is_compact;
+        let pb = out.scene.plot_box;
+        let pm_ax = pt(pb.x().get() + (pm_xy.0 as f32 / 100.0) * pb.width().get());
+        let pm_ay = pt(pb.bottom().unwrap().get() - (pm_xy.1 as f32 / 100.0) * pb.height().get());
+        let pm_aabb = point_marker_obstacle_aabb(
+            shape.unwrap_or(DEFAULT_POINT_MARKER_SHAPE),
+            pm_ax,
+            pm_ay,
+            point_marker_radius_f64(is_compact),
+            Aabb::from_rect(pb),
+        )
+        .expect("in-domain PointMarker AABB");
+        let lbl_aabb = Aabb::from_rect(measure_chart_text_aabb(&shaper, &theme.font_families, lbl));
+        assert!(
+            !lbl_aabb.overlaps(pm_aabb),
+            "{case_name}: displaced label {lbl_aabb:?} overlaps PointMarker {pm_aabb:?}"
+        );
+        if case_name == "reg_default_center" {
+            let lbl_cx = 0.5 * (lbl_aabb.left + lbl_aabb.right);
+            assert!(
+                (lbl_cx - center.0).abs() < 1.0 && lbl_aabb.bottom < center.1,
+                "reg_default_center should place evicted label on preferred Tier-0 N slot above center {center:?}, got {lbl_aabb:?}"
+            );
+            reg_n_slot = Some((lbl_aabb, pb));
+        }
+        if let Some(expected_inline) = inline_label {
+            assert!(
+                out.scene.iter_leaves().any(|p| matches!(
+                    p,
+                    ChartPrimitive::Text(t) if t.content == expected_inline
+                )),
+                "{case_name}: missing PointMarker inline label `{expected_inline}`"
+            );
+        }
+    }
+
+    // 2b. Second PointMarker directly on the bubble's preferred Tier-0 N perimeter slot alongside
+    //     the center marker forces `place_perimeter_point_label` (via `perimeter_obstacles`) to
+    //     relocate the evicted label off the N slot without overlapping either PointMarker.
+    let (n_slot_aabb, n_slot_pb) = reg_n_slot.expect("captured reg_default_center N slot");
+    let n_slot_cx = 0.5 * (n_slot_aabb.left + n_slot_aabb.right);
+    let n_slot_cy = 0.5 * (n_slot_aabb.top + n_slot_aabb.bottom);
+    let n_slot_x =
+        ((n_slot_cx - f64::from(n_slot_pb.x().get())) / f64::from(n_slot_pb.width().get())) * 100.0;
+    let n_slot_y = ((f64::from(n_slot_pb.bottom().unwrap().get()) - n_slot_cy)
+        / f64::from(n_slot_pb.height().get()))
+        * 100.0;
+    let dual_pm_spec = make_bubble(
+        NumericScaleKind::Linear,
+        NumericScaleKind::Linear,
+        Some((0.0, 100.0)),
+        Some((0.0, 100.0)),
+        (50.0, 50.0),
+        vec![
+            XyChartMark::PointMarker(XyPointMarkerMark {
+                x: 50.0,
+                y: 50.0,
+                shape: None,
+                label: None,
+                label_placement: None,
+                color: Some(rgb(220, 38, 38)),
+            }),
+            XyChartMark::PointMarker(XyPointMarkerMark {
+                x: n_slot_x,
+                y: n_slot_y,
+                shape: None,
+                label: None,
+                label_placement: None,
+                color: Some(rgb(37, 99, 235)),
+            }),
+        ],
+    );
+    let dual_out = render_bubble(&dual_pm_spec, reg_vp, &theme, &shaper).unwrap();
+    assert!(
+        dual_out.diagnostics.is_empty(),
+        "dual_pm_perimeter_avoidance: unexpected diagnostics {:?}",
+        dual_out.diagnostics
+    );
+    let (dual_center, dual_lbl) = bubble_center_and_label(&dual_out);
+    let dual_lbl_aabb = Aabb::from_rect(measure_chart_text_aabb(
+        &shaper,
+        &theme.font_families,
+        dual_lbl,
+    ));
+    let dual_pb = dual_out.scene.plot_box;
+    let dual_is_compact = theme.resolve_viewport(reg_vp).unwrap().is_compact;
+    let dual_pm_r = point_marker_radius_f64(dual_is_compact);
+    let dual_pm_aabb_for = |(mx, my): (f64, f64)| {
+        let ax = pt(dual_pb.x().get() + (mx as f32 / 100.0) * dual_pb.width().get());
+        let ay = pt(dual_pb.bottom().unwrap().get() - (my as f32 / 100.0) * dual_pb.height().get());
+        point_marker_obstacle_aabb(
+            DEFAULT_POINT_MARKER_SHAPE,
+            ax,
+            ay,
+            dual_pm_r,
+            Aabb::from_rect(dual_pb),
+        )
+        .expect("in-domain PointMarker AABB")
+    };
+    let pm_center_aabb = dual_pm_aabb_for((50.0, 50.0));
+    let pm_n_slot_aabb = dual_pm_aabb_for((n_slot_x, n_slot_y));
+    assert!(
+        n_slot_aabb.overlaps(pm_n_slot_aabb),
+        "second PointMarker {pm_n_slot_aabb:?} must occupy preferred Tier-0 N slot {n_slot_aabb:?}"
+    );
+    let dual_lbl_cx = 0.5 * (dual_lbl_aabb.left + dual_lbl_aabb.right);
+    let dual_lbl_cy = 0.5 * (dual_lbl_aabb.top + dual_lbl_aabb.bottom);
+    assert!(
+        (dual_lbl_cx - n_slot_cx).hypot(dual_lbl_cy - n_slot_cy) > 5.0
+            && !dual_lbl_aabb.overlaps(n_slot_aabb),
+        "evicted bubble label must relocate off blocked Tier-0 N slot {n_slot_aabb:?}, got {dual_lbl_aabb:?}"
+    );
+    assert!(
+        (f64::from(dual_lbl.position.x.get()) - dual_center.0)
+            .hypot(f64::from(dual_lbl.position.y.get()) - dual_center.1)
+            > 5.0,
+        "evicted bubble label must remain on perimeter"
+    );
+    assert!(
+        !dual_lbl_aabb.overlaps(pm_center_aabb),
+        "relocated label {dual_lbl_aabb:?} overlaps center PointMarker {pm_center_aabb:?}"
+    );
+    assert!(
+        !dual_lbl_aabb.overlaps(pm_n_slot_aabb),
+        "relocated label {dual_lbl_aabb:?} overlaps perimeter PointMarker {pm_n_slot_aabb:?}"
+    );
+
+    // 3. Log10 scales: centered PointMarker at (100, 100) displaces inside label cleanly.
+    let log_spec = make_bubble(
+        NumericScaleKind::Log10,
+        NumericScaleKind::Log10,
+        Some((10.0, 1000.0)),
+        Some((10.0, 1000.0)),
+        (100.0, 100.0),
+        vec![XyChartMark::PointMarker(XyPointMarkerMark {
+            x: 100.0,
+            y: 100.0,
+            shape: None,
+            label: Some("LogMark".to_owned()),
+            label_placement: Some(MarkLabelPlacement::Inline),
+            color: Some(rgb(220, 38, 38)),
+        })],
+    );
+    let log_out = render_bubble(&log_spec, reg_vp, &theme, &shaper).unwrap();
+    assert!(log_out.diagnostics.is_empty(), "{:?}", log_out.diagnostics);
+    let (log_c, log_lbl) = bubble_center_and_label(&log_out);
+    assert!(
+        (f64::from(log_lbl.position.x.get()) - log_c.0)
+            .hypot(f64::from(log_lbl.position.y.get()) - log_c.1)
+            > 5.0,
+        "Log10 PointMarker must displace bubble inside label"
+    );
+
+    // 4. Out-of-domain PointMarker does NOT displace inside label and leaves clip attribution intact.
+    let ood_spec = make_bubble(
+        NumericScaleKind::Linear,
+        NumericScaleKind::Linear,
+        Some((0.0, 100.0)),
+        Some((0.0, 100.0)),
+        (50.0, 50.0),
+        vec![XyChartMark::PointMarker(XyPointMarkerMark {
+            x: 250.0,
+            y: 50.0,
+            shape: None,
+            label: None,
+            label_placement: None,
+            color: None,
+        })],
+    );
+    let ood_out = render_bubble(&ood_spec, reg_vp, &theme, &shaper).unwrap();
+    assert!(ood_out.diagnostics.is_empty());
+    assert_eq!(ood_out.scene.clip_state, ChartClipState::Clipped);
+    let (ood_c, ood_lbl) = bubble_center_and_label(&ood_out);
+    assert!(
+        (f64::from(ood_lbl.position.x.get()) - ood_c.0)
+            .hypot(f64::from(ood_lbl.position.y.get()) - ood_c.1)
+            < 0.1,
+        "out-of-domain PointMarker must not displace bubble inside label"
+    );
+}
+
+#[test]
+fn phase2_scenario_4_xy_scatter_and_bubble_sub_threshold_scientific_ticks_and_size_legend() {
+    use std::collections::BTreeSet;
+
+    use crate::charts::scales::LinearAutoFormat;
+    use crate::charts::xy::bubble::format_bubble_size_samples;
+    use crate::spec::{NumericScaleKind, TickUnitMode};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(500.0), pt(300.0)).unwrap();
+
+    // 1. Unit check: bubble size legend samples & formatting for `[1e-105, 2e-105]` and `[5e-106, 2.5e-105]`.
+    let samples = compute_bubble_size_legend_samples(1e-105, 2e-105).unwrap();
+    assert_eq!(
+        samples.auto_format,
+        LinearAutoFormat::Scientific { decimals: 105 }
+    );
+    assert_eq!(
+        format_bubble_size_samples(&samples, None).unwrap(),
+        vec!["1e-105", "2e-105"]
+    );
+    let samples_half = compute_bubble_size_legend_samples(5e-106, 1.5e-105).unwrap();
+    assert_eq!(
+        samples_half.auto_format,
+        LinearAutoFormat::Scientific { decimals: 106 }
+    );
+    assert_eq!(
+        format_bubble_size_samples(&samples_half, None).unwrap(),
+        vec!["5e-106", "1e-105", "1.5e-105"]
+    );
+    // Explicit `size_fmt` remains unchanged.
+    let explicit_fmt = ValueFormatSpec::parse("${:.2f}").unwrap();
+    assert_eq!(
+        format_bubble_size_samples(&samples, Some(&explicit_fmt)).unwrap(),
+        vec!["$0.00", "$0.00"]
+    );
+
+    // 2. Render `scatter` on `[1e-105, 2e-105]` and `[1e-307, 2e-307]` without CHART_TOO_SMALL.
+    for (lo, hi) in [(1e-105, 2e-105), (1e-100, 5e-100), (1e-307, 2e-307)] {
+        let scatter = ScatterInput {
+            series: vec![ScatterSeriesInput {
+                name: "S".to_owned(),
+                points: vec![
+                    ScatterPointInput {
+                        x: lo,
+                        y: lo,
+                        label: None,
+                    },
+                    ScatterPointInput {
+                        x: hi,
+                        y: hi,
+                        label: None,
+                    },
+                ],
+                color: None,
+                shape: None,
+            }],
+            x_axis_label: None,
+            y_axis_label: None,
+            x_value_fmt: None,
+            y_value_fmt: None,
+            x_lim: None,
+            y_lim: None,
+            x_domain_mode: Some(ValueDomainMode::AutoFit),
+            y_domain_mode: Some(ValueDomainMode::AutoFit),
+            x_scale: NumericScaleKind::Linear,
+            y_scale: NumericScaleKind::Linear,
+            legend_loc: Some(ChartLegendLoc::None),
+            legend_ncol: None,
+            chrome: crate::charts::XyChrome::default(),
+            marks: Vec::new(),
+        };
+        let out = render_scatter(&scatter, vp, &theme, &shaper).unwrap();
+        assert!(
+            !out.diagnostics
+                .iter()
+                .any(|d| d.code == DiagnosticCode::ChartTooSmall),
+            "scatter ({lo}, {hi}) must not fail with CHART_TOO_SMALL: {:?}",
+            out.diagnostics
+        );
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+        let y_ticks: Vec<&str> = out
+            .scene
+            .iter_leaves()
+            .filter_map(|p| match p {
+                ChartPrimitive::Text(t)
+                    if t.tnum && t.position.x.get() < out.scene.plot_box.x().get() =>
+                {
+                    Some(t.content.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        let uniq: BTreeSet<&str> = y_ticks.iter().copied().collect();
+        assert_eq!(
+            uniq.len(),
+            y_ticks.len(),
+            "duplicate scatter Y ticks: {y_ticks:?}"
+        );
+        assert!(y_ticks.iter().any(|t| t.contains("e-")));
+    }
+
+    // 3. Render `bubble` with `[1e-105, 2e-105]` coords AND `[1e-105, 2e-105]` sizes.
+    let bubble = BubbleInput {
+        series: vec![BubbleSeriesInput {
+            name: "Tiny".to_owned(),
+            points: vec![
+                BubblePointInput {
+                    x: 1e-105,
+                    y: 1e-105,
+                    size: 1e-105,
+                    label: None,
+                },
+                BubblePointInput {
+                    x: 2e-105,
+                    y: 2e-105,
+                    size: 2e-105,
+                    label: None,
+                },
+            ],
+            color: None,
+        }],
+        x_axis_label: None,
+        y_axis_label: None,
+        x_value_fmt: None,
+        y_value_fmt: None,
+        x_lim: None,
+        y_lim: None,
+        x_domain_mode: Some(ValueDomainMode::AutoFit),
+        y_domain_mode: Some(ValueDomainMode::AutoFit),
+        x_scale: NumericScaleKind::Linear,
+        y_scale: NumericScaleKind::Linear,
+        size_label: Some("Weight".to_owned()),
+        size_fmt: None,
+        size_max: None,
+        size_legend_loc: Some(BubbleSizeLegendLoc::Bottom),
+        size_legend_style: None,
+        fill_opacity: None,
+        legend_loc: Some(ChartLegendLoc::Top),
+        legend_ncol: None,
+        chrome: crate::charts::XyChrome {
+            tick_units: TickUnitMode::TopOnly,
+            ..crate::charts::XyChrome::default()
+        },
+        marks: Vec::new(),
+    };
+    let bub_out = render_bubble(&bubble, vp, &theme, &shaper).unwrap();
+    assert!(
+        bub_out.diagnostics.is_empty(),
+        "bubble sub-threshold render failed: {:?}",
+        bub_out.diagnostics
+    );
+    let all_texts: Vec<&str> = bub_out
+        .scene
+        .iter_leaves()
+        .filter_map(|p| match p {
+            ChartPrimitive::Text(t) => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    for expected in ["1e-105", "2e-105"] {
+        assert!(
+            all_texts.contains(&expected),
+            "expected bubble size-legend label `{expected}` in {all_texts:?}"
+        );
+    }
+}

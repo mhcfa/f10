@@ -81,4 +81,4 @@ jobs:
       - name: Run vitest
         run: pnpm test
       - name: Run WASM smoke tests
-        run: node crates/f10-wasm/tests/wasm_smoke.mjs
+        run: F10_WASM_PKG_DEFAULT=dist/wasm node crates/f10-wasm/tests/wasm_smoke.mjs

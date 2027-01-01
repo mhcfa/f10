@@ -5,24 +5,19 @@ use krilla::paint::{FillRule, Stroke};
 use krilla::surface::Surface;
 use krilla::text::KrillaGlyph;
 
-use crate::charts::{
-    ChartPrimitive, ChartScene, ChartStroke, ChartText, ChartTextAnchor, PathCommand,
-    resolve_baseline_y,
-};
+use crate::charts::{ChartPrimitive, ChartScene, ChartStroke, ChartText, PathCommand};
 use crate::compiler::bind::BoundStrokeSide;
 use crate::compiler::emit::pdf::{
     GlyphRunDrawArgs, VariableFontCache, circle_path, draw_shaped_glyph_run, make_stroke,
     offset_ltrb_rect, rounded_rect_path, solid_fill, union_page_bbox,
 };
+use crate::compiler::inspect::chart::preshape_single_chart_text;
 use crate::error::F10Error;
 use crate::fonts::FontSet;
 use crate::geometry::{Point, Pt, Rect};
 use crate::id::NodeId;
-use crate::spec::{Rgba, TextAlign};
-use crate::text::{
-    FontMeasurer, ParagraphSpec, ShapingRun, ShapingRunStyle, TextMeasureStyle, TextShaper,
-    TextWidthConstraint,
-};
+use crate::spec::Rgba;
+use crate::text::TextShaper;
 
 pub(super) struct ChartDrawContext<'f, 'a, 's> {
     pub surface: &'a mut Surface<'s>,
@@ -515,59 +510,14 @@ fn paint_chart_text(
 ) -> Result<(), F10Error> {
     let label = format!("chart text (node {})", origin.node_id);
     let _ = translate_point(origin, chart_text.position, &label)?;
-    if chart_text.content.is_empty() || !chart_text.size.is_positive() {
+    let Some(pre) = preshape_single_chart_text(ctx.shaper, families, chart_text) else {
         return Ok(());
-    }
-
-    let measure_style = TextMeasureStyle {
-        families,
-        size: chart_text.size,
-        weight: chart_text.weight,
-        italic: chart_text.italic,
-        letter_spacing: Pt::ZERO,
-        tnum: chart_text.tnum,
     };
-    let cap_h = ctx.shaper.cap_height_pt(&measure_style);
-    let local_baseline_y = resolve_baseline_y(chart_text.position.y, cap_h, chart_text.baseline);
-    let baseline_y_f64 = origin.oy + f64::from(local_baseline_y.get());
+    let baseline_y_f64 = origin.oy + pre.local_baseline_y;
+    let start_x_f64 = origin.ox + pre.start_x_offset;
+    let first_baseline_f64 = pre.first_baseline;
 
-    let run_style = ShapingRunStyle {
-        families,
-        size: chart_text.size,
-        weight: chart_text.weight,
-        italic: chart_text.italic,
-        letter_spacing: Pt::ZERO,
-        tnum: chart_text.tnum,
-        superscript: false,
-    };
-    let runs = [ShapingRun {
-        text: chart_text.content.as_str(),
-        style: run_style,
-        run_index: 0,
-        link_index: None,
-    }];
-    let spec = ParagraphSpec {
-        base_style: run_style,
-        leading: chart_text.size,
-        align: TextAlign::Start,
-        runs: &runs,
-    };
-    let shaped = ctx
-        .shaper
-        .shape_paragraph(&spec, TextWidthConstraint::Unbounded);
-
-    let text_w_f64 = f64::from(shaped.width.get());
-    let anchor_x_f64 = origin.ox + f64::from(chart_text.position.x.get());
-    let start_x_f64 = match chart_text.anchor {
-        ChartTextAnchor::Start => anchor_x_f64,
-        ChartTextAnchor::Middle => anchor_x_f64 - 0.5 * text_w_f64,
-        ChartTextAnchor::End => anchor_x_f64 - text_w_f64,
-    };
-    let first_baseline_f64 = shaped
-        .first_baseline()
-        .map_or(0.0_f64, |b| f64::from(b.get()));
-
-    for line in &shaped.lines {
+    for line in &pre.shaped.lines {
         for glyph_run in &line.glyph_runs {
             if glyph_run.glyphs.is_empty() || !glyph_run.font_size.is_positive() {
                 continue;
@@ -602,7 +552,7 @@ fn paint_chart_text(
                 ctx.surface,
                 GlyphRunDrawArgs {
                     fonts: ctx.fonts,
-                    paragraph_text: &shaped.text,
+                    paragraph_text: &pre.shaped.text,
                     glyph_run,
                     origin_x: run_x,
                     origin_y: run_y,
@@ -1034,6 +984,7 @@ mod tests {
                     anchor: ChartTextAnchor::Start,
                     baseline: ChartTextBaseline::Alphabetic,
                     tnum: false,
+                    numeric: None,
                 })],
             }],
         )
@@ -1089,6 +1040,7 @@ mod tests {
                     anchor: ChartTextAnchor::Start,
                     baseline: ChartTextBaseline::Alphabetic,
                     tnum: false,
+                    numeric: None,
                 }),
                 ChartPrimitive::Text(ChartText {
                     content: "BOLD".to_owned(),
@@ -1100,6 +1052,7 @@ mod tests {
                     anchor: ChartTextAnchor::Start,
                     baseline: ChartTextBaseline::Alphabetic,
                     tnum: false,
+                    numeric: None,
                 }),
             ],
             zero_baseline: None,

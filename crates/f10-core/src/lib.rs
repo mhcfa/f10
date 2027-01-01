@@ -42,7 +42,7 @@ pub mod targets {
 pub mod raster {
     pub use crate::compiler::{
         CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
-        FrameState, FrameTarget, RasterFrame, RasterOptions, RasterSession, RasterSize,
+        FrameState, FrameTarget, MorphPair, RasterFrame, RasterOptions, RasterSession, RasterSize,
         SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode,
         SvgDrawOrder, TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
         TransitionSpec, WipeBounds, WipeReveal,

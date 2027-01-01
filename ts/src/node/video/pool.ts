@@ -10,7 +10,6 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
-import type { RasterFrame } from "../../audit.js";
 import {
   F10Error,
   describeError,
@@ -19,19 +18,21 @@ import {
   rehydrateF10Error,
 } from "../../errors.js";
 import { FontSet, ImageAssets, compileSpecJson } from "../../runtime.js";
-import type { CompiledDocument } from "../../runtime.js";
+import type { CompiledDocument, WasmUrlLike } from "../../runtime.js";
 import { getOwnProperty, isPlainRecord } from "../../validate.js";
 import { openRasterSession } from "../../video/runtime.js";
 import type { RasterSession } from "../../video/runtime.js";
-import type { FrameRun, RenderUnit } from "../../video/spec.js";
+import type { FrameRun } from "../../video/timeline/types.js";
 import { initNode } from "../wasm.js";
 import { VideoError, isSignalAborted, isVideoErrorCode, rehydrateVideoError } from "./errors.js";
+import type { AbortSignalLike } from "./types.js";
+import { isNonNegativeSafeInt, isPositiveSafeInt, renderUnit } from "./worker-protocol.js";
 import type {
   RasterWorkerInitData,
   RasterWorkerRequest,
   RasterWorkerResponse,
   SerializedWorkerError,
-} from "./worker.js";
+} from "./worker-protocol.js";
 
 export interface RasterPoolInput {
   readonly specJson: string;
@@ -44,8 +45,8 @@ export interface RasterPoolInput {
   readonly workers: number;
   readonly maxInFlight: number;
   readonly compiled?: CompiledDocument;
-  readonly workerUrl?: URL;
-  readonly signal?: AbortSignal;
+  readonly workerUrl?: WasmUrlLike;
+  readonly signal?: AbortSignalLike;
   readonly onFrame: (runIndex: number, run: FrameRun, rgba: Uint8Array) => void | Promise<void>;
 }
 
@@ -57,14 +58,6 @@ export interface RasterPoolStats {
 }
 
 const SHUTDOWN_GRACE_MS = 250;
-
-function isPositiveSafeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-
-function isNonNegativeSafeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
 
 /**
  * Resolves the compiled ESM raster worker URL, preferring the sibling `./worker.js` when running
@@ -84,22 +77,6 @@ function resolveWorkerUrl(): URL {
     "WORKER_FAILED",
     `compiled raster worker script not found (checked "${fileURLToPath(sibling)}" and "${fileURLToPath(distFallback)}"); run "pnpm run build:ts"`,
   );
-}
-
-function renderUnitInProcess(session: RasterSession, unit: RenderUnit): RasterFrame {
-  switch (unit.type) {
-    case "frame":
-      return session.renderFrame(unit.page, unit.state);
-    case "transition":
-      return session.renderTransition(unit.fromPage, unit.toPage, unit.transition);
-    default: {
-      const unreachable: never = unit;
-      throw new F10Error(
-        "INVALID_VALUE",
-        `unexpected RenderUnit: ${formatUnknownValue(unreachable)}`,
-      );
-    }
-  }
 }
 
 function parseSerializedWorkerError(raw: unknown): SerializedWorkerError | undefined {
@@ -162,10 +139,15 @@ function parseWorkerResponse(raw: unknown): RasterWorkerResponse | undefined {
     case "error": {
       const jobId = getOwnProperty(raw, "jobId");
       const error = parseSerializedWorkerError(getOwnProperty(raw, "error"));
-      if (!isNonNegativeSafeInt(jobId) || error === undefined) {
+      if ((jobId !== undefined && !isNonNegativeSafeInt(jobId)) || error === undefined) {
         return undefined;
       }
-      return { type: "error", workerId, jobId, error };
+      return {
+        type: "error",
+        workerId,
+        ...(jobId !== undefined ? { jobId } : {}),
+        error,
+      };
     }
     case "result": {
       const jobId = getOwnProperty(raw, "jobId");
@@ -265,7 +247,7 @@ async function runInProcessFastPath(
       if (run === undefined) {
         continue;
       }
-      const frame = renderUnitInProcess(session, run.unit);
+      const frame = renderUnit(session, run.unit);
       if (
         frame.width !== input.widthPx ||
         frame.height !== input.heightPx ||
@@ -365,7 +347,8 @@ export async function renderUnitsWithPool(input: RasterPoolInput): Promise<Raste
     return runInProcessFastPath(input, expectedBytes);
   }
 
-  const workerScriptUrl = input.workerUrl ?? resolveWorkerUrl();
+  const workerScriptUrl =
+    input.workerUrl !== undefined ? new URL(input.workerUrl.href) : resolveWorkerUrl();
 
   return new Promise<RasterPoolStats>((resolvePool, rejectPool) => {
     const slots: WorkerSlot[] = [];
@@ -628,7 +611,9 @@ export async function renderUnitsWithPool(input: RasterPoolInput): Promise<Raste
             rehydrateSerializedWorkerError(
               msg.error,
               slot.workerId,
-              `failed rendering unit ${msg.jobId}`,
+              msg.jobId !== undefined
+                ? `failed rendering unit ${msg.jobId}`
+                : "reported protocol error",
             ),
           );
           return;

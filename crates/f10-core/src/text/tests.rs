@@ -3816,3 +3816,80 @@ fn extract_span_rects_handles_wrapping_styling_whitespace_ligatures_bidi_and_emp
         "BiDi visual fragments must be strictly disjoint horizontally: {bidi_rects:?}"
     );
 }
+
+#[test]
+fn owned_text_shaper_is_send_sync_static_and_matches_text_shaper_bit_for_bit() {
+    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+    assert_send_sync_static::<crate::text::OwnedTextShaper>();
+
+    let fonts = default_latin_font_set();
+    let borrowed = TextShaper::new(&fonts);
+    let mut owned = crate::text::OwnedTextShaper::new(&fonts);
+    let families = ["Instrument Sans"];
+
+    let cases: &[(&str, f32, u16, bool, bool)] = &[
+        ("$150M", 8.0, 400, false, false),
+        ("$150M", 8.0, 700, false, true),
+        ("+$10.5M (37.5%)", 9.5, 500, true, true),
+        ("1,240", 7.0, 600, false, false),
+        ("Alpha\n$200M", 8.5, 500, false, false),
+        ("", 8.0, 400, false, false),
+    ];
+
+    for &(text, size_pt, weight, italic, tnum) in cases {
+        let mut style = sans_run_style(&families, size_pt);
+        style.weight = weight;
+        style.italic = italic;
+        style.tnum = tnum;
+        let (runs, base_style, leading, align) =
+            single_run_spec(text, style, size_pt * 1.2, TextAlign::Start);
+        let spec = ParagraphSpec {
+            base_style,
+            leading,
+            align,
+            runs: &runs,
+        };
+        let expected = borrowed.shape_paragraph(&spec, TextWidthConstraint::Unbounded);
+        let actual = owned.shape_paragraph(&fonts, &spec, TextWidthConstraint::Unbounded);
+        assert_eq!(
+            actual, expected,
+            "OwnedTextShaper must match TextShaper bit-for-bit for {text:?} ({size_pt}pt, w{weight}, italic={italic}, tnum={tnum})"
+        );
+    }
+
+    // Missing-glyph parity on a synthetic subset font lacking `'5'`.
+    let (version, mut tables) = read_sfnt_tables(DEFAULT_LATIN_FONTS[0].bytes);
+    strip_variation_tables(&mut tables);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Subset Sans", "Regular", "SubsetSans-Regular"),
+    ));
+    tables.push((
+        *b"cmap",
+        build_format4_cmap(&[
+            (u16::from(b'$'), 4),
+            (u16::from(b'0'), 5),
+            (u16::from(b'1'), 6),
+        ]),
+    ));
+    let subset_bytes = build_sfnt(version, tables);
+    let mut subset_fonts = FontSet::new();
+    subset_fonts.register(subset_bytes).unwrap();
+    let borrowed_sub = TextShaper::new(&subset_fonts);
+    let mut owned_sub = crate::text::OwnedTextShaper::new(&subset_fonts);
+    let sub_families = ["Subset Sans"];
+    let sub_style = sans_run_style(&sub_families, 8.0);
+    let (runs, base_style, leading, align) =
+        single_run_spec("$150", sub_style, 10.0, TextAlign::Start);
+    let spec = ParagraphSpec {
+        base_style,
+        leading,
+        align,
+        runs: &runs,
+    };
+    let expected = borrowed_sub.shape_paragraph(&spec, TextWidthConstraint::Unbounded);
+    let actual = owned_sub.shape_paragraph(&subset_fonts, &spec, TextWidthConstraint::Unbounded);
+    assert!(!expected.missing_glyphs.is_empty());
+    assert_eq!(actual, expected);
+}

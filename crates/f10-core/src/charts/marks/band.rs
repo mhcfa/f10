@@ -13,13 +13,12 @@ use crate::charts::marks::{
     BandMark, BandSpan, DEFAULT_BAND_OPACITY, OverlayMarksOutcome, resolve_band_color,
     scale_rgba_alpha,
 };
-use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartTextAnchor, ChartTextBaseline,
     LabeledRect, TextBoxMetrics, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{Rgba, StrokeStyle};
 
 const BAND_EDGE_WIDTH_REGULAR_PT: f64 = 0.75;
@@ -552,6 +551,8 @@ pub(super) fn render_band_inline_labels(
             InlineLabelRequest {
                 mark_index: pending.mark_index,
                 text: pending.text,
+                #[cfg(any(feature = "raster", test))]
+                numeric: None,
                 color: InlineLabelColor::Fixed(pending.color),
                 weight: MARK_LABEL_WEIGHT,
                 tnum: false,

@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
@@ -38,6 +41,399 @@ import {
 } from "../src/errors.js";
 import type { DocumentSpec } from "../src/spec.js";
 
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+
+const RUST_CHAR_LITERAL_RE =
+  /^'(?:[^'\\\r\n]|\\(?:['"\\nrt0]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}))'/;
+
+function isRustIdentChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+}
+
+/**
+ * Matches a Rust raw string literal (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#`) starting at
+ * `index`. Returns the index immediately after the closing quote + hashes, or `-1` if no raw
+ * string starts here.
+ */
+function matchRustRawStringEnd(source: string, index: number): number {
+  let cursor = index;
+  if ((source[cursor] === "b" || source[cursor] === "c") && source[cursor + 1] === "r") {
+    if (isRustIdentChar(source[cursor - 1])) {
+      return -1;
+    }
+    cursor += 2;
+  } else if (source[cursor] === "r") {
+    if (isRustIdentChar(source[cursor - 1])) {
+      return -1;
+    }
+    cursor += 1;
+  } else {
+    return -1;
+  }
+
+  let hashes = 0;
+  while (source[cursor] === "#") {
+    hashes += 1;
+    cursor += 1;
+  }
+  if (source[cursor] !== '"') {
+    return -1;
+  }
+  cursor += 1;
+
+  const closing = `"${"#".repeat(hashes)}`;
+  const endIdx = source.indexOf(closing, cursor);
+  if (endIdx === -1) {
+    throw new Error(`unterminated Rust raw string literal at offset ${index}`);
+  }
+  return endIdx + closing.length;
+}
+
+/**
+ * Matches a standard double-quoted Rust string literal starting at `index` (`source[index] === '"'`),
+ * returning the index immediately after the closing quote.
+ */
+function matchRustStringEnd(source: string, index: number): number {
+  let cursor = index + 1;
+  while (cursor < source.length) {
+    const ch = source[cursor];
+    if (ch === "\\") {
+      cursor += 2;
+      continue;
+    }
+    if (ch === '"') {
+      return cursor + 1;
+    }
+    cursor += 1;
+  }
+  throw new Error(`unterminated Rust string literal at offset ${index}`);
+}
+
+/**
+ * Strips `//` line comments and nested `/* ... *\/` block comments outside Rust string and char
+ * literals so comment text cannot desynchronize brace or arm parsing.
+ */
+function stripRustComments(source: string): string {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const rawEnd = matchRustRawStringEnd(source, i);
+    if (rawEnd !== -1) {
+      out += source.slice(i, rawEnd);
+      i = rawEnd;
+      continue;
+    }
+    const ch = source[i];
+    if (ch === '"') {
+      const end = matchRustStringEnd(source, i);
+      out += source.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === "'") {
+      const charMatch = RUST_CHAR_LITERAL_RE.exec(source.slice(i));
+      if (charMatch !== null) {
+        out += charMatch[0];
+        i += charMatch[0].length;
+        continue;
+      }
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      i += 2;
+      while (i < source.length && source[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      let depth = 1;
+      i += 2;
+      while (i < source.length && depth > 0) {
+        if (source[i] === "/" && source[i + 1] === "*") {
+          depth += 1;
+          i += 2;
+        } else if (source[i] === "*" && source[i + 1] === "/") {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      if (depth !== 0) {
+        throw new Error("unterminated Rust block comment");
+      }
+      out += " ";
+      continue;
+    }
+    out += ch ?? "";
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Replaces the interiors of Rust string, raw-string, and char literals with spaces while
+ * preserving exact UTF-16 code-unit offsets so regex header scans (`pub enum`, `impl`, `as_str`)
+ * never match tokens inside literals.
+ */
+function maskRustLiteralInteriors(source: string): string {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const rawEnd = matchRustRawStringEnd(source, i);
+    if (rawEnd !== -1) {
+      const openQuote = source.indexOf('"', i);
+      const prefixLen = source[i] === "b" || source[i] === "c" ? 2 : 1;
+      const hashes = openQuote - i - prefixLen;
+      const closeQuote = rawEnd - hashes - 1;
+      out +=
+        source.slice(i, openQuote + 1) +
+        " ".repeat(closeQuote - (openQuote + 1)) +
+        source.slice(closeQuote, rawEnd);
+      i = rawEnd;
+      continue;
+    }
+    const ch = source[i];
+    if (ch === '"') {
+      const end = matchRustStringEnd(source, i);
+      out += `"${" ".repeat(end - i - 2)}"`;
+      i = end;
+      continue;
+    }
+    if (ch === "'") {
+      const charMatch = RUST_CHAR_LITERAL_RE.exec(source.slice(i));
+      if (charMatch !== null) {
+        const len = charMatch[0].length;
+        out += `'${" ".repeat(len - 2)}'`;
+        i += len;
+        continue;
+      }
+    }
+    out += ch ?? "";
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Finds the matching `}` for an opening `{` at `openBraceIdx` in comment-stripped Rust source,
+ * skipping over string, raw-string, and char literals.
+ */
+function findMatchingBrace(source: string, openBraceIdx: number): number {
+  if (source[openBraceIdx] !== "{") {
+    throw new Error(`expected '{' at offset ${openBraceIdx}`);
+  }
+  let depth = 1;
+  let i = openBraceIdx + 1;
+  while (i < source.length) {
+    const rawEnd = matchRustRawStringEnd(source, i);
+    if (rawEnd !== -1) {
+      i = rawEnd;
+      continue;
+    }
+    const ch = source[i];
+    if (ch === '"') {
+      i = matchRustStringEnd(source, i);
+      continue;
+    }
+    if (ch === "'") {
+      const charMatch = RUST_CHAR_LITERAL_RE.exec(source.slice(i));
+      if (charMatch !== null) {
+        i += charMatch[0].length;
+        continue;
+      }
+    }
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+    i += 1;
+  }
+  throw new Error(`unmatched '{' starting at offset ${openBraceIdx}`);
+}
+
+function splitTopLevelCommas(body: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let i = 0;
+
+  while (i < body.length) {
+    const rawEnd = matchRustRawStringEnd(body, i);
+    if (rawEnd !== -1) {
+      i = rawEnd;
+      continue;
+    }
+    const ch = body[i];
+    if (ch === '"') {
+      i = matchRustStringEnd(body, i);
+      continue;
+    }
+    if (ch === "'") {
+      const charMatch = RUST_CHAR_LITERAL_RE.exec(body.slice(i));
+      if (charMatch !== null) {
+        i += charMatch[0].length;
+        continue;
+      }
+    }
+    if (ch === "{") {
+      braceDepth += 1;
+    } else if (ch === "}") {
+      braceDepth -= 1;
+    } else if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      parenDepth -= 1;
+    } else if (ch === "[") {
+      bracketDepth += 1;
+    } else if (ch === "]") {
+      bracketDepth -= 1;
+    } else if (ch === "," && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+    i += 1;
+  }
+  parts.push(body.slice(start));
+  return parts;
+}
+
+/**
+ * Parses `pub enum <enumName>` and `impl <enumName> { pub const fn as_str(self) -> &'static str }`
+ * directly from Rust source, asserting strict 1:1 variant-order parity and rejecting wildcards
+ * or unexpected match arm syntax.
+ */
+function extractRustEnumAsStrCodes(source: string, enumName: string): readonly string[] {
+  const stripped = stripRustComments(source);
+  const masked = maskRustLiteralInteriors(stripped);
+
+  const enumRe = new RegExp(`\\bpub\\s+enum\\s+${enumName}\\s*\\{`, "g");
+  const enumMatches = [...masked.matchAll(enumRe)];
+  if (enumMatches.length !== 1) {
+    throw new Error(
+      `expected exactly 1 \`pub enum ${enumName}\` declaration, found ${enumMatches.length}`,
+    );
+  }
+  const enumMatch = enumMatches[0];
+  if (enumMatch === undefined || enumMatch.index === undefined) {
+    throw new Error(`missing match offset for \`pub enum ${enumName}\``);
+  }
+  const enumOpenBrace = enumMatch.index + enumMatch[0].length - 1;
+  const enumCloseBrace = findMatchingBrace(stripped, enumOpenBrace);
+  const enumBody = stripped.slice(enumOpenBrace + 1, enumCloseBrace);
+
+  const enumVariants: string[] = [];
+  for (const rawItem of splitTopLevelCommas(enumBody)) {
+    const cleaned = rawItem.replace(/#\[[^\]]*\]/g, "").trim();
+    if (cleaned.length === 0) {
+      continue;
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(cleaned)) {
+      throw new Error(`unexpected variant syntax in \`pub enum ${enumName}\`: ${cleaned}`);
+    }
+    enumVariants.push(cleaned);
+  }
+  if (enumVariants.length === 0) {
+    throw new Error(`\`pub enum ${enumName}\` declares zero variants`);
+  }
+
+  const implRe = new RegExp(`\\bimpl\\s+${enumName}\\s*\\{`, "g");
+  const asStrRe = /\bpub\s+const\s+fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&\s*'static\s+str\s*\{/g;
+  const asStrBodies: string[] = [];
+
+  for (const implMatch of masked.matchAll(implRe)) {
+    if (implMatch.index === undefined) {
+      continue;
+    }
+    const implOpenBrace = implMatch.index + implMatch[0].length - 1;
+    const implCloseBrace = findMatchingBrace(stripped, implOpenBrace);
+    const implBody = stripped.slice(implOpenBrace + 1, implCloseBrace);
+    const maskedImplBody = masked.slice(implOpenBrace + 1, implCloseBrace);
+
+    for (const fnMatch of maskedImplBody.matchAll(asStrRe)) {
+      if (fnMatch.index === undefined) {
+        continue;
+      }
+      const fnOpenBrace = fnMatch.index + fnMatch[0].length - 1;
+      const fnCloseBrace = findMatchingBrace(implBody, fnOpenBrace);
+      asStrBodies.push(implBody.slice(fnOpenBrace + 1, fnCloseBrace));
+    }
+  }
+
+  if (asStrBodies.length !== 1) {
+    throw new Error(
+      `expected exactly 1 \`${enumName}::as_str\` implementation, found ${asStrBodies.length}`,
+    );
+  }
+  const fnBody = asStrBodies[0]?.trim() ?? "";
+  const matchHeader = /^match\s+self\s*\{/.exec(fnBody);
+  if (matchHeader === null) {
+    throw new Error(`\`${enumName}::as_str\` body must consist strictly of \`match self { ... }\``);
+  }
+  const matchOpenBrace = matchHeader[0].length - 1;
+  const matchCloseBrace = findMatchingBrace(fnBody, matchOpenBrace);
+  if (fnBody.slice(matchCloseBrace + 1).trim().length !== 0) {
+    throw new Error(`unexpected trailing tokens after \`match self\` in \`${enumName}::as_str\``);
+  }
+  const matchBody = fnBody.slice(matchOpenBrace + 1, matchCloseBrace);
+
+  const armRe = new RegExp(
+    `^(?:Self|${enumName})::([A-Za-z_][A-Za-z0-9_]*)\\s*=>\\s*"([^"\\\\]+)"$`,
+  );
+  const parsedVariants: string[] = [];
+  const parsedCodes: string[] = [];
+  const seenVariants = new Set<string>();
+
+  for (const rawArm of splitTopLevelCommas(matchBody)) {
+    const arm = rawArm.trim();
+    if (arm.length === 0) {
+      continue;
+    }
+    if (/^_\s*=>/.test(arm)) {
+      throw new Error(`wildcard match arm is forbidden in \`${enumName}::as_str\`: ${arm}`);
+    }
+    const armMatch = armRe.exec(arm);
+    if (armMatch === null) {
+      throw new Error(`unexpected match arm syntax in \`${enumName}::as_str\`: ${arm}`);
+    }
+    const variant = armMatch[1];
+    const wireCode = armMatch[2];
+    if (variant === undefined || wireCode === undefined) {
+      throw new Error(`failed to parse match arm in \`${enumName}::as_str\`: ${arm}`);
+    }
+    if (seenVariants.has(variant)) {
+      throw new Error(`duplicate variant \`${variant}\` in \`${enumName}::as_str\``);
+    }
+    seenVariants.add(variant);
+    parsedVariants.push(variant);
+    parsedCodes.push(wireCode);
+  }
+
+  const enumSet = new Set(enumVariants);
+  const missing = enumVariants.filter((v) => !seenVariants.has(v));
+  const extra = parsedVariants.filter((v) => !enumSet.has(v));
+  if (missing.length > 0 || extra.length > 0) {
+    throw new Error(
+      `\`${enumName}::as_str\` variants do not match \`pub enum ${enumName}\` (missing: [${missing.join(", ")}], extra: [${extra.join(", ")}])`,
+    );
+  }
+  for (let i = 0; i < enumVariants.length; i += 1) {
+    if (parsedVariants[i] !== enumVariants[i]) {
+      throw new Error(
+        `\`${enumName}::as_str\` variant order mismatch at index ${i}: expected \`${enumVariants[i]}\`, got \`${parsedVariants[i]}\``,
+      );
+    }
+  }
+
+  return parsedCodes;
+}
+
 function minimalSpec(): DocumentSpec {
   return {
     defaultPageSize: { width: 960, height: 540 },
@@ -63,54 +459,13 @@ function minimalSpec(): DocumentSpec {
 }
 
 describe("errors contract", () => {
-  it("enumerates all 43 f10-core ErrorCode variants plus 4 runtime lifecycle codes in exact order", () => {
-    expect(CORE_ERROR_CODES).toHaveLength(43);
-    expect(new Set(CORE_ERROR_CODES).size).toBe(43);
-    expect(CORE_ERROR_CODES).toEqual([
-      "INVALID_GEOMETRY",
-      "EMPTY_FONT_DATA",
-      "INVALID_FONT",
-      "FONT_REGISTRY_CAPACITY_EXCEEDED",
-      "INVALID_JSON",
-      "EMPTY_DOCUMENT",
-      "DUPLICATE_PAGE_ID",
-      "CONTROL_CHARACTER",
-      "INVALID_IDENTIFIER",
-      "INVALID_COLOR",
-      "INVALID_VALUE",
-      "UNKNOWN_THEME",
-      "UNKNOWN_COLOR_TOKEN",
-      "UNKNOWN_FONT_ROLE",
-      "UNKNOWN_FONT_FAMILY",
-      "UNKNOWN_TEXT_STYLE",
-      "UNKNOWN_TABLE_STYLE",
-      "UNKNOWN_PAGE_REF",
-      "UNKNOWN_IMAGE_ASSET",
-      "INVALID_IMAGE_ASSET",
-      "INVALID_BOX_SIZING",
-      "INVALID_BOX_STROKE",
-      "INVALID_GRID",
-      "INVALID_TABLE",
-      "TABLE_FILL_CONFLICT",
-      "NESTED_INLINE",
-      "INVALID_LINK_URL",
-      "NODE_CAPACITY_EXCEEDED",
-      "EMIT_BLOCKED",
-      "PDF_EMIT_FAILED",
-      "PPTX_EMIT_FAILED",
-      "INVALID_PPTX_OPTIONS",
-      "INVALID_PAGE_SELECTOR",
-      "MISSING_CHART_THEME",
-      "INVALID_CHART",
-      "DUPLICATE_ANCHOR",
-      "UNKNOWN_ANCHOR",
-      "INVALID_DIAGRAM",
-      "DUPLICATE_NODE_ID",
-      "RASTER_EMIT_FAILED",
-      "INVALID_RASTER_OPTIONS",
-      "INVALID_FRAME_STATE",
-      "DUPLICATE_SPAN_ID",
-    ]);
+  it("matches every f10-core ErrorCode::as_str variant in exact order plus 4 runtime lifecycle codes", () => {
+    const errorRs = readFileSync(resolve(REPO_ROOT, "crates/f10-core/src/error.rs"), "utf8");
+    const rustCoreErrorCodes = extractRustEnumAsStrCodes(errorRs, "ErrorCode");
+
+    expect(rustCoreErrorCodes.length).toBeGreaterThan(0);
+    expect(new Set(CORE_ERROR_CODES).size).toBe(CORE_ERROR_CODES.length);
+    expect(CORE_ERROR_CODES).toEqual(rustCoreErrorCodes);
 
     expect(RUNTIME_ERROR_CODES).toEqual([
       "NOT_INITIALIZED",
@@ -119,9 +474,8 @@ describe("errors contract", () => {
       "HANDLE_DISPOSED",
     ]);
 
-    expect(ERROR_CODES).toHaveLength(47);
-    expect(new Set(ERROR_CODES).size).toBe(47);
-    expect(ERROR_CODES).toEqual([...CORE_ERROR_CODES, ...RUNTIME_ERROR_CODES]);
+    expect(new Set(ERROR_CODES).size).toBe(ERROR_CODES.length);
+    expect(ERROR_CODES).toEqual([...rustCoreErrorCodes, ...RUNTIME_ERROR_CODES]);
 
     for (const code of CORE_ERROR_CODES) {
       expect(isCoreErrorCode(code)).toBe(true);
@@ -326,17 +680,16 @@ describe("errors contract", () => {
 });
 
 describe("diagnostics & audit wire contracts", () => {
-  it("enumerates all 8 closed Pass 3 diagnostic codes matching f10-core 1:1", () => {
-    expect(DIAGNOSTIC_CODES).toEqual([
-      "OVERFLOW",
-      "UNBOUNDED_SIZE",
-      "GRID_COLLISION",
-      "GRID_OUT_OF_BOUNDS",
-      "MISSING_GLYPH",
-      "CHART_TOO_SMALL",
-      "CHART_LABEL_COLLISION",
-      "CONNECTOR_COLLISION",
-    ]);
+  it("matches every f10-core DiagnosticCode::as_str variant in exact order", () => {
+    const diagnosticRs = readFileSync(
+      resolve(REPO_ROOT, "crates/f10-core/src/diagnostic.rs"),
+      "utf8",
+    );
+    const rustDiagnosticCodes = extractRustEnumAsStrCodes(diagnosticRs, "DiagnosticCode");
+
+    expect(rustDiagnosticCodes.length).toBeGreaterThan(0);
+    expect(new Set(DIAGNOSTIC_CODES).size).toBe(DIAGNOSTIC_CODES.length);
+    expect(DIAGNOSTIC_CODES).toEqual(rustDiagnosticCodes);
 
     for (const code of DIAGNOSTIC_CODES) {
       expect(isDiagnosticCode(code)).toBe(true);
@@ -356,6 +709,184 @@ describe("diagnostics & audit wire contracts", () => {
     };
 
     expect(coreDiag.code).toBe("OVERFLOW");
+  });
+
+  it("self-tests Rust enum/as_str extractor against rustfmt wraps, string/comment edge cases, and malformed inputs", () => {
+    const complexValidSource = `
+      // Comment containing { braces } and "quotes" and /* nested
+      pub enum OtherCode {
+        First,
+      }
+      impl OtherCode {
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::First => "FIRST",
+          }
+        }
+      }
+
+      pub enum SampleCode {
+        Alpha,
+        VeryLongBetaVariant,
+      }
+
+      impl SampleCode {
+        pub const fn helper(&self) -> &'static str {
+          // URL inside string literal with braces and // comment markers must not break brace matching
+          let _url = "https://example.com/{not-a-brace}//keep/*keep*/";
+          let _ch = '}';
+          let _raw = r#"{"a": 1} // raw"#;
+          "ok"
+        }
+      }
+
+      impl SampleCode {
+        /* outer /* nested { block } comment */ still comment */
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::Alpha => "ALPHA",
+            Self::VeryLongBetaVariant =>
+              "VERY_LONG_BETA_VARIANT",
+          }
+        }
+      }
+    `;
+    expect(extractRustEnumAsStrCodes(complexValidSource, "SampleCode")).toEqual([
+      "ALPHA",
+      "VERY_LONG_BETA_VARIANT",
+    ]);
+
+    // String, raw-string, and char literals containing dummy `pub enum` / `impl` / `as_str` headers
+    // must be ignored when scanning headers while keeping real `as_str` match body strings intact.
+    const sourceWithDummyHeadersInLiterals = `
+      const DUMMY_IMPL: &str = "impl ErrorCode { pub fn as_str() {} }";
+      const DUMMY_ENUM: &str = "pub enum ErrorCode { Fake }";
+      const DUMMY_RAW: &str = r#"
+        pub enum ErrorCode { FakeRaw }
+        impl ErrorCode {
+          pub const fn as_str(self) -> &'static str {
+            match self {
+              Self::FakeRaw => "FAKE_RAW",
+            }
+          }
+        }
+      "#;
+      const DUMMY_CHAR: char = '{';
+
+      pub enum ErrorCode {
+        Alpha,
+        Beta,
+      }
+
+      impl ErrorCode {
+        pub const fn helper(&self) -> &'static str {
+          let _fake = "pub const fn as_str(self) -> &'static str { match self {} }";
+          "ok"
+        }
+      }
+
+      impl ErrorCode {
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::Alpha => "ALPHA",
+            Self::Beta => "BETA",
+          }
+        }
+      }
+    `;
+    expect(extractRustEnumAsStrCodes(sourceWithDummyHeadersInLiterals, "ErrorCode")).toEqual([
+      "ALPHA",
+      "BETA",
+    ]);
+
+    // Missing variant in match.
+    const missingVariant = `
+      pub enum SampleCode { Alpha, Beta }
+      impl SampleCode {
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::Alpha => "ALPHA",
+          }
+        }
+      }
+    `;
+    expect(() => extractRustEnumAsStrCodes(missingVariant, "SampleCode")).toThrow(
+      /missing: \[Beta\]/,
+    );
+
+    // Reordered variants between pub enum and as_str match.
+    const reorderedVariants = `
+      pub enum SampleCode { Alpha, Beta }
+      impl SampleCode {
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::Beta => "BETA",
+            Self::Alpha => "ALPHA",
+          }
+        }
+      }
+    `;
+    expect(() => extractRustEnumAsStrCodes(reorderedVariants, "SampleCode")).toThrow(
+      /variant order mismatch/,
+    );
+
+    // Wildcard `_ =>` arm rejected.
+    const wildcardArm = `
+      pub enum SampleCode { Alpha, Beta }
+      impl SampleCode {
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::Alpha => "ALPHA",
+            _ => "BETA",
+          }
+        }
+      }
+    `;
+    expect(() => extractRustEnumAsStrCodes(wildcardArm, "SampleCode")).toThrow(
+      /wildcard match arm is forbidden/,
+    );
+
+    // Unexpected arm syntax (or-pattern, non-literal RHS, extra variant).
+    const orPatternArm = `
+      pub enum SampleCode { Alpha, Beta }
+      impl SampleCode {
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::Alpha | Self::Beta => "ALPHA",
+          }
+        }
+      }
+    `;
+    expect(() => extractRustEnumAsStrCodes(orPatternArm, "SampleCode")).toThrow(
+      /unexpected match arm syntax/,
+    );
+
+    const nonLiteralRhs = `
+      pub enum SampleCode { Alpha }
+      impl SampleCode {
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::Alpha => ALPHA_CONST,
+          }
+        }
+      }
+    `;
+    expect(() => extractRustEnumAsStrCodes(nonLiteralRhs, "SampleCode")).toThrow(
+      /unexpected match arm syntax/,
+    );
+
+    const extraVariant = `
+      pub enum SampleCode { Alpha }
+      impl SampleCode {
+        pub const fn as_str(self) -> &'static str {
+          match self {
+            Self::Alpha => "ALPHA",
+            Self::Ghost => "GHOST",
+          }
+        }
+      }
+    `;
+    expect(() => extractRustEnumAsStrCodes(extraVariant, "SampleCode")).toThrow(/extra: \[Ghost\]/);
   });
 
   it("models audit wire types 1:1 with f10-core and f10-wasm", () => {

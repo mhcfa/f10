@@ -24,10 +24,11 @@ use crate::charts::marks::{
     resolve_point_marker_color, resolve_reference_line_color, validate_band_opacity,
     validate_mark_finite_f64, validate_mark_label_and_placement, validate_numeric_band_span,
 };
-use crate::charts::scales::{NumericScale, normalize_f64_zero, validate_multiline_chart_text};
+use crate::charts::scales::{NumericScale, validate_multiline_chart_text};
 use crate::charts::scene::{ChartClipState, ChartError, ChartMarkerShape, LabeledRect};
+use crate::charts::tag::ChartMarkKind;
 use crate::charts::theme::ChartTheme;
-use crate::geometry::Pt;
+use crate::geometry::{Pt, normalize_f64_zero};
 use crate::spec::{
     CalloutLeaderStyle, CalloutPointer, CalloutStyle, MarkLabelPlacement, NumericScaleKind, Rgba,
     StrokeStyle, XyAxis,
@@ -92,6 +93,26 @@ pub enum XyChartMark {
     Band(XyBandMark),
     PointMarker(XyPointMarkerMark),
     Callout(XyCalloutMark),
+}
+
+impl XyChartMark {
+    pub(crate) const fn kind(&self) -> ChartMarkKind {
+        match self {
+            Self::ReferenceLine(_) => ChartMarkKind::ReferenceLine,
+            Self::Band(_) => ChartMarkKind::Band,
+            Self::PointMarker(_) => ChartMarkKind::PointMarker,
+            Self::Callout(_) => ChartMarkKind::Callout,
+        }
+    }
+
+    pub(crate) fn label(&self) -> Option<&str> {
+        match self {
+            Self::ReferenceLine(m) => m.label.as_deref(),
+            Self::Band(m) => m.label.as_deref(),
+            Self::PointMarker(m) => m.label.as_deref(),
+            Self::Callout(m) => Some(m.text.as_str()),
+        }
+    }
 }
 
 /// Independent X and Y axis limit kinds controlling explicit-limit `ChartClipState::Clipped`.

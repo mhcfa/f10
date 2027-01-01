@@ -944,17 +944,75 @@ describe("assertFiniteDocumentSpec & serializeDocumentSpec", () => {
     expect(jsonFromFrozen).toBe(JSON.stringify(assertFiniteDocumentSpec(frozenSpec)));
     expect(Object.is(sharedBox.radius, -0)).toBe(true);
 
-    // Dense array with explicit `undefined` serializes to `null` identically across both paths.
+    // Dense array with explicit `undefined` fails at exact index astPath in both assertFiniteDocumentSpec and serializeDocumentSpec.
     const denseUndefDoc = {
       ...baseDoc(),
       pages: [{ type: "page", root: { type: "box", extra: [1, undefined, -0] } }],
     };
-    const denseJson: unknown = Reflect.apply(serializeDocumentSpec, undefined, [denseUndefDoc]);
-    const denseCloned: unknown = Reflect.apply(assertFiniteDocumentSpec, undefined, [
-      denseUndefDoc,
-    ]);
-    expect(denseJson).toBe(JSON.stringify(denseCloned));
-    expect(denseJson).toContain('"extra":[1,null,0]');
+    const denseErr1 = expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [denseUndefDoc]),
+      "pages[0].root.extra[1]",
+    );
+    expect(denseErr1.message).toContain("undefined array elements are not allowed");
+    const denseErr2 = expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [denseUndefDoc]),
+      "pages[0].root.extra[1]",
+    );
+    expect(denseErr2.message).toContain("undefined array elements are not allowed");
+
+    // Explicit `null` array elements remain accepted (e.g. nullable chart series gaps), while `undefined` fails.
+    const nullableSeriesDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "multiScenarioLines",
+        categories: ["Q1", "Q2", "Q3"],
+        series: [{ name: "Actual", values: [10, null, 30] }],
+      },
+    });
+    expect(serializeDocumentSpec(nullableSeriesDoc)).toContain('"values":[10,null,30]');
+    const undefSeriesDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Actual", values: [10, undefined, 30] }],
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [undefSeriesDoc]),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [undefSeriesDoc]),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+
+    // Array element getters evaluate strictly once per validation walk (plus once in JSON.stringify during serializeDocumentSpec).
+    let getterReads = 0;
+    const getterArr: unknown[] = [1];
+    Object.defineProperty(getterArr, 1, {
+      enumerable: true,
+      get(): number {
+        getterReads += 1;
+        return 42;
+      },
+    });
+    const getterDoc = {
+      ...baseDoc(),
+      pages: [{ type: "page", root: { type: "box", extra: getterArr } }],
+    };
+    Reflect.apply(assertFiniteDocumentSpec, undefined, [getterDoc]);
+    expect(getterReads).toBe(1);
+    Reflect.apply(serializeDocumentSpec, undefined, [getterDoc]);
+    expect(getterReads).toBe(3);
 
     // Sparse array holes fail at exact index astPath in both assertFiniteDocumentSpec and serializeDocumentSpec.
     const sparseArr: unknown[] = [];

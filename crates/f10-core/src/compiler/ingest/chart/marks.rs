@@ -3,8 +3,8 @@
 use super::common::{
     ExplicitLimInputs, check_auto_domain_and_ticks, check_formatted_value, validate_explicit_lim,
     validate_finite_f64, validate_marker_placement, validate_multiline_non_blank_text,
-    validate_non_blank_text, validate_optional_color_spec, validate_optional_non_blank_text,
-    validate_optional_value_fmt, validate_slot_index,
+    validate_non_blank_text, validate_optional_non_blank_text, validate_optional_value_fmt,
+    validate_slot_index,
 };
 use super::{
     ValidatedBandMark, ValidatedBandSpan, ValidatedCalloutMark, ValidatedCategoryLineMark,
@@ -12,7 +12,9 @@ use super::{
     ValidatedLineOverlayMark, ValidatedPointMarkerMark, ValidatedReferenceLineMark,
 };
 use crate::charts::{ChartOrientation, ValueDomainMode};
-use crate::compiler::ingest::validate::{ActiveTheme, validate_unit_interval};
+use crate::compiler::ingest::validate::{
+    ActiveTheme, validate_optional_color_spec, validate_unit_interval,
+};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{

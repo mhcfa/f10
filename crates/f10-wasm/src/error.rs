@@ -37,6 +37,17 @@ impl WasmErrorPayload {
         }
     }
 
+    pub(crate) fn invalid_blob_index(index: f64) -> Self {
+        Self {
+            code: ErrorCode::InvalidValue,
+            ast_path: None,
+            message: format!(
+                "invalid font blob index `{index}`: expected non-negative integer <= {}",
+                u32::MAX
+            ),
+        }
+    }
+
     pub(crate) fn json_serialization_failed(context: &str, err: &serde_json::Error) -> Self {
         Self {
             code: ErrorCode::InvalidJson,
@@ -164,6 +175,11 @@ mod tests {
         assert_eq!(bytes_err.code, ErrorCode::InvalidValue);
         assert_eq!(bytes_err.ast_path, None);
         assert!(bytes_err.message.contains("Uint8Array"));
+
+        let index_err = WasmErrorPayload::invalid_blob_index(-1.0);
+        assert_eq!(index_err.code, ErrorCode::InvalidValue);
+        assert_eq!(index_err.ast_path, None);
+        assert!(index_err.message.contains("-1"));
     }
 
     #[test]

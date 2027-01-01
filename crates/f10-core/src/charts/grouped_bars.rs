@@ -8,9 +8,9 @@ use crate::charts::bars::{
     ValueLabelMode, VerticalBarLabel, VerticalBarRect, VerticalLabelPads, VerticalPlotBounds,
     VerticalPremeasureArgs, apply_vertical_bar_frame_pads, box_legend_entries,
     compute_bar_label_headroom, compute_cluster_slot_layout, emit_vertical_bar_label,
-    has_multiline_override, premeasure_inside_bar_labels, premeasure_vertical_bar_labels,
-    prepare_bar_series, resolve_bar_label, resolve_override_or_format,
-    try_emit_inside_bar_value_label, value_label_placement,
+    format_bare_numeric_label, has_multiline_override, premeasure_inside_bar_labels,
+    premeasure_vertical_bar_labels, prepare_bar_series, resolve_bar_label,
+    resolve_override_or_format, try_emit_inside_bar_value_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation, ValueDomainMode,
@@ -29,7 +29,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartTarget};
 use crate::charts::theme::ChartTheme;
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::Pt;
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
@@ -175,10 +175,16 @@ pub fn render_grouped_bars(
                             let &val = s.values.get(c_idx)?;
                             Some((|| {
                                 Ok(PremeasureLabelEntry {
-                                    text: resolve_override_or_format(
+                                    label: resolve_override_or_format(
                                         s.value_labels.as_deref(),
                                         c_idx,
-                                        || Ok(format_number(val, value_fmt)?),
+                                        || {
+                                            format_bare_numeric_label(
+                                                val,
+                                                value_fmt,
+                                                NumericSignMode::Standard,
+                                            )
+                                        },
                                     )?,
                                     anchor_val: val,
                                     placement: value_label_placement(val, baseline_val),
@@ -220,10 +226,16 @@ pub fn render_grouped_bars(
                                     category_index: c_idx,
                                     series_index: Some(s_idx),
                                     span: (val != 0.0).then_some((val.min(0.0), val.max(0.0))),
-                                    text: resolve_override_or_format(
+                                    label: resolve_override_or_format(
                                         s.value_labels.as_deref(),
                                         c_idx,
-                                        || Ok(format_number(val, value_fmt)?),
+                                        || {
+                                            format_bare_numeric_label(
+                                                val,
+                                                value_fmt,
+                                                NumericSignMode::Standard,
+                                            )
+                                        },
                                     )?,
                                     anchor_val: val,
                                     side: InsideBarProbeSide::Vertical(value_label_placement(
@@ -368,7 +380,11 @@ pub fn render_grouped_bars(
                             cache_idx.and_then(|i| premeasured_labels.get(i)),
                             || {
                                 resolve_override_or_format(s.value_labels.as_deref(), c_idx, || {
-                                    Ok(format_number(val, spec.value_fmt.as_ref())?)
+                                    format_bare_numeric_label(
+                                        val,
+                                        spec.value_fmt.as_ref(),
+                                        NumericSignMode::Standard,
+                                    )
                                 })
                             },
                             ctx,

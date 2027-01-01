@@ -5,17 +5,23 @@
  * run-length deduplication.
  */
 
-import type { ChartPreset } from "../../audit.js";
+import type { ChartPreset, Rect } from "../../audit.js";
 import { F10Error } from "../../errors.js";
 import { easeInOutCubic, normalizeZero } from "../easing.js";
 import {
   actionResolvedTargets,
+  assertExhaustive,
+  computeRectsUnion,
   frameTargetKey,
   frameTargetsOverlapForEntrance,
   resolveStoryboard,
 } from "../resolver/index.js";
-import type { ResolvedActionEntry, ResolvedStoryboardResult } from "../resolver/index.js";
-import type { EmphasisBox, EmphasisStyle, FrameTarget, TransitionSpec } from "../runtime.js";
+import type {
+  ResolvedActionEntry,
+  ResolvedStoryboardResult,
+  ResolvedTargetResult,
+} from "../resolver/index.js";
+import type { EmphasisBox, FrameTarget, TransitionSpec } from "../runtime.js";
 import {
   DEFAULT_ATTENTION_RAMP_IN_SEC,
   DEFAULT_BEAT_PAUSE_SEC,
@@ -28,6 +34,7 @@ import {
   DEFAULT_EMPHASIS_RADIUS,
   DEFAULT_EMPHASIS_STROKE_WIDTH,
   DEFAULT_EMPHASIS_WASH_COLOR,
+  DEFAULT_MORPH_DURATION_SEC,
   DEFAULT_RELEASE_DURATION_SEC,
   DEFAULT_REVEAL_CHART_TIMING,
   DEFAULT_REVEAL_DURATION_SEC,
@@ -46,13 +53,10 @@ import {
 import type {
   AttentionUntil,
   BeatDurationInput,
-  FrameRun,
-  RenderUnit,
+  EmphasisStyle,
   SceneTransitionSpec,
-  SolveVideoTimelineInput,
   SolvedBeat,
   SolvedScene,
-  SolvedVideoTimeline,
   VideoAuditDiagnostic,
   VideoConfig,
 } from "../spec.js";
@@ -61,12 +65,12 @@ import {
   computeReleaseWindow,
   coupleConsecutiveSpotlights,
   coupleSubTargetSpotlightsWithPage,
+  spotlightCutoutCoversNode,
 } from "./attention.js";
 import { compileCameraSegments, computeZoomTargetPose, createCameraViewport } from "./camera.js";
 import { evaluateSceneFrameState, isEmptyFrameState } from "./evaluate.js";
 import {
   TIMING_EPS_SEC,
-  computeUnionRect,
   createWholeSankeyTiming,
   isAutoChartMarkOwned,
   lookupBeatDuration,
@@ -74,7 +78,11 @@ import {
 } from "./types.js";
 import type {
   CompiledSceneEvaluatorData,
+  FrameRun,
   RawZoomAction,
+  RenderUnit,
+  SolveVideoTimelineInput,
+  SolvedVideoTimeline,
   TimedEmphasisAction,
   TimedEntranceRecord,
   TimedPageSpotlightAction,
@@ -92,6 +100,31 @@ function pushToPool(
   const list = map.get(id) ?? [];
   list.push(rawSpot);
   map.set(id, list);
+}
+
+interface SyntheticOwnerPageSpotlight {
+  readonly ownerNodeId: string;
+  readonly spotlight: Omit<TimedPageSpotlightAction, "effectiveRampInSec">;
+}
+
+function timingBoundariesMatch(a: number, b: number): boolean {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) {
+    return a === b;
+  }
+  return Math.abs(a - b) <= TIMING_EPS_SEC;
+}
+
+function resolveZoomTargetsUnionRect(
+  resolvedList: readonly ResolvedTargetResult[],
+): Rect | undefined {
+  const rects: Rect[] = [];
+  for (const rt of resolvedList) {
+    if (rt.rect === undefined) {
+      return undefined;
+    }
+    rects.push(rt.rect);
+  }
+  return computeRectsUnion(rects);
 }
 
 // ---------------------------------------------------------------------------
@@ -141,8 +174,7 @@ export function analyzeResolvedVideoTimeline(
 
   const defaultBeatPause = storyboard.defaults?.beatPauseSec ?? DEFAULT_BEAT_PAUSE_SEC;
   const defaultSceneEndPause = storyboard.defaults?.sceneEndPauseSec ?? DEFAULT_SCENE_END_PAUSE_SEC;
-  const defaultTransitionDur =
-    storyboard.defaults?.transitionDurationSec ?? DEFAULT_TRANSITION_DURATION_SEC;
+  const explicitDefaultTransitionDur = storyboard.defaults?.transitionDurationSec;
   const defaultDimOpacity = storyboard.defaults?.dimOpacity ?? DEFAULT_DIM_OPACITY;
   const defaultReleaseDur = storyboard.defaults?.releaseDurationSec ?? DEFAULT_RELEASE_DURATION_SEC;
   const defaultEmphasisColor = storyboard.defaults?.emphasisColor ?? DEFAULT_EMPHASIS_COLOR;
@@ -168,9 +200,26 @@ export function analyzeResolvedVideoTimeline(
 
     let transitionDurationSec = 0;
     let transitionFrames = 0;
-    if (activeTransition.type !== "cut") {
-      transitionDurationSec = activeTransition.durationSec ?? defaultTransitionDur;
-      transitionFrames = Math.max(1, Math.round(transitionDurationSec * fps));
+    switch (activeTransition.type) {
+      case "cut":
+        break;
+      case "fade":
+      case "slide":
+        transitionDurationSec =
+          activeTransition.durationSec ??
+          explicitDefaultTransitionDur ??
+          DEFAULT_TRANSITION_DURATION_SEC;
+        transitionFrames = Math.max(1, Math.round(transitionDurationSec * fps));
+        break;
+      case "morph":
+        transitionDurationSec =
+          activeTransition.durationSec ??
+          explicitDefaultTransitionDur ??
+          DEFAULT_MORPH_DURATION_SEC;
+        transitionFrames = Math.max(1, Math.round(transitionDurationSec * fps));
+        break;
+      default:
+        assertExhaustive(activeTransition, "SceneTransitionSpec");
     }
 
     const solvedBeats: SolvedBeat[] = [];
@@ -254,7 +303,7 @@ export function analyzeResolvedVideoTimeline(
         continue;
       }
 
-      if (isFinalBeat && activeTransition.type !== "cut" && transitionDurationSec > 0) {
+      if (isFinalBeat && transitionDurationSec > 0) {
         if (pauseAfterSec + TIMING_EPS_SEC < transitionDurationSec) {
           diagnostics.push({
             code: "INVALID_TRANSITION_DURATION",
@@ -272,9 +321,7 @@ export function analyzeResolvedVideoTimeline(
         activeDurationSec === 0 ? 0 : Math.max(1, Math.ceil(activeDurationSec * fps - 1e-9));
       const targetFrames = Math.max(1, Math.round((activeDurationSec + pauseAfterSec) * fps));
       const minEndFrames =
-        isFinalBeat && activeTransition.type !== "cut" && transitionFrames > 0
-          ? activeFrames + transitionFrames
-          : activeFrames;
+        isFinalBeat && transitionFrames > 0 ? activeFrames + transitionFrames : activeFrames;
       const beatFrames = Math.max(minEndFrames, targetFrames);
 
       const startFrame = cursorFrame;
@@ -347,11 +394,7 @@ export function analyzeResolvedVideoTimeline(
       string,
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
-    const tableRowSpotlightsRaw = new Map<
-      string,
-      Omit<TimedSpotlightAction, "effectiveRampInSec">[]
-    >();
-    const tableColSpotlightsRaw = new Map<
+    const tableSpotlightsRaw = new Map<
       string,
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
@@ -365,6 +408,7 @@ export function analyzeResolvedVideoTimeline(
       Omit<TimedSpotlightAction, "effectiveRampInSec">[]
     >();
     const pageSpotlightsRaw: Omit<TimedPageSpotlightAction, "effectiveRampInSec">[] = [];
+    const syntheticPageSpotlightsRaw: SyntheticOwnerPageSpotlight[] = [];
     const emphasisBoxes: TimedEmphasisAction[] = [];
     const rawZooms: RawZoomAction[] = [];
     const pageSize = resolvedPlan.pageTargets?.size;
@@ -802,9 +846,12 @@ export function analyzeResolvedVideoTimeline(
           }
 
           const seenChartTargetKeys = new Set<string>();
+          let hasPageTarget = false;
+          const mixedSubTargetOwnerIds = new Set<string>();
           for (const rt of resolvedList) {
             if (rt.selectorType === "sankeyPath") {
               const ownerNodeId = rt.ownerNode.id;
+              mixedSubTargetOwnerIds.add(ownerNodeId);
               for (const pt of rt.pathTargets) {
                 const targetKey = frameTargetKey(pt);
                 if (seenChartTargetKeys.has(targetKey)) {
@@ -835,6 +882,7 @@ export function analyzeResolvedVideoTimeline(
               rt.selectorType === "span" ||
               rt.selectorType === "svgElement"
             ) {
+              hasPageTarget = true;
               const isSpan = rt.selectorType === "span";
               const region: EmphasisBox["region"] = { type: "target", target: rt.frameTarget };
               const padding =
@@ -892,24 +940,55 @@ export function analyzeResolvedVideoTimeline(
             };
 
             if (rt.selectorType === "diagramAnchor") {
+              mixedSubTargetOwnerIds.add(ownerNodeId);
               pushToPool(diagramAnchorSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (rt.frameTarget.type === "chart") {
+              mixedSubTargetOwnerIds.add(ownerNodeId);
               pushToPool(chartSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (
               rt.frameTarget.type === "tableBodyRow" ||
               rt.frameTarget.type === "tableHeaderRow" ||
-              rt.frameTarget.type === "tableCell"
+              rt.frameTarget.type === "tableCell" ||
+              rt.frameTarget.type === "tableColumn"
             ) {
-              pushToPool(tableRowSpotlightsRaw, ownerNodeId, rawSpot);
-            } else if (rt.frameTarget.type === "tableColumn") {
-              pushToPool(tableColSpotlightsRaw, ownerNodeId, rawSpot);
+              mixedSubTargetOwnerIds.add(ownerNodeId);
+              pushToPool(tableSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (rt.frameTarget.type === "listItem") {
+              mixedSubTargetOwnerIds.add(ownerNodeId);
               pushToPool(listSpotlightsRaw, ownerNodeId, rawSpot);
             } else if (
               rt.frameTarget.type === "diagramConnector" ||
               rt.frameTarget.type === "diagramBusBranch"
             ) {
+              mixedSubTargetOwnerIds.add(ownerNodeId);
               pushToPool(diagramSpotlightsRaw, ownerNodeId, rawSpot);
+            }
+          }
+
+          if (hasPageTarget && mixedSubTargetOwnerIds.size > 0) {
+            for (const ownerNodeId of mixedSubTargetOwnerIds) {
+              const region: EmphasisBox["region"] = {
+                type: "target",
+                target: { type: "node", id: ownerNodeId },
+              };
+              syntheticPageSpotlightsRaw.push({
+                ownerNodeId,
+                spotlight: {
+                  actionIndex: entry.actionIndex,
+                  beatIndex: entry.beatIndex,
+                  cohortKey,
+                  region,
+                  cutoutKey: spotlightCutoutKey(region, 0, 0),
+                  padding: 0,
+                  radius: 0,
+                  dimOpacity,
+                  tStart,
+                  rampInSec,
+                  releaseDurationSec,
+                  relStart,
+                  relEnd,
+                },
+              });
             }
           }
           break;
@@ -1033,7 +1112,7 @@ export function analyzeResolvedVideoTimeline(
 
           if (cameraViewport !== undefined) {
             const subjectRect =
-              resolvedList.length > 0 ? computeUnionRect(resolvedList) : action.rect;
+              resolvedList.length > 0 ? resolveZoomTargetsUnionRect(resolvedList) : action.rect;
             if (subjectRect !== undefined) {
               const targetPose = computeZoomTargetPose(
                 cameraViewport,
@@ -1066,6 +1145,41 @@ export function analyzeResolvedVideoTimeline(
       }
     }
 
+    if (syntheticPageSpotlightsRaw.length > 0) {
+      const explicitPageSpotlights = [...pageSpotlightsRaw];
+      const acceptedSyntheticSpotlights: SyntheticOwnerPageSpotlight[] = [];
+      for (const synth of syntheticPageSpotlightsRaw) {
+        const coveredByExplicit = explicitPageSpotlights.some(
+          (exp) =>
+            exp.cohortKey === synth.spotlight.cohortKey &&
+            timingBoundariesMatch(exp.relStart, synth.spotlight.relStart) &&
+            timingBoundariesMatch(exp.relEnd, synth.spotlight.relEnd) &&
+            spotlightCutoutCoversNode(
+              exp.region,
+              exp.padding,
+              synth.ownerNodeId,
+              resolvedPlan.nodeById,
+              resolvedPlan.spanById,
+            ),
+        );
+        if (coveredByExplicit) {
+          continue;
+        }
+        const duplicateSynthetic = acceptedSyntheticSpotlights.some(
+          (prev) =>
+            prev.ownerNodeId === synth.ownerNodeId &&
+            prev.spotlight.cohortKey === synth.spotlight.cohortKey &&
+            timingBoundariesMatch(prev.spotlight.relStart, synth.spotlight.relStart) &&
+            timingBoundariesMatch(prev.spotlight.relEnd, synth.spotlight.relEnd),
+        );
+        if (duplicateSynthetic) {
+          continue;
+        }
+        acceptedSyntheticSpotlights.push(synth);
+        pageSpotlightsRaw.push(synth.spotlight);
+      }
+    }
+
     const coupledPageSpotlights = coupleConsecutiveSpotlights(pageSpotlightsRaw);
     const coupleMap = (
       raw: Map<string, Omit<TimedSpotlightAction, "effectiveRampInSec">[]>,
@@ -1095,8 +1209,7 @@ export function analyzeResolvedVideoTimeline(
       resolvedPlan,
       entrances,
       chartSpotlightsByNode: coupleMap(chartSpotlightsRaw),
-      tableRowSpotlightsByNode: coupleMap(tableRowSpotlightsRaw),
-      tableColSpotlightsByNode: coupleMap(tableColSpotlightsRaw),
+      tableSpotlightsByNode: coupleMap(tableSpotlightsRaw),
       listSpotlightsByNode: coupleMap(listSpotlightsRaw),
       diagramSpotlightsByNode: coupleMap(diagramSpotlightsRaw),
       diagramAnchorSpotlightsByNode: coupleMap(diagramAnchorSpotlightsRaw),
@@ -1144,20 +1257,40 @@ export function analyzeResolvedVideoTimeline(
     // Cross-page transition frame
     if (sc.transitionFrames > 0 && frame >= sc.transitionStartFrame) {
       const nextData = compiledScenes[sceneIdx + 1];
-      if (nextData === undefined || sc.transition.type === "cut") {
+      if (nextData === undefined) {
         throw new F10Error("INVALID_VALUE", `invalid transition state at frame ${frame}`);
       }
+      let kind: TransitionSpec["kind"];
+      switch (sc.transition.type) {
+        case "cut":
+          throw new F10Error("INVALID_VALUE", `invalid transition state at frame ${frame}`);
+        case "fade":
+          kind = { type: "fade" };
+          break;
+        case "slide":
+          kind = { type: "slide", direction: sc.transition.direction };
+          break;
+        case "morph":
+          kind = {
+            type: "morph",
+            ...(sc.transition.exclude !== undefined && sc.transition.exclude.length > 0
+              ? { exclude: sc.transition.exclude }
+              : {}),
+            ...(sc.transition.pairs !== undefined && sc.transition.pairs.length > 0
+              ? { pairs: sc.transition.pairs }
+              : {}),
+          };
+          break;
+        default:
+          return assertExhaustive(sc.transition, "SceneTransitionSpec");
+      }
+
       const k = frame - sc.transitionStartFrame;
       const u = (k + 1) / (sc.transitionFrames + 1);
       const progress = easeInOutCubic(u);
 
       const fromState = evaluateSceneFrameState(scData, sc.transitionStartSec);
       const toState = evaluateSceneFrameState(nextData, nextData.solvedScene.startSec);
-
-      const kind: TransitionSpec["kind"] =
-        sc.transition.type === "fade"
-          ? { type: "fade" }
-          : { type: "slide", direction: sc.transition.direction };
 
       const transition: TransitionSpec = {
         kind,

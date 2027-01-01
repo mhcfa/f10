@@ -6,11 +6,18 @@ use std::num::NonZeroUsize;
 
 use crate::charts::tag::{ChartGeometryAnchor, ChartTag};
 use crate::diagnostic::{DiagnosticCode, Severity};
-use crate::format::FormatError;
+use crate::format::{
+    FormatError, NumericSignMode, ValueFormatSpec, format_number, format_signed_delta,
+};
+#[cfg(any(feature = "raster", test))]
+use crate::format::{displayed_decimal_places, format_number_max_decimals, lerp_numeric_f64};
 use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, Size};
 pub(crate) use crate::spec::ChartMarkerShape;
 use crate::spec::{NumericScaleKind, Rgba, StrokeStyle, TreemapTiling};
-use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, WrappedLine};
+use crate::text::{
+    FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, WrappedLine,
+    format_missing_glyphs_message,
+};
 
 /// Line-to-line visual gap ratio (`line_gap = 0.20 * font_size`) between consecutive lines
 /// in a multi-line chart text block.
@@ -122,6 +129,354 @@ pub enum ChartTextBaseline {
     Hanging,
 }
 
+/// Finite, `-0.0`-normalized `f64` with bitwise `Eq` and `Hash` (mirrors `ChartAxisBounds`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FiniteF64(f64);
+
+impl FiniteF64 {
+    pub(crate) fn new(value: f64) -> Result<Self, FormatError> {
+        if !value.is_finite() {
+            return Err(FormatError::NonFiniteValue);
+        }
+        Ok(Self(if value == 0.0 { 0.0 } else { value }))
+    }
+
+    pub(crate) const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl PartialEq for FiniteF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for FiniteF64 {}
+
+impl Hash for FiniteF64 {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+/// Single formatted numeric slot capturing exact value, optional format spec, and sign policy.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct NumericSlot {
+    pub(crate) value: FiniteF64,
+    pub(crate) format: Option<ValueFormatSpec>,
+    pub(crate) sign_mode: NumericSignMode,
+}
+
+impl NumericSlot {
+    pub(crate) fn new(
+        value: f64,
+        format: Option<ValueFormatSpec>,
+        sign_mode: NumericSignMode,
+    ) -> Result<Self, FormatError> {
+        Ok(Self {
+            value: FiniteF64::new(value)?,
+            format,
+            sign_mode,
+        })
+    }
+
+    pub(crate) fn format(&self) -> Result<String, FormatError> {
+        match self.sign_mode {
+            NumericSignMode::Standard => format_number(self.value.get(), self.format.as_ref()),
+            NumericSignMode::SignedDelta => {
+                format_signed_delta(self.value.get(), self.format.as_ref())
+            }
+        }
+    }
+
+    #[cfg(any(feature = "raster", test))]
+    fn format_lerped(&self, other: &Self, p: f64) -> Result<String, FormatError> {
+        let dec_a = displayed_decimal_places(self.value.get(), self.format.as_ref())?;
+        let dec_b = displayed_decimal_places(other.value.get(), other.format.as_ref())?;
+        let max_dec = dec_a.max(dec_b);
+        let value = lerp_numeric_f64(self.value.get(), other.value.get(), p);
+        format_number_max_decimals(value, self.format.as_ref(), max_dec, self.sign_mode)
+    }
+}
+
+/// Pass 3 numeric label provenance carried on computed `ChartText` leaves.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ChartNumericText {
+    Single {
+        prefix: String,
+        slot: NumericSlot,
+        suffix: String,
+    },
+    Pair {
+        prefix: String,
+        first: NumericSlot,
+        separator: String,
+        second: NumericSlot,
+        suffix: String,
+    },
+}
+
+impl ChartNumericText {
+    pub(crate) fn single(
+        prefix: String,
+        value: f64,
+        format: Option<ValueFormatSpec>,
+        sign_mode: NumericSignMode,
+        suffix: String,
+    ) -> Result<Self, FormatError> {
+        Ok(Self::Single {
+            prefix,
+            slot: NumericSlot::new(value, format, sign_mode)?,
+            suffix,
+        })
+    }
+
+    pub(crate) fn bare(
+        value: f64,
+        format: Option<ValueFormatSpec>,
+        sign_mode: NumericSignMode,
+    ) -> Result<Self, FormatError> {
+        Self::single(String::new(), value, format, sign_mode, String::new())
+    }
+
+    pub(crate) fn pair(
+        prefix: String,
+        first: NumericSlot,
+        separator: String,
+        second: NumericSlot,
+        suffix: String,
+    ) -> Self {
+        Self::Pair {
+            prefix,
+            first,
+            separator,
+            second,
+            suffix,
+        }
+    }
+
+    pub(crate) fn with_prefix(&self, extra_prefix: &str) -> Self {
+        match self {
+            Self::Single {
+                prefix,
+                slot,
+                suffix,
+            } => Self::Single {
+                prefix: format!("{extra_prefix}{prefix}"),
+                slot: slot.clone(),
+                suffix: suffix.clone(),
+            },
+            Self::Pair {
+                prefix,
+                first,
+                separator,
+                second,
+                suffix,
+            } => Self::Pair {
+                prefix: format!("{extra_prefix}{prefix}"),
+                first: first.clone(),
+                separator: separator.clone(),
+                second: second.clone(),
+                suffix: suffix.clone(),
+            },
+        }
+    }
+
+    /// Canonical Pass 3 string formatter (single source of truth for `ChartText.content`).
+    pub(crate) fn format(&self) -> Result<String, FormatError> {
+        match self {
+            Self::Single {
+                prefix,
+                slot,
+                suffix,
+            } => {
+                let formatted = slot.format()?;
+                let mut out = String::with_capacity(prefix.len() + formatted.len() + suffix.len());
+                out.push_str(prefix);
+                out.push_str(&formatted);
+                out.push_str(suffix);
+                Ok(out)
+            }
+            Self::Pair {
+                prefix,
+                first,
+                separator,
+                second,
+                suffix,
+            } => {
+                let f1 = first.format()?;
+                let f2 = second.format()?;
+                let mut out = String::with_capacity(
+                    prefix.len() + f1.len() + separator.len() + f2.len() + suffix.len(),
+                );
+                out.push_str(prefix);
+                out.push_str(&f1);
+                out.push_str(separator);
+                out.push_str(&f2);
+                out.push_str(suffix);
+                Ok(out)
+            }
+        }
+    }
+
+    #[cfg(any(feature = "raster", test))]
+    pub(crate) fn is_compatible(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Single {
+                    prefix: pa,
+                    slot: sa,
+                    suffix: xa,
+                },
+                Self::Single {
+                    prefix: pb,
+                    slot: sb,
+                    suffix: xb,
+                },
+            ) => pa == pb && xa == xb && sa.format == sb.format && sa.sign_mode == sb.sign_mode,
+            (
+                Self::Pair {
+                    prefix: pa,
+                    first: fa,
+                    separator: sepa,
+                    second: sa,
+                    suffix: xa,
+                },
+                Self::Pair {
+                    prefix: pb,
+                    first: fb,
+                    separator: sepb,
+                    second: sb,
+                    suffix: xb,
+                },
+            ) => {
+                pa == pb
+                    && sepa == sepb
+                    && xa == xb
+                    && fa.format == fb.format
+                    && fa.sign_mode == fb.sign_mode
+                    && sa.format == sb.format
+                    && sa.sign_mode == sb.sign_mode
+            }
+            (Self::Single { .. }, Self::Pair { .. }) | (Self::Pair { .. }, Self::Single { .. }) => {
+                false
+            }
+        }
+    }
+
+    #[cfg(any(feature = "raster", test))]
+    pub(crate) fn values_equal(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Single { slot: a, .. }, Self::Single { slot: b, .. }) => a.value == b.value,
+            (
+                Self::Pair {
+                    first: fa,
+                    second: sa,
+                    ..
+                },
+                Self::Pair {
+                    first: fb,
+                    second: sb,
+                    ..
+                },
+            ) => fa.value == fb.value && sa.value == sb.value,
+            (Self::Single { .. }, Self::Pair { .. }) | (Self::Pair { .. }, Self::Single { .. }) => {
+                false
+            }
+        }
+    }
+
+    /// Returns `None` when `!self.is_compatible(other)`, else formats the `p`-interpolated
+    /// numeric value(s) capped to each slot's `max(dec_a, dec_b)` precision.
+    #[cfg(any(feature = "raster", test))]
+    pub(crate) fn format_lerped(
+        &self,
+        other: &Self,
+        p: f64,
+    ) -> Option<Result<String, FormatError>> {
+        if !self.is_compatible(other) {
+            return None;
+        }
+        if self.values_equal(other) {
+            return Some(self.format());
+        }
+        match (self, other) {
+            (
+                Self::Single {
+                    prefix,
+                    slot: a,
+                    suffix,
+                },
+                Self::Single { slot: b, .. },
+            ) => Some(a.format_lerped(b, p).map(|formatted| {
+                let mut out = String::with_capacity(prefix.len() + formatted.len() + suffix.len());
+                out.push_str(prefix);
+                out.push_str(&formatted);
+                out.push_str(suffix);
+                out
+            })),
+            (
+                Self::Pair {
+                    prefix,
+                    first: fa,
+                    separator,
+                    second: sa,
+                    suffix,
+                },
+                Self::Pair {
+                    first: fb,
+                    second: sb,
+                    ..
+                },
+            ) => Some((|| {
+                let f1 = fa.format_lerped(fb, p)?;
+                let f2 = sa.format_lerped(sb, p)?;
+                let mut out = String::with_capacity(
+                    prefix.len() + f1.len() + separator.len() + f2.len() + suffix.len(),
+                );
+                out.push_str(prefix);
+                out.push_str(&f1);
+                out.push_str(separator);
+                out.push_str(&f2);
+                out.push_str(suffix);
+                Ok(out)
+            })()),
+            (Self::Single { .. }, Self::Pair { .. }) | (Self::Pair { .. }, Self::Single { .. }) => {
+                None
+            }
+        }
+    }
+}
+
+/// Shared Pass 3 carrier pairing formatted label text with optional numeric provenance
+/// (used by both premeasure entries and cache-miss fallback paths without callsite `#[cfg]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedChartLabelText {
+    pub(crate) text: String,
+    #[cfg(any(feature = "raster", test))]
+    pub(crate) numeric: Option<ChartNumericText>,
+}
+
+impl ResolvedChartLabelText {
+    pub(crate) fn plain(text: String) -> Self {
+        Self {
+            text,
+            #[cfg(any(feature = "raster", test))]
+            numeric: None,
+        }
+    }
+
+    pub(crate) fn from_numeric(numeric: ChartNumericText) -> Result<Self, FormatError> {
+        let text = numeric.format()?;
+        Ok(Self {
+            text,
+            #[cfg(any(feature = "raster", test))]
+            numeric: Some(numeric),
+        })
+    }
+}
+
 /// Positioned single-style chart text primitive shaped against `ChartScene.font_families`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartText {
@@ -134,6 +489,8 @@ pub struct ChartText {
     pub italic: bool,
     pub tnum: bool,
     pub color: Rgba,
+    #[cfg(any(feature = "raster", test))]
+    pub(crate) numeric: Option<Box<ChartNumericText>>,
 }
 
 /// Backend-neutral vector and text primitive inside `ChartScene`.
@@ -256,7 +613,7 @@ impl ChartPrimitive {
                     let next_y = f64::from(text.position.y.get()) + dy;
                     text.position = Point {
                         x: position.x,
-                        y: pt_from_f64_saturated(next_y),
+                        y: Pt::from_f64_saturated(next_y),
                     };
                     text.anchor = anchor;
                     text.color = color;
@@ -1446,11 +1803,63 @@ pub struct ChartDiagnostic {
     pub message: String,
 }
 
+/// Input bundle for `ChartOutput::too_small`.
+pub(crate) struct ChartTooSmallInput<'a> {
+    pub viewport: ChartViewport,
+    pub plot_box: Rect,
+    pub compact_mode: ChartCompactMode,
+    pub font_families: &'a [String],
+    pub domains: Option<ChartResolvedDomains>,
+    pub message: String,
+    pub missing_glyphs: &'a [MissingGlyph],
+}
+
 /// Complete chart render output pairing vector scene and collected diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChartOutput {
     pub scene: ChartScene,
     pub diagnostics: Vec<ChartDiagnostic>,
+}
+
+impl ChartOutput {
+    /// Builds an empty `ChartScene` carrying `CHART_TOO_SMALL` and any pre-measured
+    /// `MISSING_GLYPH` diagnostics.
+    pub(crate) fn too_small(input: ChartTooSmallInput<'_>) -> Self {
+        let mut diagnostics = vec![ChartDiagnostic {
+            code: DiagnosticCode::ChartTooSmall,
+            severity: Severity::Error,
+            message: input.message,
+        }];
+        if let Some(missing_msg) = format_missing_glyphs_message(input.missing_glyphs) {
+            diagnostics.push(ChartDiagnostic {
+                code: DiagnosticCode::MissingGlyph,
+                severity: Severity::Error,
+                message: missing_msg,
+            });
+        }
+        Self {
+            scene: ChartScene {
+                viewport: input.viewport,
+                plot_box: input.plot_box,
+                font_families: input.font_families.to_vec(),
+                primitives: Vec::new(),
+                zero_baseline: None,
+                compact_mode: input.compact_mode,
+                clip_state: ChartClipState::Unclipped,
+                domains: input.domains,
+                category_ticks: None,
+                legend: None,
+                value_labels: None,
+                segment_labels: None,
+                end_labels: None,
+                stacked_area: None,
+                polar: None,
+                sankey: None,
+                treemap: None,
+            },
+            diagnostics,
+        }
+    }
 }
 
 /// Resolves a `ChartText` vertical anchor `y` to its alphabetic baseline `y` in top-left `pt`.
@@ -1461,7 +1870,7 @@ pub fn resolve_baseline_y(y: Pt, cap_height: Pt, baseline: ChartTextBaseline) ->
         ChartTextBaseline::Hanging => f64::from(cap_height.get()),
     };
     let resolved = f64::from(y.get()) + offset;
-    pt_from_f64_saturated(resolved)
+    Pt::from_f64_saturated(resolved)
 }
 
 /// Computes the exact center `Point` of a quantized `Rect` for `ChartGeometryAnchor::Center`.
@@ -1500,6 +1909,26 @@ impl TextBoxMetrics {
     }
 }
 
+/// Computes `(top_offset, bottom_offset)` relative to a single-line `CapCenter` anchor y.
+pub(crate) fn cap_center_offsets(metrics: TextBoxMetrics) -> (f64, f64) {
+    let cap_h = f64::from(metrics.cap_height.get());
+    let asc = f64::from(metrics.ascent.get()).max(cap_h);
+    let desc = f64::from(metrics.descent.get());
+    let top_offset = (asc - 0.5 * cap_h).max(0.0);
+    let bottom_offset = (0.5 * cap_h + desc).max(0.0);
+    (top_offset, bottom_offset)
+}
+
+/// Computes `(top_offset, bottom_offset)` relative to a single- or multi-line `CapCenter` block center.
+pub(crate) fn block_cap_center_offsets(block: TextBlockMetrics) -> (f64, f64) {
+    if block.line_count >= 2 {
+        let half = 0.5 * f64::from(block.height.get());
+        (half, half)
+    } else {
+        cap_center_offsets(block.single_line_box())
+    }
+}
+
 /// Summary bounding metrics for a single- or multi-line chart text block (`Copy` for `BarLabelHost`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TextBlockMetrics {
@@ -1515,7 +1944,7 @@ impl TextBlockMetrics {
     pub(crate) fn from_box(metrics: TextBoxMetrics) -> Self {
         let asc = f64::from(metrics.ascent.get()).max(f64::from(metrics.cap_height.get()));
         let desc = f64::from(metrics.descent.get());
-        let height = pt_non_neg_from_f64_saturated((asc + desc).max(0.0));
+        let height = Pt::non_negative_from_f64_saturated((asc + desc).max(0.0));
         Self {
             width: metrics.width,
             height,
@@ -1596,6 +2025,8 @@ pub(crate) struct MeasuredTextLine {
     pub metrics: TextBoxMetrics,
     pub rel_top: f64,
     pub rel_base: f64,
+    #[cfg(any(feature = "raster", test))]
+    pub(crate) numeric: Option<ChartNumericText>,
 }
 
 /// Complete measured representation of a single- or multi-line chart text label.
@@ -1618,10 +2049,36 @@ impl MeasuredMultilineText {
                 metrics,
                 rel_top: 0.0,
                 rel_base: eff_asc,
+                #[cfg(any(feature = "raster", test))]
+                numeric: None,
             }],
             block,
         }
     }
+
+    /// Attaches optional numeric provenance from `resolved` onto the final line of `self`
+    /// (covering both single-line numeric labels and multi-line labels whose final leaf is numeric).
+    pub(crate) fn set_last_line_numeric_from(&mut self, resolved: ResolvedChartLabelText) {
+        #[cfg(any(feature = "raster", test))]
+        if let Some(last) = self.lines.last_mut() {
+            last.numeric = resolved.numeric;
+        }
+        #[cfg(not(any(feature = "raster", test)))]
+        let _ = resolved;
+    }
+}
+
+/// Measures a `ResolvedChartLabelText` and attaches its optional numeric provenance onto the
+/// measured line(s) without requiring `#[cfg]` boilerplate at call sites.
+pub(crate) fn measure_resolved_label(
+    resolved: ResolvedChartLabelText,
+    style: &TextMeasureStyle<'_>,
+    fonts: &dyn FontMeasurer,
+    missing_glyphs: &mut Vec<MissingGlyph>,
+) -> Result<MeasuredMultilineText, ChartError> {
+    let mut measured = measure_multiline_text(&resolved.text, style, fonts, missing_glyphs)?;
+    measured.set_last_line_numeric_from(resolved);
+    Ok(measured)
 }
 
 /// Visual styling properties passed to `layout_multiline_text`.
@@ -1679,6 +2136,8 @@ pub(crate) fn measure_multiline_text(
             metrics,
             rel_top,
             rel_base,
+            #[cfg(any(feature = "raster", test))]
+            numeric: None,
         });
     }
 
@@ -1763,6 +2222,12 @@ pub(crate) fn layout_multiline_text(
             italic: style.italic,
             tnum: style.tnum,
             color: style.color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: measured
+                .lines
+                .first()
+                .and_then(|line| line.numeric.clone())
+                .map(Box::new),
         });
         return Ok((vec![leaf], rect));
     }
@@ -1785,6 +2250,8 @@ pub(crate) fn layout_multiline_text(
             italic: style.italic,
             tnum: style.tnum,
             color: style.color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: line.numeric.clone().map(Box::new),
         }));
     }
     Ok((leaves, rect))
@@ -1973,22 +2440,6 @@ pub(crate) fn point_from_f64(field: &'static str, x: f64, y: f64) -> Result<Poin
         x: pt_from_f64(field, x)?,
         y: pt_from_f64(field, y)?,
     })
-}
-
-fn pt_from_f64_saturated(value: f64) -> Pt {
-    if !value.is_finite() {
-        return Pt::ZERO;
-    }
-    let clamped = value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
-    Pt::new("y", clamped).unwrap_or(Pt::ZERO)
-}
-
-fn pt_non_neg_from_f64_saturated(value: f64) -> Pt {
-    if !value.is_finite() || value <= 0.0 {
-        return Pt::ZERO;
-    }
-    let clamped = value.min(f64::from(f32::MAX)) as f32;
-    Pt::non_negative("height", clamped).unwrap_or(Pt::ZERO)
 }
 
 #[cfg(test)]
@@ -3096,6 +3547,7 @@ mod tests {
                 italic: false,
                 tnum: true,
                 color: HALO,
+                numeric: None,
             })
         };
 
@@ -3441,6 +3893,7 @@ mod tests {
                 italic: false,
                 tnum: true,
                 color: INK,
+                numeric: None,
             }),
         );
         single.relocate_texts_mut(

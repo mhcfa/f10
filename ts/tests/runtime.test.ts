@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
@@ -83,6 +84,7 @@ import type {
 } from "../src/index.js";
 import {
   decodeDiagnosticList,
+  decodeDocumentSummary,
   decodeDocumentTargets,
   decodeFontFaceInfoList,
 } from "../src/decode.js";
@@ -329,6 +331,14 @@ function expectF10Error(
     expect(caught.cause).toBeInstanceOf(Error);
   }
   return caught;
+}
+
+function makeBoxedNumber(value: number): object {
+  const boxed: unknown = Reflect.construct(Number, [value]);
+  if (typeof boxed !== "object" || boxed === null) {
+    throw new Error("expected boxed Number object");
+  }
+  return boxed;
 }
 
 describe("Scenario 1: uninitialized guard, idempotent init, and capability probes", () => {
@@ -4188,15 +4198,32 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
       expect(pxAt(390, 100)).toEqual([0x0f, 0x17, 0x2a, 255]);
 
       // Error contracts on valid doc.
-      for (const badOpts of [
-        { unknown: true },
-        { size: { type: "pixel", width: 100 } },
-        { size: { type: "scale", scale: Number.NaN } },
-        { size: { type: "scale", scale: Number.POSITIVE_INFINITY } },
-      ]) {
+      for (const badOpts of [{ unknown: true }, { size: { type: "pixel", width: 100 } }]) {
         expectF10Error(() => invokeRawOpenRasterSession(doc, badOpts), "INVALID_JSON");
         expectF10Error(() => invokeRawEmitPng(doc, 1, badOpts), "INVALID_JSON");
         expectF10Error(() => invokeRawEmitFrame(doc, 1, badOpts), "INVALID_JSON");
+      }
+
+      for (const nonFiniteOpts of [
+        { size: { type: "scale", scale: Number.NaN } },
+        { size: { type: "scale", scale: Number.POSITIVE_INFINITY } },
+        { size: { type: "scale", scale: Number.NEGATIVE_INFINITY } },
+      ]) {
+        expectF10Error(
+          () => invokeRawOpenRasterSession(doc, nonFiniteOpts),
+          "INVALID_VALUE",
+          "size.scale",
+        );
+        expectF10Error(
+          () => invokeRawEmitPng(doc, 1, nonFiniteOpts),
+          "INVALID_VALUE",
+          "size.scale",
+        );
+        expectF10Error(
+          () => invokeRawEmitFrame(doc, 1, nonFiniteOpts),
+          "INVALID_VALUE",
+          "size.scale",
+        );
       }
 
       for (const invalidOpts of [
@@ -4213,7 +4240,7 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
         expectF10Error(() => doc.emitFrame(1, invalidOpts), "INVALID_RASTER_OPTIONS");
       }
 
-      for (const badPage of [0, -1, 1.5, null, undefined, Number.NaN, {}]) {
+      for (const badPage of [0, -1, 1.5, null, undefined, {}]) {
         expectF10Error(
           () => invokeRawSessionMethod(defaultSession, "pagePixelSize", badPage),
           "INVALID_JSON",
@@ -4228,6 +4255,27 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
         );
         expectF10Error(() => invokeRawEmitPng(doc, badPage), "INVALID_JSON");
         expectF10Error(() => invokeRawEmitFrame(doc, badPage), "INVALID_JSON");
+      }
+
+      for (const nonFinitePage of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+      ]) {
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "pagePixelSize", nonFinitePage),
+          "INVALID_VALUE",
+        );
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "renderFrame", nonFinitePage),
+          "INVALID_VALUE",
+        );
+        expectF10Error(
+          () => invokeRawSessionMethod(defaultSession, "renderPng", nonFinitePage),
+          "INVALID_VALUE",
+        );
+        expectF10Error(() => invokeRawEmitPng(doc, nonFinitePage), "INVALID_VALUE");
+        expectF10Error(() => invokeRawEmitFrame(doc, nonFinitePage), "INVALID_VALUE");
       }
 
       for (const missingPage of [99, "", "missing"] as const) {
@@ -4786,5 +4834,508 @@ describe("RasterSession, PNG output, and release WASM SIMD128 verification", () 
         }),
       "INVALID_FRAME_STATE",
     );
+  });
+
+  it("validates non-finite emit options and page selectors with path attribution while preserving INVALID_JSON, INVALID_RASTER_OPTIONS, and INVALID_FRAME_STATE contracts", () => {
+    const spec = document({
+      defaultPageSize: { width: 320, height: 180 },
+      themes: { light: baseTheme() },
+      defaultTheme: "light",
+      pages: [
+        page({ id: "p1" }, text("body", "Page 1")),
+        page({ id: "p2" }, text("body", "Page 2")),
+      ],
+    });
+    using doc = compile(spec);
+    using session = openRasterSession(doc, { size: { type: "scale", scale: 1 } });
+
+    const invokeRawToMarkdown = (rawOptions: unknown): unknown => {
+      const method: unknown = Reflect.get(doc, "toMarkdown");
+      if (typeof method !== "function") {
+        throw new Error("expected toMarkdown method");
+      }
+      return Reflect.apply(method, doc, ["layout", rawOptions]);
+    };
+    const invokeRawEmitDebugPdf = (rawOptions: unknown): unknown => {
+      const method: unknown = Reflect.get(doc, "emitDebugPdf");
+      if (typeof method !== "function") {
+        throw new Error("expected emitDebugPdf method");
+      }
+      return Reflect.apply(method, doc, [rawOptions]);
+    };
+    const invokeRawTransition = (
+      methodName: "renderTransition" | "renderTransitionPng",
+      fromPage: unknown,
+      toPage: unknown,
+      transition: unknown,
+    ): unknown => {
+      const method: unknown = Reflect.get(session, methodName);
+      if (typeof method !== "function") {
+        throw new Error(`expected ${methodName} method`);
+      }
+      return Reflect.apply(method, session, [fromPage, toPage, transition]);
+    };
+
+    // Nested non-finite emit options report full AST path across all CompiledDocument option entrypoints.
+    expectF10Error(() => invokeRawToMarkdown({ pages: [Number.NaN] }), "INVALID_VALUE", "pages[0]");
+    expectF10Error(
+      () => invokeRawEmitDebugPdf({ pages: [1, Number.NEGATIVE_INFINITY] }),
+      "INVALID_VALUE",
+      "pages[1]",
+    );
+    expectF10Error(
+      () => invokeRawEmitPptx(doc, { fontMap: { "A B": Number.NaN } }),
+      "INVALID_VALUE",
+      'fontMap["A B"]',
+    );
+    expectF10Error(
+      () => invokeRawEmitPptx(doc, { "": Number.POSITIVE_INFINITY }),
+      "INVALID_VALUE",
+      '[""]',
+    );
+    expectF10Error(
+      () =>
+        invokeRawEmitPng(doc, 1, {
+          size: { type: "canvas", width: Number.POSITIVE_INFINITY, height: 100 },
+        }),
+      "INVALID_VALUE",
+      "size.width",
+    );
+
+    // Boxed Number instances (same-realm, cross-realm, prototype-mutated, and overridden coercion hooks)
+    // coerce via ToNumber once, fail with INVALID_VALUE and full path when non-finite, and never re-invoke ToNumber.
+    const sameRealmBoxed = makeBoxedNumber(Number.NaN);
+    const crossRealmBoxed: unknown = runInNewContext("new Number(Infinity)");
+    const protoMutatedBoxed = makeBoxedNumber(Number.NEGATIVE_INFINITY);
+    Object.setPrototypeOf(protoMutatedBoxed, Object.prototype);
+
+    for (const boxed of [sameRealmBoxed, crossRealmBoxed, protoMutatedBoxed]) {
+      expectF10Error(
+        () => invokeRawEmitPng(doc, 1, { size: { type: "scale", scale: boxed } }),
+        "INVALID_VALUE",
+        "size.scale",
+      );
+      expectF10Error(() => invokeRawEmitPng(doc, boxed), "INVALID_VALUE");
+    }
+
+    const nanValueOfBoxed = makeBoxedNumber(1);
+    Reflect.defineProperty(nanValueOfBoxed, "valueOf", {
+      value: () => Number.NaN,
+      configurable: true,
+      writable: true,
+    });
+    expectF10Error(
+      () => invokeRawEmitPng(doc, 1, { size: { type: "scale", scale: nanValueOfBoxed } }),
+      "INVALID_VALUE",
+      "size.scale",
+    );
+    expectF10Error(
+      () =>
+        invokeRawSessionMethod(session, "renderFrame", 1, {
+          camera: { rect: { x: 0, y: 0, width: nanValueOfBoxed, height: 100 } },
+        }),
+      "INVALID_FRAME_STATE",
+    );
+
+    const infToPrimitiveBoxed = makeBoxedNumber(1);
+    Reflect.defineProperty(infToPrimitiveBoxed, Symbol.toPrimitive, {
+      value: () => Number.POSITIVE_INFINITY,
+      configurable: true,
+      writable: true,
+    });
+    expectF10Error(
+      () => invokeRawEmitPng(doc, 1, { size: { type: "scale", scale: infToPrimitiveBoxed } }),
+      "INVALID_VALUE",
+      "size.scale",
+    );
+
+    const protoMutatedFiniteBoxed = makeBoxedNumber(2);
+    Object.setPrototypeOf(protoMutatedFiniteBoxed, Object.prototype);
+    expectF10Error(
+      () => invokeRawEmitPng(doc, 1, { size: { type: "scale", scale: protoMutatedFiniteBoxed } }),
+      "INVALID_VALUE",
+      "size.scale",
+    );
+
+    let valueOfCalls = 0;
+    const finiteValueOfBoxed = makeBoxedNumber(Number.NaN);
+    Reflect.defineProperty(finiteValueOfBoxed, "valueOf", {
+      value: (): number => {
+        valueOfCalls += 1;
+        return 1;
+      },
+      configurable: true,
+      writable: true,
+    });
+    const pngFromFiniteBoxed = invokeRawEmitPng(doc, 1, {
+      size: { type: "scale", scale: finiteValueOfBoxed },
+    });
+    expect(pngFromFiniteBoxed).toBeInstanceOf(Uint8Array);
+    if (pngFromFiniteBoxed instanceof Uint8Array) {
+      expect(pngFromFiniteBoxed.byteLength).toBeGreaterThan(0);
+    }
+    expect(valueOfCalls).toBe(1);
+
+    const pollutedTagBoxed = makeBoxedNumber(Number.NaN);
+    Object.setPrototypeOf(pollutedTagBoxed, Object.prototype);
+    const objProtoForTag: object = Object.prototype;
+    Reflect.defineProperty(objProtoForTag, Symbol.toStringTag, {
+      value: "Object",
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expectF10Error(
+        () => invokeRawEmitPng(doc, 1, { size: { type: "scale", scale: pollutedTagBoxed } }),
+        "INVALID_VALUE",
+        "size.scale",
+      );
+    } finally {
+      Reflect.deleteProperty(objProtoForTag, Symbol.toStringTag);
+    }
+
+    const crossRealmPollutedTagBoxed: unknown = runInNewContext(
+      'Object.prototype[Symbol.toStringTag] = "Object"; const n = new Number(NaN); Object.setPrototypeOf(n, Object.prototype); n',
+    );
+    expectF10Error(
+      () =>
+        invokeRawEmitPng(doc, 1, { size: { type: "scale", scale: crossRealmPollutedTagBoxed } }),
+      "INVALID_VALUE",
+      "size.scale",
+    );
+
+    const throwingValueOfBoxed = makeBoxedNumber(1);
+    Reflect.defineProperty(throwingValueOfBoxed, "valueOf", {
+      value: (): never => {
+        throw new Error("valueOf exploded");
+      },
+      configurable: true,
+      writable: true,
+    });
+    expectF10Error(
+      () => invokeRawEmitPng(doc, 1, { size: { type: "scale", scale: throwingValueOfBoxed } }),
+      "INVALID_JSON",
+      undefined,
+      { expectCause: true },
+    );
+
+    const nullProtoBoxed = makeBoxedNumber(2);
+    Object.setPrototypeOf(nullProtoBoxed, null);
+    expectF10Error(
+      () => invokeRawEmitPng(doc, 1, { size: { type: "scale", scale: nullProtoBoxed } }),
+      "INVALID_JSON",
+      undefined,
+      { expectCause: true },
+    );
+
+    // Spoofed [Symbol.toStringTag]: "Number" plain object does not false-positive as non-finite.
+    const spoofedPlain: {
+      readonly [Symbol.toStringTag]: string;
+      readonly fontMap: Readonly<Record<string, string>>;
+    } = {
+      [Symbol.toStringTag]: "Number",
+      fontMap: {},
+    };
+    expect(doc.emitPptx(spoofedPlain).byteLength).toBeGreaterThan(0);
+
+    // Nested objects and root primitives returned by toJSON() preserve exact path attribution.
+    expectF10Error(
+      () =>
+        invokeRawEmitPng(doc, 1, {
+          size: { toJSON: () => ({ type: "scale", scale: Number.NaN }) },
+        }),
+      "INVALID_VALUE",
+      "size.scale",
+    );
+    expectF10Error(() => invokeRawEmitPng(doc, { toJSON: () => Number.NaN }), "INVALID_VALUE");
+
+    // RasterSession transition page selectors reject non-finite numbers with INVALID_VALUE (no own astPath).
+    const fadeTransition: TransitionSpec = { kind: { type: "fade" }, progress: 0.5 };
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expectF10Error(
+        () => invokeRawTransition("renderTransition", bad, 2, fadeTransition),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () => invokeRawTransition("renderTransition", 1, bad, fadeTransition),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () => invokeRawTransition("renderTransitionPng", bad, 2, fadeTransition),
+        "INVALID_VALUE",
+      );
+      expectF10Error(
+        () => invokeRawTransition("renderTransitionPng", 1, bad, fadeTransition),
+        "INVALID_VALUE",
+      );
+    }
+
+    // Getters evaluate strictly once; throwing getters, BigInt, circular options, and [1, undefined] keep INVALID_JSON.
+    let reads = 0;
+    const singleReadOpts: Record<string, unknown> = {};
+    Object.defineProperty(singleReadOpts, "size", {
+      enumerable: true,
+      get(): { readonly type: "scale"; readonly scale: number } {
+        reads += 1;
+        return { type: "scale", scale: 1 };
+      },
+    });
+    expect(doc.emitPng(1, singleReadOpts).byteLength).toBeGreaterThan(0);
+    expect(reads).toBe(1);
+
+    const throwingGetter: Record<string, unknown> = {};
+    Object.defineProperty(throwingGetter, "size", {
+      enumerable: true,
+      get(): never {
+        throw new Error("getter exploded");
+      },
+    });
+    expectF10Error(() => invokeRawEmitPng(doc, 1, throwingGetter), "INVALID_JSON", undefined, {
+      expectCause: true,
+    });
+    expectF10Error(
+      () => invokeRawEmitPptx(doc, { fontMap: { sans: 1n } }),
+      "INVALID_JSON",
+      undefined,
+      { expectCause: true },
+    );
+    expectF10Error(() => invokeRawToMarkdown({ pages: [1, undefined] }), "INVALID_JSON");
+
+    // Finite f64 values like 1e40 pass TS serialization to Rust INVALID_RASTER_OPTIONS validation.
+    expectF10Error(
+      () => doc.emitPng(1, { size: { type: "scale", scale: 1e40 } }),
+      "INVALID_RASTER_OPTIONS",
+    );
+
+    // FrameState and TransitionSpec non-finite values (including boxed Number & toJSON) keep INVALID_FRAME_STATE without own astPath.
+    expectF10Error(
+      () =>
+        invokeRawSessionMethod(session, "renderFrame", 1, {
+          camera: { toJSON: () => ({ rect: { x: 0, y: 0, width: Number.NaN, height: 100 } }) },
+        }),
+      "INVALID_FRAME_STATE",
+    );
+    expectF10Error(
+      () =>
+        invokeRawTransition("renderTransition", 1, 2, {
+          kind: { type: "fade" },
+          progress: sameRealmBoxed,
+        }),
+      "INVALID_FRAME_STATE",
+    );
+  });
+
+  it("decodes frozen DocumentSummary payloads with -0 normalization and prototype isolation, rejecting malformed sizes and pageCount mismatches with INVALID_JSON", () => {
+    const validRaw =
+      '{"title":"Quarterly Report","pageCount":1,"nodeCount":-0,"errorCount":-0,"warningCount":-0,"canEmitPdf":true,"diagnosticsByCode":{"CONNECTOR_COLLISION":-0},"pages":[{"page":1,"pageId":"cover","pageNumber":"1","bookmark":"Cover","theme":"light","size":{"width":612,"height":792},"nodeCount":-0,"errorCount":-0,"warningCount":-0}]}';
+
+    const parsedValidRaw: unknown = JSON.parse(validRaw);
+    expect(typeof parsedValidRaw === "object" && parsedValidRaw !== null).toBe(true);
+    if (typeof parsedValidRaw === "object" && parsedValidRaw !== null) {
+      expect(Object.is(Reflect.get(parsedValidRaw, "nodeCount"), -0)).toBe(true);
+      expect(Object.is(Reflect.get(parsedValidRaw, "errorCount"), -0)).toBe(true);
+      expect(Object.is(Reflect.get(parsedValidRaw, "warningCount"), -0)).toBe(true);
+      const rawDiagMap: unknown = Reflect.get(parsedValidRaw, "diagnosticsByCode");
+      expect(typeof rawDiagMap === "object" && rawDiagMap !== null).toBe(true);
+      if (typeof rawDiagMap === "object" && rawDiagMap !== null) {
+        expect(Object.is(Reflect.get(rawDiagMap, "CONNECTOR_COLLISION"), -0)).toBe(true);
+      }
+      const rawPages: unknown = Reflect.get(parsedValidRaw, "pages");
+      expect(Array.isArray(rawPages)).toBe(true);
+      if (Array.isArray(rawPages)) {
+        const rawPage0: unknown = rawPages[0];
+        expect(typeof rawPage0 === "object" && rawPage0 !== null).toBe(true);
+        if (typeof rawPage0 === "object" && rawPage0 !== null) {
+          expect(Object.is(Reflect.get(rawPage0, "nodeCount"), -0)).toBe(true);
+          expect(Object.is(Reflect.get(rawPage0, "errorCount"), -0)).toBe(true);
+          expect(Object.is(Reflect.get(rawPage0, "warningCount"), -0)).toBe(true);
+        }
+      }
+    }
+
+    const decoded = decodeDocumentSummary(validRaw);
+    expect(decoded.title).toBe("Quarterly Report");
+    expect(decoded.pageCount).toBe(1);
+    expect(Object.is(decoded.nodeCount, 0)).toBe(true);
+    expect(Object.is(decoded.errorCount, 0)).toBe(true);
+    expect(Object.is(decoded.warningCount, 0)).toBe(true);
+    expect(Object.is(decoded.diagnosticsByCode.CONNECTOR_COLLISION, 0)).toBe(true);
+    expect(decoded.canEmitPdf).toBe(true);
+    expect(decoded.pages).toHaveLength(1);
+    const p0 = decoded.pages[0];
+    expect(p0?.page).toBe(1);
+    expect(p0?.pageId).toBe("cover");
+    expect(p0?.bookmark).toBe("Cover");
+    expect(p0?.size).toEqual({ width: 612, height: 792 });
+    expect(Object.is(p0?.nodeCount, 0)).toBe(true);
+    expect(Object.is(p0?.errorCount, 0)).toBe(true);
+    expect(Object.is(p0?.warningCount, 0)).toBe(true);
+    expect(Object.isFrozen(decoded)).toBe(true);
+    expect(Object.isFrozen(decoded.diagnosticsByCode)).toBe(true);
+    expect(Object.isFrozen(decoded.pages)).toBe(true);
+    expect(Object.isFrozen(p0)).toBe(true);
+    expect(Object.isFrozen(p0?.size)).toBe(true);
+
+    // Zero-page summary with -0 pageCount normalizes cleanly to +0.
+    const emptySummaryRaw =
+      '{"pageCount":-0,"nodeCount":-0,"errorCount":-0,"warningCount":-0,"canEmitPdf":true,"diagnosticsByCode":{},"pages":[]}';
+    const parsedEmptyRaw: unknown = JSON.parse(emptySummaryRaw);
+    expect(typeof parsedEmptyRaw === "object" && parsedEmptyRaw !== null).toBe(true);
+    if (typeof parsedEmptyRaw === "object" && parsedEmptyRaw !== null) {
+      expect(Object.is(Reflect.get(parsedEmptyRaw, "pageCount"), -0)).toBe(true);
+    }
+    const emptySummary = decodeDocumentSummary(emptySummaryRaw);
+    expect(Object.is(emptySummary.pageCount, 0)).toBe(true);
+    expect(Object.hasOwn(emptySummary, "title")).toBe(false);
+
+    // Inherited Object.prototype properties are ignored for optional and required summary fields.
+    const objProto: object = Object.prototype;
+    const pollutedKeys = ["title", "pageId", "bookmark", "width", "height"] as const;
+    for (const key of pollutedKeys) {
+      Reflect.defineProperty(objProto, key, {
+        value: key === "width" || key === "height" ? 500 : "polluted",
+        configurable: true,
+        writable: true,
+      });
+    }
+    try {
+      const cleanMinimal = decodeDocumentSummary(
+        JSON.stringify({
+          pageCount: 1,
+          nodeCount: 1,
+          errorCount: 0,
+          warningCount: 0,
+          canEmitPdf: true,
+          diagnosticsByCode: {},
+          pages: [
+            {
+              page: 1,
+              pageNumber: "1",
+              theme: "light",
+              size: { width: 100, height: 100 },
+              nodeCount: 1,
+              errorCount: 0,
+              warningCount: 0,
+            },
+          ],
+        }),
+      );
+      expect(Object.hasOwn(cleanMinimal, "title")).toBe(false);
+      expect(Object.hasOwn(cleanMinimal.pages[0] ?? {}, "pageId")).toBe(false);
+      expect(Object.hasOwn(cleanMinimal.pages[0] ?? {}, "bookmark")).toBe(false);
+
+      // Missing own size.width must still fail even when Object.prototype.width is polluted.
+      expectF10Error(
+        () =>
+          decodeDocumentSummary(
+            JSON.stringify({
+              pageCount: 1,
+              nodeCount: 1,
+              errorCount: 0,
+              warningCount: 0,
+              canEmitPdf: true,
+              diagnosticsByCode: {},
+              pages: [
+                {
+                  page: 1,
+                  pageNumber: "1",
+                  theme: "light",
+                  size: { height: 100 },
+                  nodeCount: 1,
+                  errorCount: 0,
+                  warningCount: 0,
+                },
+              ],
+            }),
+          ),
+        "INVALID_JSON",
+      );
+    } finally {
+      for (const key of pollutedKeys) {
+        Reflect.deleteProperty(objProto, key);
+      }
+    }
+
+    const baseSummary = {
+      pageCount: 1,
+      nodeCount: 2,
+      errorCount: 0,
+      warningCount: 0,
+      canEmitPdf: true,
+      diagnosticsByCode: {},
+      pages: [
+        {
+          page: 1,
+          pageNumber: "1",
+          theme: "light",
+          size: { width: 612, height: 792 },
+          nodeCount: 2,
+          errorCount: 0,
+          warningCount: 0,
+        },
+      ],
+    };
+
+    const malformedPayloads: readonly string[] = [
+      "{not json",
+      "null",
+      "[]",
+      "42",
+      '"summary"',
+      JSON.stringify({ ...baseSummary, title: 123 }),
+      JSON.stringify({ ...baseSummary, pageCount: -1 }),
+      JSON.stringify({ ...baseSummary, pageCount: 1.5 }),
+      JSON.stringify({ ...baseSummary, pageCount: "1" }),
+      JSON.stringify({ ...baseSummary, pageCount: 2 }),
+      JSON.stringify({ ...baseSummary, pageCount: 0 }),
+      JSON.stringify({ ...baseSummary, nodeCount: -1 }),
+      JSON.stringify({ ...baseSummary, errorCount: 0.5 }),
+      JSON.stringify({ ...baseSummary, warningCount: -2 }),
+      JSON.stringify({ ...baseSummary, canEmitPdf: "yes" }),
+      JSON.stringify({ ...baseSummary, diagnosticsByCode: [] }),
+      JSON.stringify({ ...baseSummary, diagnosticsByCode: { NOT_A_CODE: 1 } }),
+      JSON.stringify({ ...baseSummary, diagnosticsByCode: { OVERFLOW: -1 } }),
+      JSON.stringify({ ...baseSummary, diagnosticsByCode: { OVERFLOW: 1.5 } }),
+      '{"pageCount":0,"nodeCount":0,"errorCount":0,"warningCount":0,"canEmitPdf":true,"diagnosticsByCode":{"__proto__":1},"pages":[]}',
+      JSON.stringify({ ...baseSummary, pages: {} }),
+      JSON.stringify({ ...baseSummary, pages: [null] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], page: 0 }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], page: 1.5 }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], page: 0x1_0000_0000 }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], pageId: 12 }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], pageNumber: 1 }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], bookmark: false }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], theme: null }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], size: null }] }),
+      JSON.stringify({
+        ...baseSummary,
+        pages: [{ ...baseSummary.pages[0], size: { width: 0, height: 100 } }],
+      }),
+      '{"pageCount":1,"nodeCount":2,"errorCount":0,"warningCount":0,"canEmitPdf":true,"diagnosticsByCode":{},"pages":[{"page":1,"pageNumber":"1","theme":"light","size":{"width":-0,"height":100},"nodeCount":2,"errorCount":0,"warningCount":0}]}',
+      JSON.stringify({
+        ...baseSummary,
+        pages: [{ ...baseSummary.pages[0], size: { width: -10, height: 100 } }],
+      }),
+      JSON.stringify({
+        ...baseSummary,
+        pages: [{ ...baseSummary.pages[0], size: { width: 100, height: 0 } }],
+      }),
+      '{"pageCount":1,"nodeCount":2,"errorCount":0,"warningCount":0,"canEmitPdf":true,"diagnosticsByCode":{},"pages":[{"page":1,"pageNumber":"1","theme":"light","size":{"width":100,"height":-0},"nodeCount":2,"errorCount":0,"warningCount":0}]}',
+      JSON.stringify({
+        ...baseSummary,
+        pages: [{ ...baseSummary.pages[0], size: { width: 100, height: -5 } }],
+      }),
+      JSON.stringify({
+        ...baseSummary,
+        pages: [{ ...baseSummary.pages[0], size: { width: "100", height: 100 } }],
+      }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], nodeCount: -1 }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], errorCount: 1.5 }] }),
+      JSON.stringify({ ...baseSummary, pages: [{ ...baseSummary.pages[0], warningCount: "0" }] }),
+    ];
+
+    for (const payload of malformedPayloads) {
+      expectF10Error(() => decodeDocumentSummary(payload), "INVALID_JSON");
+    }
   });
 });

@@ -10,14 +10,15 @@ use crate::charts::marks::scoring::{LabelSlotScore, emit_label_backdrop, score_l
 use crate::charts::marks::{
     AxisLimitKind, MarkLabelPlacement, OverlayMarksOutcome, PrimaryOverlayContext,
 };
-use crate::charts::scales::normalize_f64_zero;
+#[cfg(any(feature = "raster", test))]
+use crate::charts::scene::ChartNumericText;
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartPrimitive, ChartText, ChartTextAnchor,
     ChartTextBaseline, LabeledRect, TextBoxMetrics, chart_text_aabb, point_from_f64,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::Rgba;
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -314,6 +315,8 @@ pub(super) enum InlineLabelColor {
 pub(super) struct InlineLabelRequest<'a> {
     pub(super) mark_index: usize,
     pub(super) text: &'a str,
+    #[cfg(any(feature = "raster", test))]
+    pub(super) numeric: Option<ChartNumericText>,
     pub(super) color: InlineLabelColor,
     pub(super) weight: u16,
     pub(super) tnum: bool,
@@ -443,6 +446,8 @@ where
                 italic: false,
                 tnum: req.tnum,
                 color: resolved_color,
+                #[cfg(any(feature = "raster", test))]
+                numeric: req.numeric.map(Box::new),
             }),
         ));
     }

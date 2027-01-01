@@ -499,13 +499,29 @@ pub(crate) fn list_item_page_rect(list_origin: Point, leading: Pt, item: &LaidOu
             )
         }
     };
-    let tx0 = f64::from(item.text_origin.x.get());
+    let text_origin_x = f64::from(item.text_origin.x.get());
     let ty0 = f64::from(item.text_origin.y.get());
     let th = match item.paragraph.first_baseline() {
         Some(_) => f64::from(item.paragraph.height.get()),
         None => f64::from(leading.get()),
     };
-    let tx1 = tx0 + f64::from(item.paragraph.width.get());
+    let mut local_tx0 = f64::INFINITY;
+    let mut local_tx1 = f64::NEG_INFINITY;
+    for line in &item.paragraph.lines {
+        if !line.visible_advance.is_positive() {
+            continue;
+        }
+        let (lx0, lx1) = line.visible_x_span_f64(item.paragraph.is_rtl);
+        local_tx0 = local_tx0.min(lx0);
+        local_tx1 = local_tx1.max(lx1);
+    }
+    let (rel_tx0, rel_tx1) = if local_tx0.is_finite() && local_tx1.is_finite() {
+        (local_tx0, local_tx1)
+    } else {
+        (0.0, f64::from(item.paragraph.width.get()))
+    };
+    let tx0 = text_origin_x + rel_tx0;
+    let tx1 = text_origin_x + rel_tx1;
     let ty1 = ty0 + th;
 
     let min_x = mx0.min(tx0);
@@ -513,10 +529,10 @@ pub(crate) fn list_item_page_rect(list_origin: Point, leading: Pt, item: &LaidOu
     let max_x = mx1.max(tx1);
     let max_y = my1.max(ty1);
 
-    let x = Pt::new("coord", (ox + min_x) as f32).unwrap_or(Pt::ZERO);
-    let y = Pt::new("coord", (oy + min_y) as f32).unwrap_or(Pt::ZERO);
-    let w = Pt::non_negative("size", (max_x - min_x).max(0.0) as f32).unwrap_or(Pt::ZERO);
-    let h = Pt::non_negative("size", (max_y - min_y).max(0.0) as f32).unwrap_or(Pt::ZERO);
+    let x = Pt::from_f64_saturated(ox + min_x);
+    let y = Pt::from_f64_saturated(oy + min_y);
+    let w = Pt::non_negative_from_f64_saturated(max_x - min_x);
+    let h = Pt::non_negative_from_f64_saturated(max_y - min_y);
     let size = Size::new(w, h).unwrap_or(Size::ZERO);
     Rect::from_origin_size(Point { x, y }, size)
 }
@@ -527,7 +543,229 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::compiler::inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
+    use crate::compiler::inspect::{
+        DebugPdfOptions, PageSelector, WrapperDisplay, list_item_page_rect,
+    };
+    use crate::compiler::layout::{LaidOutListItem, LaidOutListMarker};
+    use crate::geometry::{Point, Pt, Rect};
+    use crate::text::{ShapedLine, ShapedParagraph};
+
+    fn pt(v: f32) -> Pt {
+        Pt::new("test", v).unwrap()
+    }
+
+    fn make_line(
+        top: f32,
+        height: f32,
+        offset_x: f32,
+        advance: f32,
+        visible_advance: f32,
+    ) -> ShapedLine {
+        ShapedLine {
+            top: pt(top),
+            height: pt(height),
+            baseline: pt(top + height * 0.75),
+            offset_x: pt(offset_x),
+            advance: pt(advance),
+            visible_advance: pt(visible_advance),
+            text_range: 0..0,
+            glyph_runs: Vec::new(),
+            link_spans: Vec::new(),
+        }
+    }
+
+    fn make_paragraph(
+        width: f32,
+        height: f32,
+        is_rtl: bool,
+        lines: Vec<ShapedLine>,
+    ) -> ShapedParagraph {
+        ShapedParagraph {
+            text: String::new(),
+            width: pt(width),
+            height: pt(height),
+            is_rtl,
+            top_half_leading: Pt::ZERO,
+            lines,
+            missing_glyphs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn list_item_page_rect_respects_offset_x_rtl_hanging_blank_fallback_and_saturation() {
+        let origin = Point {
+            x: pt(10.0),
+            y: pt(20.0),
+        };
+        let leading = pt(14.0);
+
+        // 1. Centered LTR paragraph: marker at x=0..4, text_origin.x=16, line offset_x=50, vis=80
+        //    -> tx0 = 66, tx1 = 146; union with marker x=0..4 -> local [0, 146], page [10, 156].
+        let centered = LaidOutListItem {
+            depth: 0,
+            marker: LaidOutListMarker::Square {
+                rect: Rect::new(Pt::ZERO, pt(4.0), pt(4.0), pt(4.0)).unwrap(),
+            },
+            text_origin: Point {
+                x: pt(16.0),
+                y: Pt::ZERO,
+            },
+            paragraph: make_paragraph(
+                80.0,
+                14.0,
+                false,
+                vec![make_line(0.0, 14.0, 50.0, 80.0, 80.0)],
+            ),
+        };
+        let centered_rect = list_item_page_rect(origin, leading, &centered);
+        assert_eq!(centered_rect.x(), pt(10.0));
+        assert_eq!(centered_rect.y(), pt(20.0));
+        assert_eq!(centered_rect.width(), pt(146.0));
+        assert_eq!(centered_rect.height(), pt(14.0));
+
+        // 2. End-aligned LTR paragraph with marker positioned inside/right of text so both tx0
+        //    and tx1 drive the rect boundaries directly.
+        let end_marker_inside = LaidOutListItem {
+            depth: 0,
+            marker: LaidOutListMarker::Square {
+                rect: Rect::new(pt(240.0), pt(4.0), pt(4.0), pt(4.0)).unwrap(),
+            },
+            text_origin: Point {
+                x: pt(16.0),
+                y: Pt::ZERO,
+            },
+            paragraph: make_paragraph(
+                60.0,
+                14.0,
+                false,
+                vec![make_line(0.0, 14.0, 180.0, 60.0, 60.0)],
+            ),
+        };
+        let end_rect = list_item_page_rect(origin, leading, &end_marker_inside);
+        // tx0 = 16 + 180 = 196, tx1 = 16 + 240 = 256, marker = [240, 244] -> local [196, 256].
+        assert_eq!(end_rect.x(), pt(206.0));
+        assert_eq!(end_rect.width(), pt(60.0));
+
+        // 3. Wrapped RTL paragraph with hanging whitespace on line 0:
+        //    container tight text width = 384pt (400 - 16 indent).
+        //    line 0 (wider line with hanging space): vis=140, adv=148 (hanging=8),
+        //      offset_x = (384 - 140) - 8 = 236 -> visible span = [236 + 8, 236 + 148] = [244, 384].
+        //    line 1 (narrower line, no hanging): vis=80, adv=80, offset_x = 304 -> [304, 384].
+        //    Single-line RTL with hanging space alone also proves tx1 reaches 384 (not 376) and
+        //    tx0 starts at 244 (not 236).
+        let wrapped_rtl = LaidOutListItem {
+            depth: 0,
+            marker: LaidOutListMarker::Square {
+                rect: Rect::new(pt(300.0), pt(4.0), pt(4.0), pt(4.0)).unwrap(),
+            },
+            text_origin: Point {
+                x: pt(16.0),
+                y: Pt::ZERO,
+            },
+            paragraph: make_paragraph(
+                140.0,
+                28.0,
+                true,
+                vec![
+                    make_line(0.0, 14.0, 236.0, 148.0, 140.0),
+                    make_line(14.0, 14.0, 304.0, 80.0, 80.0),
+                ],
+            ),
+        };
+        let rtl_rect = list_item_page_rect(origin, leading, &wrapped_rtl);
+        assert_eq!(rtl_rect.x(), pt(270.0));
+        assert_eq!(rtl_rect.width(), pt(140.0));
+        assert_eq!(rtl_rect.right(), Some(pt(410.0)));
+        assert_eq!(rtl_rect.height(), pt(28.0));
+
+        let single_hanging_rtl = LaidOutListItem {
+            depth: 0,
+            marker: LaidOutListMarker::Square {
+                rect: Rect::new(pt(300.0), pt(4.0), pt(4.0), pt(4.0)).unwrap(),
+            },
+            text_origin: Point {
+                x: pt(16.0),
+                y: Pt::ZERO,
+            },
+            paragraph: make_paragraph(
+                140.0,
+                14.0,
+                true,
+                vec![make_line(0.0, 14.0, 236.0, 148.0, 140.0)],
+            ),
+        };
+        let single_rtl_rect = list_item_page_rect(origin, leading, &single_hanging_rtl);
+        assert_eq!(single_rtl_rect.x(), pt(270.0));
+        assert_eq!(single_rtl_rect.width(), pt(140.0));
+        assert_eq!(single_rtl_rect.right(), Some(pt(410.0)));
+
+        // 4. Empty paragraph and whitespace-only paragraph preserve (0.0, paragraph.width) fallback.
+        let empty_item = LaidOutListItem {
+            depth: 0,
+            marker: LaidOutListMarker::Square {
+                rect: Rect::new(Pt::ZERO, pt(4.0), pt(4.0), pt(4.0)).unwrap(),
+            },
+            text_origin: Point {
+                x: pt(16.0),
+                y: Pt::ZERO,
+            },
+            paragraph: ShapedParagraph::empty(),
+        };
+        let empty_rect = list_item_page_rect(origin, leading, &empty_item);
+        assert_eq!(empty_rect.x(), pt(10.0));
+        assert_eq!(empty_rect.y(), pt(20.0));
+        assert_eq!(empty_rect.width(), pt(16.0));
+        assert_eq!(empty_rect.height(), leading);
+
+        let blank_item = LaidOutListItem {
+            depth: 0,
+            marker: LaidOutListMarker::Square {
+                rect: Rect::new(Pt::ZERO, pt(4.0), pt(4.0), pt(4.0)).unwrap(),
+            },
+            text_origin: Point {
+                x: pt(16.0),
+                y: Pt::ZERO,
+            },
+            paragraph: make_paragraph(
+                24.0,
+                14.0,
+                false,
+                vec![make_line(0.0, 14.0, 80.0, 10.0, 0.0)],
+            ),
+        };
+        let blank_rect = list_item_page_rect(origin, leading, &blank_item);
+        // No positive visible_advance line -> fallback to (0.0, paragraph.width=24) -> [16, 40].
+        assert_eq!(blank_rect.x(), pt(10.0));
+        assert_eq!(blank_rect.width(), pt(40.0));
+        assert_eq!(blank_rect.height(), pt(14.0));
+
+        // 5. Overflowing coordinates saturate to Pt::MAX instead of collapsing to 0.0.
+        let overflow_origin = Point {
+            x: pt(2.0e38),
+            y: pt(2.0e38),
+        };
+        let overflow_item = LaidOutListItem {
+            depth: 0,
+            marker: LaidOutListMarker::Square {
+                rect: Rect::new(pt(2.0e38), pt(2.0e38), pt(4.0), pt(4.0)).unwrap(),
+            },
+            text_origin: Point {
+                x: pt(2.0e38),
+                y: pt(2.0e38),
+            },
+            paragraph: make_paragraph(
+                2.0e38,
+                2.0e38,
+                false,
+                vec![make_line(0.0, 2.0e38, 0.0, 2.0e38, 2.0e38)],
+            ),
+        };
+        let overflow_rect = list_item_page_rect(overflow_origin, leading, &overflow_item);
+        assert_eq!(overflow_rect.x(), Pt::MAX);
+        assert_eq!(overflow_rect.y(), Pt::MAX);
+        assert_eq!(overflow_rect.width(), pt(2.0e38));
+        assert_eq!(overflow_rect.height(), pt(2.0e38));
+    }
 
     #[test]
     fn debug_pdf_options_serde_round_trip_defaults_and_rejects_unknown_fields() {

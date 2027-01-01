@@ -21,35 +21,14 @@ import {
 import type { StoryboardSpec } from "../../video/spec.js";
 import { beatKey } from "../../video/text.js";
 import { VideoError, getErrnoCode, isSignalAborted, isVideoError } from "./errors.js";
+import type { AbortSignalLike, LoadedBeatAudio, ResolvedStoryboardAudio } from "./types.js";
 import { parseWav } from "./wav.js";
 import type { WavAudio } from "./wav.js";
-
-export interface LoadedBeatAudio {
-  readonly beatKey: string;
-  readonly sceneIndex: number;
-  readonly beatIndex: number;
-  readonly wavPath: string;
-  readonly wavBytes: Uint8Array;
-  readonly durationSec: number;
-  readonly sampleRate: number;
-  readonly channels: 1 | 2;
-  readonly frameCount: number;
-}
-
-export interface ResolvedStoryboardAudio {
-  readonly clips: ReadonlyMap<string, LoadedBeatAudio>;
-  readonly beatDurations: ReadonlyMap<string, number>;
-  readonly stats: {
-    readonly totalBeats: number;
-    readonly audioBeats: number;
-    readonly silentBeats: number;
-  };
-}
 
 /** @internal */
 export interface ResolveBeatAudioOptions {
   readonly baseDir?: string;
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignalLike;
 }
 
 const RESOLVE_BEAT_AUDIO_OPTION_KEYS = keysOf<ResolveBeatAudioOptions>({
@@ -61,7 +40,7 @@ function isAbortError(err: unknown): boolean {
   return getErrnoCode(err) === "ABORT_ERR" || (err instanceof Error && err.name === "AbortError");
 }
 
-function createAbortError(signal: AbortSignal | undefined, cause?: unknown): VideoError {
+function createAbortError(signal: AbortSignalLike | undefined, cause?: unknown): VideoError {
   return new VideoError("VIDEO_ABORTED", "beat audio loading aborted by caller", {
     cause: signal?.reason ?? cause,
   });

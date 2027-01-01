@@ -7,7 +7,7 @@
  * `RUNTIME_ERROR_CODES` (4) stay locked 1:1 with `f10-core` and `f10-wasm`.
  */
 
-import type { VideoCheckResult } from "./check.js";
+import type { AbortSignalLike, VideoCheckResult } from "./types.js";
 
 export const VIDEO_ERROR_CODES = Object.freeze([
   "INVALID_WAV",
@@ -146,7 +146,7 @@ export function getErrnoCode(err: unknown): string | undefined {
  *
  * @internal
  */
-export function isSignalAborted(signal: AbortSignal | undefined): boolean {
+export function isSignalAborted(signal: AbortSignalLike | undefined): boolean {
   return signal?.aborted === true;
 }
 

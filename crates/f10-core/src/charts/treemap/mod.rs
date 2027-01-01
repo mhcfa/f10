@@ -15,9 +15,10 @@ use crate::charts::scales::{
 };
 use crate::charts::scene::{
     ChartClipState, ChartDiagnostic, ChartError, ChartExternalLegendLoc, ChartOutput,
-    ChartPrimitive, ChartScene, ChartStroke, ChartTreemapLabelBreakdown, ChartTreemapOmittedLabel,
-    ChartTreemapStats, ChartTreemapStatsInput, ChartViewport, CollisionDetailList,
-    MAX_TREEMAP_OMITTED_PREVIEW, pt_non_neg_from_f64, quote_collision_text, rect_center,
+    ChartPrimitive, ChartScene, ChartStroke, ChartTooSmallInput, ChartTreemapLabelBreakdown,
+    ChartTreemapOmittedLabel, ChartTreemapStats, ChartTreemapStatsInput, ChartViewport,
+    CollisionDetailList, MAX_TREEMAP_OMITTED_PREVIEW, pt_non_neg_from_f64, quote_collision_text,
+    rect_center,
 };
 use crate::charts::tag::{ChartChromeKind, ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport};
@@ -1017,14 +1018,15 @@ pub fn render_grouped_treemap(
                 } else {
                     right_legend_too_tall_msg.unwrap_or_default()
                 };
-                return Ok(too_small_output(
+                return Ok(ChartOutput::too_small(ChartTooSmallInput {
                     viewport,
                     plot_box,
-                    resolved_viewport,
-                    theme,
+                    compact_mode: resolved_viewport.compact_mode(),
+                    font_families: &theme.font_families,
+                    domains: None,
                     message,
-                    &missing_glyphs,
-                ));
+                    missing_glyphs: &missing_glyphs,
+                }));
             }
 
             let plot_top = f64::from(plot_box.y().get());
@@ -1373,14 +1375,15 @@ fn solve_treemap_plot_box(
         } else {
             right_legend_too_tall_msg.unwrap_or_default()
         };
-        let early = too_small_output(
+        let early = ChartOutput::too_small(ChartTooSmallInput {
             viewport,
             plot_box,
-            resolved_viewport,
-            theme,
+            compact_mode: resolved_viewport.compact_mode(),
+            font_families: &theme.font_families,
+            domains: None,
             message,
             missing_glyphs,
-        );
+        });
         return Ok((plot_box, Some(early)));
     }
 
@@ -1424,48 +1427,4 @@ fn collect_treemap_diagnostics(
         });
     }
     diagnostics
-}
-
-fn too_small_output(
-    viewport: ChartViewport,
-    plot_box: Rect,
-    resolved_viewport: ResolvedChartViewport,
-    theme: &ChartTheme,
-    message: String,
-    missing_glyphs: &[MissingGlyph],
-) -> ChartOutput {
-    let mut diagnostics = vec![ChartDiagnostic {
-        code: DiagnosticCode::ChartTooSmall,
-        severity: Severity::Error,
-        message,
-    }];
-    if let Some(missing_msg) = format_missing_glyphs_message(missing_glyphs) {
-        diagnostics.push(ChartDiagnostic {
-            code: DiagnosticCode::MissingGlyph,
-            severity: Severity::Error,
-            message: missing_msg,
-        });
-    }
-    ChartOutput {
-        scene: ChartScene {
-            viewport,
-            plot_box,
-            font_families: theme.font_families.clone(),
-            primitives: Vec::new(),
-            zero_baseline: None,
-            compact_mode: resolved_viewport.compact_mode(),
-            clip_state: ChartClipState::Unclipped,
-            domains: None,
-            category_ticks: None,
-            legend: None,
-            value_labels: None,
-            segment_labels: None,
-            end_labels: None,
-            stacked_area: None,
-            polar: None,
-            sankey: None,
-            treemap: None,
-        },
-        diagnostics,
-    }
 }

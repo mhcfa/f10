@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 
@@ -66,7 +67,7 @@ import {
 } from "../src/node/cli/format.js";
 import * as formatModule from "../src/node/cli/format.js";
 import type { CheckJsonOutput } from "../src/node/cli/format.js";
-import { runCli } from "../src/node/cli/index.js";
+import { runCli, writeStreamChunk } from "../src/node/cli/index.js";
 import type { CliIo } from "../src/node/cli/index.js";
 import { CliInputError, loadDocumentInput } from "../src/node/cli/input.js";
 import { GUIDE_REFERENCE_TOPICS, GUIDE_TOPICS } from "../src/node/cli/skills.js";
@@ -805,6 +806,10 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
       kind: "guide",
       mode: { kind: "topic", topic: "all" },
     });
+    expect(parseCliArgs(["guide", "tables"])).toEqual({
+      kind: "guide",
+      mode: { kind: "topic", topic: "tables" },
+    });
     expect(parseCliArgs(["guide", "charts"])).toEqual({
       kind: "guide",
       mode: { kind: "topic", topic: "charts" },
@@ -812,6 +817,14 @@ describe("Unit: CLI argument parsing, page selectors, version, and formatters", 
     expect(parseCliArgs(["guide", "video"])).toEqual({
       kind: "guide",
       mode: { kind: "topic", topic: "video" },
+    });
+    expect(parseCliArgs(["guide", "video-motion"])).toEqual({
+      kind: "guide",
+      mode: { kind: "topic", topic: "video-motion" },
+    });
+    expect(parseCliArgs(["guide", "video-audio"])).toEqual({
+      kind: "guide",
+      mode: { kind: "topic", topic: "video-audio" },
     });
     expect(parseCliArgs(["guide", "--help"])).toEqual({ kind: "help", topic: "guide" });
     expect(parseCliArgs(["--help", "guide"])).toEqual({ kind: "help", topic: "guide" });
@@ -2895,8 +2908,8 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(overview.stdout).not.toContain("checkTextFills");
     expect(overview.stdout).not.toContain("textFillSlot");
     expect(overview.stdout).not.toContain("openRasterSession");
-    expect(overview.stdout).toContain("emitPng(page, options?)");
-    expect(overview.stdout).toContain("emitFrame(page, options?)");
+    expect(overview.stdout).toContain("emitPng()");
+    expect(overview.stdout).toContain("emitFrame()");
     expect(overview.stdout).toContain("savePng()");
     expect(overview.stdout).not.toContain("checkCaptions");
     expect(overview.stdout).not.toContain("compiled.rasterSession");
@@ -2905,24 +2918,34 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(overview.stdout).toContain('"f10-engine/video"');
     expect(overview.stdout).toContain("f10 video check");
     expect(overview.stdout).toContain("f10 video render");
-    expect(overview.stdout).toContain("references/video-and-storyboards.md");
+    expect(overview.stdout).toContain("references/tables-and-formatting.md");
+    expect(overview.stdout).toContain("references/charts.md");
+    expect(overview.stdout).toContain("references/video-storyboards.md");
+    expect(overview.stdout).toContain("references/video-motion.md");
+    expect(overview.stdout).toContain("references/video-audio-and-cli.md");
 
     expect(GUIDE_REFERENCE_TOPICS.map((entry) => entry.name)).toStrictEqual([
       "layout",
+      "tables",
       "charts",
       "themes",
       "diagnostics",
       "video",
+      "video-motion",
+      "video-audio",
     ]);
     expect(GUIDE_TOPICS.map((entry) => entry.name)).toStrictEqual([
       "layout",
+      "tables",
       "charts",
       "themes",
       "diagnostics",
       "video",
+      "video-motion",
+      "video-audio",
       "all",
     ]);
-    expect(GUIDE_TOPICS.at(-1)?.summary).toContain("five reference guides");
+    expect(GUIDE_TOPICS.at(-1)?.summary).toContain("all reference guides");
 
     const list1 = await captureCli(["guide", "--list"]);
     const list2 = await captureCli(["guide", "--list"]);
@@ -2979,10 +3002,10 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(diagnosticsGuide).toContain("INVALID_RASTER_OPTIONS");
     expect(diagnosticsGuide).toContain("INVALID_FRAME_STATE");
     expect(diagnosticsGuide).not.toContain("INVALID_CAPTION_OPTIONS");
-    expect(diagnosticsGuide).toContain("targets(): DocumentTargets");
+    expect(diagnosticsGuide).toContain("targets()");
     expect(diagnosticsGuide).not.toContain("textFillSlot");
-    expect(diagnosticsGuide).toContain("emitPng(page: PageSelector, options?: RasterOptions)");
-    expect(diagnosticsGuide).toContain("emitFrame(page: PageSelector, options?: RasterOptions)");
+    expect(diagnosticsGuide).toContain("emitPng()");
+    expect(diagnosticsGuide).toContain("emitFrame()");
     expect(diagnosticsGuide).not.toContain("openRasterSession");
     expect(diagnosticsGuide).not.toContain("checkTextFills");
     expect(diagnosticsGuide).toContain("straightConnector1");
@@ -2990,8 +3013,27 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     expect(diagnosticsGuide).toContain("f10 video check");
     expect(diagnosticsGuide).toContain("VideoError");
     expect(diagnosticsGuide).toContain("svgElements");
-    expect(diagnosticsGuide).toContain("all 6 concatenated");
-    expect(diagnosticsGuide).toContain("references/video-and-storyboards.md");
+    expect(diagnosticsGuide).toContain("all reference guides");
+    expect(diagnosticsGuide).toContain("references/video-storyboards.md");
+    expect(diagnosticsGuide).toContain("references/video-motion.md");
+    expect(diagnosticsGuide).toContain("references/video-audio-and-cli.md");
+
+    const tablesGuide = topicOutputs.get("tables") ?? "";
+    expect(tablesGuide).toContain("`table`");
+    expect(tablesGuide).toContain("ValueFormatSpec");
+    expect(tablesGuide).toContain("exhibit");
+    expect(tablesGuide).toContain("TABLE_FILL_CONFLICT");
+    expect(tablesGuide).toContain("formatNumber(");
+    expect(tablesGuide).toContain("formatSignedDelta(");
+
+    const chartsGuide = topicOutputs.get("charts") ?? "";
+    expect(chartsGuide).toContain("18");
+    expect(chartsGuide).toContain("footballField");
+    expect(chartsGuide).toContain("sankey");
+    expect(chartsGuide).toContain("callout");
+    expect(chartsGuide).toContain("lineOverlay");
+    expect(chartsGuide).toContain("MISSING_CHART_THEME");
+    expect(chartsGuide).toContain("xyLines");
 
     const themesGuide = topicOutputs.get("themes") ?? "";
     expect(themesGuide).toContain("BuiltDocument");
@@ -3005,64 +3047,81 @@ describe("SDK & CLI ergonomics (Scenarios 4, 6, 7 & 8)", () => {
     const videoGuide = topicOutputs.get("video") ?? "";
     expect(videoGuide).toContain('"f10-engine/video"');
     expect(videoGuide).toContain("VIDEO_PRESETS");
-    expect(videoGuide).toContain("18 `VIDEO_AUDIT_DIAGNOSTIC_CODES`");
-    expect(videoGuide).toContain("7 `VIDEO_ERROR_CODES`");
-    expect(videoGuide).toContain("VIDEO_ERROR_CODES");
-    expect(videoGuide).toContain("VIDEO_ABORTED");
-    expect(videoGuide).toContain("VideoError");
-    expect(videoGuide).not.toContain("openRasterSession");
-    expect(videoGuide).not.toContain("checkTextFills");
-    expect(videoGuide).toContain("checkVideo(");
-    expect(videoGuide).toContain("renderVideo(");
-    expect(videoGuide).toContain("captionCues");
-    expect(videoGuide).toContain("formatSrt(");
-    expect(videoGuide).toContain("formatVtt(");
+    expect(videoGuide).toContain('"morph"');
     expect(videoGuide).toContain("beat.audioFile");
     expect(videoGuide).toContain("activeDurationSec");
-    expect(videoGuide).not.toContain("gemini-3.8-flash-tts");
-    expect(videoGuide).not.toContain("VoiceSpec");
-    expect(videoGuide).not.toContain("F10_TTS_CACHE_DIR");
-    expect(videoGuide).not.toContain("--estimate");
-    expect(videoGuide).not.toContain("--offline");
-    expect(videoGuide).toContain("sidecar-only");
-    expect(videoGuide).not.toContain('"slot"');
-    expect(videoGuide).not.toContain("outerBar");
-    expect(videoGuide).not.toContain("safeZone");
-    expect(videoGuide).not.toContain("TRANSITION_CAPTION_MODE_MISMATCH");
     expect(videoGuide).toContain("target.node(");
     expect(videoGuide).toContain("target.span(");
     expect(videoGuide).toContain("target.svgElement(");
     expect(videoGuide).toContain("target.sankeyPath(");
     expect(videoGuide).toContain("30 Methods");
-    expect(videoGuide).toContain("fillMode");
-    expect(videoGuide).toContain("revealChart");
-    expect(videoGuide).toContain('effect: "revealChart"');
-    expect(videoGuide).toContain("RevealChartOrder");
-    expect(videoGuide).toContain("stackedArea");
-    expect(videoGuide).toContain("footballField");
-    expect(videoGuide).toContain("groupedTreemap");
-    expect(videoGuide).toContain("sankey");
-    expect(videoGuide).not.toContain("growBars");
-    expect(videoGuide).not.toContain("stepBridge");
-    expect(videoGuide).not.toContain("GrowBarsOrder");
-    expect(videoGuide).toContain('effect: "draw"');
-    expect(videoGuide).toContain("revealRows");
-    expect(videoGuide).toContain("highlight");
-    expect(videoGuide).toContain("emphasisBox");
-    expect(videoGuide).toContain("7 Actions");
-    expect(videoGuide).toContain('effect: "zoom"');
-    expect(videoGuide).toContain("paddingPt");
-    expect(videoGuide).toContain("maxZoom");
     expect(videoGuide).toContain("page aspect ratio");
-    expect(videoGuide).toContain("spotlight");
-    expect(videoGuide).not.toContain("safe band");
-    expect(videoGuide).not.toContain("nodeTarget");
-    expect(videoGuide).not.toContain("focusRow");
-    expect(videoGuide).not.toContain("drawConnector");
-    expect(videoGuide).not.toContain("drawLine");
-    expect(videoGuide).not.toContain("typewriter");
-    expect(videoGuide).not.toContain("kenBurns");
-    expect(videoGuide).not.toContain("popIn");
+
+    const videoMotionGuide = topicOutputs.get("video-motion") ?? "";
+    expect(videoMotionGuide).toContain('"morph"');
+    expect(videoMotionGuide).toContain("MORPH_NO_MATCHED_TARGETS");
+    expect(videoMotionGuide).toContain("MORPH_TARGET_HIDDEN_ON_ENTRY");
+    expect(videoMotionGuide).toContain("fillMode");
+    expect(videoMotionGuide).toContain("revealChart");
+    expect(videoMotionGuide).toContain('effect: "revealChart"');
+    expect(videoMotionGuide).toContain("RevealChartOrder");
+    expect(videoMotionGuide).toContain("stackedArea");
+    expect(videoMotionGuide).toContain("footballField");
+    expect(videoMotionGuide).toContain("groupedTreemap");
+    expect(videoMotionGuide).toContain("sankey");
+    expect(videoMotionGuide).toContain('effect: "draw"');
+    expect(videoMotionGuide).toContain("revealRows");
+    expect(videoMotionGuide).toContain("highlight");
+    expect(videoMotionGuide).toContain("emphasisBox");
+    expect(videoMotionGuide).toContain("7 Actions");
+    expect(videoMotionGuide).toContain('effect: "zoom"');
+    expect(videoMotionGuide).toContain("paddingPt");
+    expect(videoMotionGuide).toContain("maxZoom");
+    expect(videoMotionGuide).toContain("spotlight");
+
+    const videoAudioGuide = topicOutputs.get("video-audio") ?? "";
+    expect(videoAudioGuide).toContain('"f10-engine/video"');
+    expect(videoAudioGuide).toContain("20 `VIDEO_AUDIT_DIAGNOSTIC_CODES`");
+    expect(videoAudioGuide).toContain("MORPH_NO_MATCHED_TARGETS");
+    expect(videoAudioGuide).toContain("MORPH_TARGET_HIDDEN_ON_ENTRY");
+    expect(videoAudioGuide).toContain("7 `VIDEO_ERROR_CODES`");
+    expect(videoAudioGuide).toContain("VIDEO_ERROR_CODES");
+    expect(videoAudioGuide).toContain("VIDEO_ABORTED");
+    expect(videoAudioGuide).toContain("VideoError");
+    expect(videoAudioGuide).toContain("checkVideo(");
+    expect(videoAudioGuide).toContain("renderVideo(");
+    expect(videoAudioGuide).toContain("captionCues");
+    expect(videoAudioGuide).toContain("formatSrt(");
+    expect(videoAudioGuide).toContain("formatVtt(");
+    expect(videoAudioGuide).toContain("beat.audioFile");
+    expect(videoAudioGuide).toContain("activeDurationSec");
+    expect(videoAudioGuide).toContain("sidecar-only");
+    expect(videoAudioGuide).toContain("StoryboardMusicSpec");
+
+    for (const guide of [videoGuide, videoMotionGuide, videoAudioGuide]) {
+      expect(guide).not.toContain("openRasterSession");
+      expect(guide).not.toContain("checkTextFills");
+      expect(guide).not.toContain("gemini-3.8-flash-tts");
+      expect(guide).not.toContain("VoiceSpec");
+      expect(guide).not.toContain("F10_TTS_CACHE_DIR");
+      expect(guide).not.toContain("--estimate");
+      expect(guide).not.toContain("--offline");
+      expect(guide).not.toContain('"slot"');
+      expect(guide).not.toContain("outerBar");
+      expect(guide).not.toContain("safeZone");
+      expect(guide).not.toContain("TRANSITION_CAPTION_MODE_MISMATCH");
+      expect(guide).not.toContain("growBars");
+      expect(guide).not.toContain("stepBridge");
+      expect(guide).not.toContain("GrowBarsOrder");
+      expect(guide).not.toContain("safe band");
+      expect(guide).not.toContain("nodeTarget");
+      expect(guide).not.toContain("focusRow");
+      expect(guide).not.toContain("drawConnector");
+      expect(guide).not.toContain("drawLine");
+      expect(guide).not.toContain("typewriter");
+      expect(guide).not.toContain("kenBurns");
+      expect(guide).not.toContain("popIn");
+    }
 
     const expectedAll = `${expectedParts.join("\n\n---\n\n")}\n`;
     const allTopicRun = await captureCli(["guide", "all"]);
@@ -4203,5 +4262,240 @@ describe("Scenario 13: Advisory CONNECTOR_COLLISION warnings in f10 check and f1
     expect(mixedRender.exitCode).toBe(1);
     expect(mixedRender.stderr).toContain("error[EMIT_BLOCKED]:");
     expect(existsSync(blockedPdf)).toBe(false);
+  });
+});
+
+function assertZeroListeners(stream: Writable): void {
+  expect(stream.listenerCount("drain")).toBe(0);
+  expect(stream.listenerCount("error")).toBe(0);
+  expect(stream.listenerCount("close")).toBe(0);
+}
+
+describe("writeStreamChunk stream close and listener cleanup", () => {
+  it("settles pending writes and detaches all listeners on clean destroy() under backpressure", async () => {
+    for (const policy of ["reject", "absorb"] as const) {
+      const stream = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, _callback) {
+          // Intentionally hold callback to simulate stalled backpressured sink.
+        },
+      });
+      const pending = writeStreamChunk(stream, "payload", policy);
+      stream.destroy();
+
+      if (policy === "reject") {
+        await expect(pending).rejects.toThrow("stream closed before write completed");
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+  });
+
+  it("settles cleanly when write callback finishes without drain and stream closes", async () => {
+    for (const policy of ["reject", "absorb"] as const) {
+      const stream = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, callback) {
+          queueMicrotask(() => {
+            callback();
+          });
+        },
+      });
+      // Prevent automatic drain flush by overriding write to return false while calling cb.
+      stream.write = (_chunk: unknown, cb?: unknown): boolean => {
+        if (typeof cb === "function") {
+          queueMicrotask(() => {
+            Reflect.apply(cb, stream, [null]);
+            stream.emit("close");
+          });
+        }
+        return false;
+      };
+
+      const pending = writeStreamChunk(stream, "payload", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toThrow("stream closed before write completed");
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+  });
+
+  it("preserves stream error on destroy(err) under backpressure with zero leaked listeners", async () => {
+    for (const policy of ["reject", "absorb"] as const) {
+      const boom = new Error("broken pipe");
+      const stream = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, _callback) {
+          // Hold pending write until destroy(boom).
+        },
+      });
+      const pending = writeStreamChunk(stream, "payload", policy);
+      stream.destroy(boom);
+
+      if (policy === "reject") {
+        await expect(pending).rejects.toBe(boom);
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+  });
+
+  it("handles synchronous close inside write() cleanly for completed, backpressured, incomplete, and throwing writes", async () => {
+    // 1. Synchronous cb(null) + synchronous close returning true resolves cleanly.
+    for (const policy of ["reject", "absorb"] as const) {
+      const stream = new Writable({
+        write(_c, _e, cb) {
+          cb();
+        },
+      });
+      stream.write = (_chunk: unknown, cb?: unknown): boolean => {
+        if (typeof cb === "function") {
+          Reflect.apply(cb, stream, [null]);
+        }
+        stream.emit("close");
+        return true;
+      };
+      await expect(writeStreamChunk(stream, "ok", policy)).resolves.toBeUndefined();
+      assertZeroListeners(stream);
+    }
+
+    // 2. Synchronous cb(null) + synchronous close returning false (needs drain) settles per policy.
+    for (const policy of ["reject", "absorb"] as const) {
+      const stream = new Writable({
+        write(_c, _e, cb) {
+          cb();
+        },
+      });
+      stream.write = (_chunk: unknown, cb?: unknown): boolean => {
+        if (typeof cb === "function") {
+          Reflect.apply(cb, stream, [null]);
+        }
+        stream.emit("close");
+        return false;
+      };
+      const pending = writeStreamChunk(stream, "needs-drain", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toThrow("stream closed before write completed");
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+
+    // 3. Synchronous close without cb settles per policy (both true and false returns).
+    for (const retVal of [true, false]) {
+      for (const policy of ["reject", "absorb"] as const) {
+        const stream = new Writable({
+          write(_c, _e, cb) {
+            cb();
+          },
+        });
+        stream.write = (): boolean => {
+          stream.emit("close");
+          return retVal;
+        };
+        const pending = writeStreamChunk(stream, "no-cb", policy);
+        if (policy === "reject") {
+          await expect(pending).rejects.toThrow("stream closed before write completed");
+        } else {
+          await expect(pending).resolves.toBeUndefined();
+        }
+        assertZeroListeners(stream);
+      }
+    }
+
+    // 4. Synchronous close followed by synchronous write() throw preserves the thrown error.
+    for (const policy of ["reject", "absorb"] as const) {
+      const boom = new Error("sync write throw");
+      const stream = new Writable({
+        write(_c, _e, cb) {
+          cb();
+        },
+      });
+      stream.write = (): boolean => {
+        stream.emit("close");
+        throw boom;
+      };
+      const pending = writeStreamChunk(stream, "throws", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toBe(boom);
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+  });
+
+  it("detaches all listeners after cb(err) + error/close and after normal backpressure drain", async () => {
+    // 1. cb(err) followed by error + close preserves err and leaves zero listeners.
+    for (const policy of ["reject", "absorb"] as const) {
+      const err = new Error("write callback error");
+      const stream = new Writable({
+        write(_chunk, _encoding, callback) {
+          queueMicrotask(() => {
+            callback(err);
+          });
+        },
+      });
+      const pending = writeStreamChunk(stream, "bad", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toBe(err);
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      await new Promise<void>((r) => {
+        setImmediate(r);
+      });
+      assertZeroListeners(stream);
+    }
+
+    // 2. cb(err) followed only by close (no error event) still detaches all listeners.
+    for (const policy of ["reject", "absorb"] as const) {
+      const err = new Error("callback-only error");
+      const stream = new Writable({
+        write(_c, _e, cb) {
+          cb();
+        },
+      });
+      stream.write = (_chunk: unknown, cb?: unknown): boolean => {
+        if (typeof cb === "function") {
+          queueMicrotask(() => {
+            Reflect.apply(cb, stream, [err]);
+            stream.emit("close");
+          });
+        }
+        return false;
+      };
+      const pending = writeStreamChunk(stream, "bad", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toBe(err);
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      await new Promise<void>((r) => {
+        setImmediate(r);
+      });
+      assertZeroListeners(stream);
+    }
+
+    // 3. Normal backpressure + drain resolves cleanly with zero remaining listeners.
+    let finishWrite: (() => void) | undefined;
+    const stream = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _encoding, callback) {
+        finishWrite = () => {
+          callback();
+        };
+      },
+    });
+    const pending = writeStreamChunk(stream, "backpressured", "reject");
+    expect(finishWrite).toBeDefined();
+    finishWrite?.();
+    await expect(pending).resolves.toBeUndefined();
+    assertZeroListeners(stream);
   });
 });

@@ -4,9 +4,10 @@ import type { DocumentTargets } from "../../src/audit.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { frameTargetKey } from "../../src/video/resolver/index.js";
-import type { ChartPart, FrameState } from "../../src/video/runtime.js";
-import type { ActionSpec } from "../../src/video/spec.js";
+import type { FrameState } from "../../src/video/runtime.js";
+import type { ActionSpec, ChartPart } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline/index.js";
+import { assertFrameUnit } from "../helpers/assertions.js";
 import { assertNoDuplicateOverrideTargets } from "../helpers/video-timeline.js";
 
 const overridesMap = (state: FrameState) =>
@@ -27,6 +28,40 @@ function effectiveTblPnlCellOp(state: FrameState, rowIndex: number, colIndex: nu
       }),
     )?.opacity ?? 1;
   return rOp * cOp;
+}
+
+function effectiveTblPnlOp(
+  state: FrameState,
+  section: "header" | "body",
+  rowIndex: number,
+  colStart: number,
+  colSpan = 1,
+): number {
+  const m = overridesMap(state);
+  const rowKey =
+    section === "header"
+      ? frameTargetKey({ type: "tableHeaderRow", id: "tbl-pnl", index: rowIndex })
+      : frameTargetKey({ type: "tableBodyRow", id: "tbl-pnl", index: rowIndex });
+  const rOp = m.get(rowKey)?.opacity ?? 1;
+  let colOp = 0;
+  for (let c = colStart; c < colStart + colSpan; c += 1) {
+    const op =
+      m.get(frameTargetKey({ type: "tableColumn", id: "tbl-pnl", index: c }))?.opacity ?? 1;
+    if (op > colOp) {
+      colOp = op;
+    }
+  }
+  const cOp =
+    m.get(
+      frameTargetKey({
+        type: "tableCell",
+        id: "tbl-pnl",
+        section,
+        rowIndex,
+        colIndex: colStart,
+      }),
+    )?.opacity ?? 1;
+  return rOp * colOp * cOp;
 }
 
 function makeTrack2Targets(): DocumentTargets {
@@ -509,6 +544,219 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       expect(effectiveTblPnlCellOp(u.state, 3, 0)).toBeCloseTo(0.3, 9);
       expect(effectiveTblPnlCellOp(u.state, 0, 0)).toBeCloseTo(0.3, 9);
     }
+  });
+
+  it("unifies table row/cell and column spotlights into one pool with zero-flash row<->column and cell<->column cross-fades and union multi-target highlights", () => {
+    const targets = makeTrack2Targets();
+
+    // 1. Cross-beat row -> column -> cell handoffs with releaseDurationSec=0.4 (> 0.2 default ramp-in)
+    const sb = storyboard({
+      defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0-row",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableBodyRow("tbl-pnl", "Adj. EBITDA"),
+                  dimOpacity: 0.3,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b1-col",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableColumn("tbl-pnl", "FY26E"),
+                  dimOpacity: 0.3,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b2-cell",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableCell("tbl-pnl", { row: "Free Cash Flow", column: "FY25" }),
+                  dimOpacity: 0.3,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const tl = solveVideoTimeline({ storyboard: sb, targets, video: fps20 });
+
+    // Row 1 -> Col 2 handoff [1.0s..1.4s] = frames 20..28
+    let prevRowOnly = 1.0;
+    let prevColOnly = 0.3;
+    let prevSpanSec = 0.3;
+    let prevHeaderPeer = 1.0;
+    for (let f = 20; f <= 28; f += 1) {
+      const u = tl.stateAt(f);
+      expect(u.type).toBe("frame");
+      if (u.type !== "frame") {
+        continue;
+      }
+      assertNoDuplicateOverrideTargets(u.state);
+      // Background cells (not row 1, not col 2) stay rock-steady at 0.30 (zero brightness flash, zero dark dip!)
+      expect(effectiveTblPnlOp(u.state, "body", 2, 0)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlOp(u.state, "body", 2, 1)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlOp(u.state, "body", 3, 1)).toBeCloseTo(0.3, 9);
+      // Shared intersection cell (row 1, col 2) stays rock-steady at 1.0
+      expect(effectiveTblPnlOp(u.state, "body", 1, 2)).toBeCloseTo(1.0, 9);
+      // Header col 2 stays 1.0; header cols 0 & 1 dim smoothly 1.0 -> 0.30
+      expect(effectiveTblPnlOp(u.state, "header", 0, 2)).toBeCloseTo(1.0, 9);
+      const hdrPeer = effectiveTblPnlOp(u.state, "header", 0, 0);
+      expect(hdrPeer).toBeLessThanOrEqual(prevHeaderPeer + 1e-9);
+      prevHeaderPeer = hdrPeer;
+      // Row-only (1, 0) dims 1.0 -> 0.30; col-only (2, 2) and colSpan:3 section row (0, 0) brighten 0.30 -> 1.0
+      const rowOnly = effectiveTblPnlOp(u.state, "body", 1, 0);
+      const colOnly = effectiveTblPnlOp(u.state, "body", 2, 2);
+      const spanSec = effectiveTblPnlOp(u.state, "body", 0, 0, 3);
+      expect(rowOnly).toBeLessThanOrEqual(prevRowOnly + 1e-9);
+      expect(colOnly).toBeGreaterThanOrEqual(prevColOnly - 1e-9);
+      expect(spanSec).toBeGreaterThanOrEqual(prevSpanSec - 1e-9);
+      prevRowOnly = rowOnly;
+      prevColOnly = colOnly;
+      prevSpanSec = spanSec;
+    }
+    expect(prevRowOnly).toBeCloseTo(0.3, 9);
+    expect(prevColOnly).toBeCloseTo(1.0, 9);
+    expect(prevSpanSec).toBeCloseTo(1.0, 9);
+    expect(prevHeaderPeer).toBeCloseTo(0.3, 9);
+
+    // Settled pure column beat (t = 1.6s = frame 32): emits compact tableColumn overrides only
+    const fColSettled = tl.stateAt(32);
+    expect(fColSettled.type).toBe("frame");
+    if (fColSettled.type === "frame") {
+      const ovs = fColSettled.state.overrides ?? [];
+      expect(ovs.every((o) => o.target.type === "tableColumn")).toBe(true);
+      expect(effectiveTblPnlOp(fColSettled.state, "body", 2, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fColSettled.state, "body", 2, 1)).toBeCloseTo(0.3, 9);
+    }
+
+    // Col 2 -> Cell(2, 1) handoff [2.0s..2.4s] = frames 40..48
+    let prevHdrBack = 0.3;
+    for (let f = 40; f <= 48; f += 1) {
+      const u = tl.stateAt(f);
+      expect(u.type).toBe("frame");
+      if (u.type !== "frame") {
+        continue;
+      }
+      assertNoDuplicateOverrideTargets(u.state);
+      // Background cells stay constant at 0.30
+      expect(effectiveTblPnlOp(u.state, "body", 1, 0)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlOp(u.state, "body", 3, 1)).toBeCloseTo(0.3, 9);
+      // Header col 0 brightens smoothly 0.30 -> 1.0 as column spotlight releases into body-cell spotlight
+      const hdrBack = effectiveTblPnlOp(u.state, "header", 0, 0);
+      expect(hdrBack).toBeGreaterThanOrEqual(prevHdrBack - 1e-9);
+      prevHdrBack = hdrBack;
+    }
+    expect(prevHdrBack).toBeCloseTo(1.0, 9);
+
+    // 2. Simultaneous union targets: [tableBodyRow(1), tableColumn(2)] keeps union at 1.0 and background at 0.30 (no double-dim to 0.09)
+    const unionSb = storyboard({
+      defaults: { beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b-union",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  targets: [
+                    target.tableBodyRow("tbl-pnl", "Adj. EBITDA"),
+                    target.tableColumn("tbl-pnl", "FY26E"),
+                  ],
+                  dimOpacity: 0.3,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const unionTl = solveVideoTimeline({ storyboard: unionSb, targets, video: fps20 });
+    const fUnion = unionTl.stateAt(10);
+    expect(fUnion.type).toBe("frame");
+    if (fUnion.type === "frame") {
+      assertNoDuplicateOverrideTargets(fUnion.state);
+      expect(effectiveTblPnlOp(fUnion.state, "body", 1, 0)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "body", 1, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "body", 2, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "body", 2, 1)).toBeCloseTo(0.3, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "header", 0, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(fUnion.state, "header", 0, 0)).toBeCloseTo(0.3, 9);
+    }
+
+    // 3. Header row -> column handoff keeps header col 2 at 1.0, dims header col 0 smoothly 1.0 -> 0.30, and holds body peers at 0.30
+    const hdrToColSb = storyboard({
+      defaults: { releaseDurationSec: 0.4, beatPauseSec: 0, sceneEndPauseSec: 0 },
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "b0-hdr",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableHeaderRow("tbl-pnl", 0),
+                  dimOpacity: 0.3,
+                  until: "nextBeat",
+                },
+              ],
+            },
+            {
+              id: "b1-col",
+              durationSec: 1.0,
+              actions: [
+                {
+                  effect: "highlight",
+                  target: target.tableColumn("tbl-pnl", "FY26E"),
+                  dimOpacity: 0.3,
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const hdrToColTl = solveVideoTimeline({ storyboard: hdrToColSb, targets, video: fps20 });
+    let prevHdrCol0 = 1.0;
+    for (let f = 20; f <= 28; f += 1) {
+      const u = hdrToColTl.stateAt(f);
+      expect(u.type).toBe("frame");
+      if (u.type !== "frame") {
+        continue;
+      }
+      assertNoDuplicateOverrideTargets(u.state);
+      expect(effectiveTblPnlOp(u.state, "header", 0, 2)).toBeCloseTo(1.0, 9);
+      expect(effectiveTblPnlOp(u.state, "body", 1, 0)).toBeCloseTo(0.3, 9);
+      const hdrCol0 = effectiveTblPnlOp(u.state, "header", 0, 0);
+      expect(hdrCol0).toBeLessThanOrEqual(prevHdrCol0 + 1e-9);
+      prevHdrCol0 = hdrCol0;
+    }
+    expect(prevHdrCol0).toBeCloseTo(0.3, 9);
   });
 
   it("Scenario 4: active emphasisBox draws progressively with easeOutCubic on entry, holds at progress=1, and dissolves opacity on release across box/underline/wash", () => {
@@ -1513,16 +1761,14 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       targets: multiTargets,
       video: fps20,
     });
-    const rpMid = revParallel.stateAt(4); // t = 0.2s: all 3 cards have identical opacity & translateY
-    if (rpMid.type === "frame") {
-      const byId = new Map((rpMid.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      const o1 = byId.get(frameTargetKey({ type: "node", id: "k1" }));
-      const o2 = byId.get(frameTargetKey({ type: "node", id: "k2" }));
-      const o3 = byId.get(frameTargetKey({ type: "node", id: "k3" }));
-      expect(o1?.opacity).toBeGreaterThan(0);
-      expect(o2?.opacity).toBe(o1?.opacity);
-      expect(o3?.opacity).toBe(o1?.opacity);
-    }
+    const rpMid = assertFrameUnit(revParallel.stateAt(4), "rpMid"); // t = 0.2s: all 3 cards have identical opacity & translateY
+    const byId = new Map((rpMid.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const o1 = byId.get(frameTargetKey({ type: "node", id: "k1" }));
+    const o2 = byId.get(frameTargetKey({ type: "node", id: "k2" }));
+    const o3 = byId.get(frameTargetKey({ type: "node", id: "k3" }));
+    expect(o1?.opacity).toBeGreaterThan(0);
+    expect(o2?.opacity).toBe(o1?.opacity);
+    expect(o3?.opacity).toBe(o1?.opacity);
 
     const revCascade = solveVideoTimeline({
       storyboard: storyboard({
@@ -1549,21 +1795,15 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       targets: multiTargets,
       video: fps20,
     });
-    const rcAt015 = revCascade.stateAt(3); // t = 0.15s: k1 animating, k2 & k3 still hidden (0)
-    const rcAt025 = revCascade.stateAt(5); // t = 0.25s: k1 & k2 animating, k3 still hidden (0)
-    if (rcAt015.type === "frame" && rcAt025.type === "frame") {
-      const m15 = new Map(
-        (rcAt015.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      const m25 = new Map(
-        (rcAt025.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      expect(m15.get(frameTargetKey({ type: "node", id: "k1" }))?.opacity).toBeGreaterThan(0);
-      expect(m15.get(frameTargetKey({ type: "node", id: "k2" }))?.opacity).toBe(0);
-      expect(m15.get(frameTargetKey({ type: "node", id: "k3" }))?.opacity).toBe(0);
-      expect(m25.get(frameTargetKey({ type: "node", id: "k2" }))?.opacity).toBeGreaterThan(0);
-      expect(m25.get(frameTargetKey({ type: "node", id: "k3" }))?.opacity).toBe(0);
-    }
+    const rcAt015 = assertFrameUnit(revCascade.stateAt(3), "rcAt015"); // t = 0.15s: k1 animating, k2 & k3 still hidden (0)
+    const rcAt025 = assertFrameUnit(revCascade.stateAt(5), "rcAt025"); // t = 0.25s: k1 & k2 animating, k3 still hidden (0)
+    const m15 = new Map((rcAt015.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const m25 = new Map((rcAt025.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m15.get(frameTargetKey({ type: "node", id: "k1" }))?.opacity).toBeGreaterThan(0);
+    expect(m15.get(frameTargetKey({ type: "node", id: "k2" }))?.opacity).toBe(0);
+    expect(m15.get(frameTargetKey({ type: "node", id: "k3" }))?.opacity).toBe(0);
+    expect(m25.get(frameTargetKey({ type: "node", id: "k2" }))?.opacity).toBeGreaterThan(0);
+    expect(m25.get(frameTargetKey({ type: "node", id: "k3" }))?.opacity).toBe(0);
 
     // 3. Heterogeneous draw.targets[] (rule + svgElement + callout mark + diagram connector w/ auto-label)
     const heteroDrawTl = solveVideoTimeline({
@@ -1596,34 +1836,34 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       targets: multiTargets,
       video: fps20,
     });
-    const hdAt035 = heteroDrawTl.stateAt(7); // t = 0.35s: all 4 items mid-stroke
-    if (hdAt035.type === "frame") {
-      const m = new Map((hdAt035.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(
-        m.get(frameTargetKey({ type: "node", id: "rule-1" }))?.strokeReveal?.progress,
-      ).toBeGreaterThan(0);
-      expect(
-        m.get(frameTargetKey({ type: "svgElement", id: "art", elementId: "ring" }))?.strokeReveal
-          ?.progress,
-      ).toBeGreaterThan(0);
-      // Callout mark uses `leader` strokeReveal (per-item chartMarkKind)
-      expect(
-        m.get(
-          frameTargetKey({
-            type: "chart",
-            id: "bars",
-            target: { kind: "mark", markIndex: 0 },
-            part: "leader",
-          }),
-        )?.strokeReveal?.progress,
-      ).toBeGreaterThan(0);
-      expect(
-        m.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 0 }))?.strokeReveal
-          ?.progress,
-      ).toBeGreaterThan(0);
-      // Auto connector label starts at slot 3 (t=0.3s) and stays 0 until lateFade [0.85, 1.0] -> u=(0.05/0.4)=0.125 -> 0
-      expect(m.get(frameTargetKey({ type: "node", id: "diag-lbl" }))?.opacity).toBe(0);
-    }
+    const hdAt035 = assertFrameUnit(heteroDrawTl.stateAt(7), "hdAt035"); // t = 0.35s: all 4 items mid-stroke
+    const hdMap = new Map(
+      (hdAt035.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    expect(
+      hdMap.get(frameTargetKey({ type: "node", id: "rule-1" }))?.strokeReveal?.progress,
+    ).toBeGreaterThan(0);
+    expect(
+      hdMap.get(frameTargetKey({ type: "svgElement", id: "art", elementId: "ring" }))?.strokeReveal
+        ?.progress,
+    ).toBeGreaterThan(0);
+    // Callout mark uses `leader` strokeReveal (per-item chartMarkKind)
+    expect(
+      hdMap.get(
+        frameTargetKey({
+          type: "chart",
+          id: "bars",
+          target: { kind: "mark", markIndex: 0 },
+          part: "leader",
+        }),
+      )?.strokeReveal?.progress,
+    ).toBeGreaterThan(0);
+    expect(
+      hdMap.get(frameTargetKey({ type: "diagramConnector", id: "diag", index: 0 }))?.strokeReveal
+        ?.progress,
+    ).toBeGreaterThan(0);
+    // Auto connector label starts at slot 3 (t=0.3s) and stays 0 until lateFade [0.85, 1.0] -> u=(0.05/0.4)=0.125 -> 0
+    expect(hdMap.get(frameTargetKey({ type: "node", id: "diag-lbl" }))?.opacity).toBe(0);
 
     // 3b. Multi-element revealRows.targets[] uses default 0.06s sequential stagger across rows & list items
     const fps50 = { widthPx: 960, heightPx: 540, fps: 50 } as const;
@@ -1657,32 +1897,24 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
     const row0Key = frameTargetKey({ type: "tableBodyRow", id: "tbl", index: 0 });
     const row1Key = frameTargetKey({ type: "tableBodyRow", id: "tbl", index: 1 });
     const list0Key = frameTargetKey({ type: "listItem", id: "lst", index: 0 });
-    const mrAt004 = multiRowsTl.stateAt(2); // t = 0.04s: row 0 animating, row 1 (0.06s) & list 0 (0.12s) hidden
-    const mrAt008 = multiRowsTl.stateAt(4); // t = 0.08s: row 0 & row 1 animating, list 0 still hidden
-    const mrAt014 = multiRowsTl.stateAt(7); // t = 0.14s: list 0 animating
-    if (mrAt004.type === "frame" && mrAt008.type === "frame" && mrAt014.type === "frame") {
-      const m04 = new Map(
-        (mrAt004.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      const m08 = new Map(
-        (mrAt008.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      const m14 = new Map(
-        (mrAt014.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      expect(m04.get(row0Key)?.opacity).toBeGreaterThan(0);
-      expect(m04.get(row0Key)?.opacity).toBeLessThan(1);
-      expect(m04.get(row0Key)?.transform?.translateY).toBeGreaterThan(0);
-      expect(m04.get(row1Key)?.opacity).toBe(0);
-      expect(m04.get(list0Key)?.opacity).toBe(0);
+    const mrAt004 = assertFrameUnit(multiRowsTl.stateAt(2), "mrAt004"); // t = 0.04s: row 0 animating, row 1 (0.06s) & list 0 (0.12s) hidden
+    const mrAt008 = assertFrameUnit(multiRowsTl.stateAt(4), "mrAt008"); // t = 0.08s: row 0 & row 1 animating, list 0 still hidden
+    const mrAt014 = assertFrameUnit(multiRowsTl.stateAt(7), "mrAt014"); // t = 0.14s: list 0 animating
+    const mr04 = new Map((mrAt004.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const mr08 = new Map((mrAt008.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const mr14 = new Map((mrAt014.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(mr04.get(row0Key)?.opacity).toBeGreaterThan(0);
+    expect(mr04.get(row0Key)?.opacity).toBeLessThan(1);
+    expect(mr04.get(row0Key)?.transform?.translateY).toBeGreaterThan(0);
+    expect(mr04.get(row1Key)?.opacity).toBe(0);
+    expect(mr04.get(list0Key)?.opacity).toBe(0);
 
-      expect(m08.get(row1Key)?.opacity).toBeGreaterThan(0);
-      expect(m08.get(row1Key)?.opacity).toBeLessThan(m08.get(row0Key)?.opacity ?? 0);
-      expect(m08.get(list0Key)?.opacity).toBe(0);
+    expect(mr08.get(row1Key)?.opacity).toBeGreaterThan(0);
+    expect(mr08.get(row1Key)?.opacity).toBeLessThan(mr08.get(row0Key)?.opacity ?? 0);
+    expect(mr08.get(list0Key)?.opacity).toBe(0);
 
-      expect(m14.get(list0Key)?.opacity).toBeGreaterThan(0);
-      expect(m14.get(list0Key)?.opacity).toBeLessThan(1);
-    }
+    expect(mr14.get(list0Key)?.opacity).toBeGreaterThan(0);
+    expect(mr14.get(list0Key)?.opacity).toBeLessThan(1);
 
     // 4a. Heterogeneous multi-chart revealChart.targets[] with omitted durationSec/staggerSec:
     //     bars (timelineBars: dur=0.40, stag=0.06, 2 cats -> end=0.46, autoMark fade [0.30, 0.46])
@@ -1737,38 +1969,40 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       id: "lines",
       target: { kind: "mark", markIndex: 0 },
     });
-    const hc004 = heteroChartTl.stateAt(2); // t = 0.04s: bars bar 0 animating, lines ser 0 hidden (< 0.06s targetStagger)
-    const hc010 = heteroChartTl.stateAt(5); // t = 0.10s: bars uses scaleY, lines uses strokeReveal
-    const hc038 = heteroChartTl.stateAt(19); // t = 0.38s: bars autoMark mid-fade [0.30, 0.46], lines autoMark still 0
-    const hc050 = heteroChartTl.stateAt(25); // t = 0.50s: bars autoMark settled, lines autoMark still 0 (< 0.59s)
-    const hc070 = heteroChartTl.stateAt(35); // t = 0.70s: bars autoMark settled, lines autoMark mid-fade [0.59, 0.81]
-    if (
-      hc004.type === "frame" &&
-      hc010.type === "frame" &&
-      hc038.type === "frame" &&
-      hc050.type === "frame" &&
-      hc070.type === "frame"
-    ) {
-      const m04 = new Map((hc004.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      const m10 = new Map((hc010.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      const m38 = new Map((hc038.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      const m50 = new Map((hc050.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      const m70 = new Map((hc070.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const hc004 = assertFrameUnit(heteroChartTl.stateAt(2), "hc004"); // t = 0.04s: bars bar 0 animating, lines ser 0 hidden (< 0.06s targetStagger)
+    const hc010 = assertFrameUnit(heteroChartTl.stateAt(5), "hc010"); // t = 0.10s: bars uses scaleY, lines uses strokeReveal
+    const hc038 = assertFrameUnit(heteroChartTl.stateAt(19), "hc038"); // t = 0.38s: bars autoMark mid-fade [0.30, 0.46], lines autoMark still 0
+    const hc050 = assertFrameUnit(heteroChartTl.stateAt(25), "hc050"); // t = 0.50s: bars autoMark settled, lines autoMark still 0 (< 0.59s)
+    const hc070 = assertFrameUnit(heteroChartTl.stateAt(35), "hc070"); // t = 0.70s: bars autoMark settled, lines autoMark mid-fade [0.59, 0.81]
+    const hc04Map = new Map(
+      (hc004.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    const hc10Map = new Map(
+      (hc010.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    const hc38Map = new Map(
+      (hc038.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    const hc50Map = new Map(
+      (hc050.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    const hc70Map = new Map(
+      (hc070.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
 
-      expect(m04.get(barsBar0ShapeKey)?.transform?.scaleY).toBeGreaterThan(0);
-      expect(m04.get(linesSer0Key)?.opacity).toBe(0);
+    expect(hc04Map.get(barsBar0ShapeKey)?.transform?.scaleY).toBeGreaterThan(0);
+    expect(hc04Map.get(linesSer0Key)?.opacity).toBe(0);
 
-      expect(m10.get(barsBar0ShapeKey)?.transform?.scaleY).toBeGreaterThan(0);
-      expect(m10.get(linesSer0StrokeKey)?.strokeReveal?.progress).toBeGreaterThan(0);
+    expect(hc10Map.get(barsBar0ShapeKey)?.transform?.scaleY).toBeGreaterThan(0);
+    expect(hc10Map.get(linesSer0StrokeKey)?.strokeReveal?.progress).toBeGreaterThan(0);
 
-      // Disjoint per-chart autoChartMarks windows (would fail if global maxEndSec/itemDurationSec were used)
-      expect(m38.get(barsMarkKey)?.opacity).toBeCloseTo(0.5, 4);
-      expect(m38.get(linesMarkKey)?.opacity).toBe(0);
-      expect(m50.get(barsMarkKey)).toBeUndefined();
-      expect(m50.get(linesMarkKey)?.opacity).toBe(0);
-      expect(m70.get(barsMarkKey)).toBeUndefined();
-      expect(m70.get(linesMarkKey)?.opacity).toBeCloseTo(0.5, 4);
-    }
+    // Disjoint per-chart autoChartMarks windows (would fail if global maxEndSec/itemDurationSec were used)
+    expect(hc38Map.get(barsMarkKey)?.opacity).toBeCloseTo(0.5, 4);
+    expect(hc38Map.get(linesMarkKey)?.opacity).toBe(0);
+    expect(hc50Map.get(barsMarkKey)).toBeUndefined();
+    expect(hc50Map.get(linesMarkKey)?.opacity).toBe(0);
+    expect(hc70Map.get(barsMarkKey)).toBeUndefined();
+    expect(hc70Map.get(linesMarkKey)?.opacity).toBeCloseTo(0.5, 4);
 
     // 4b. Multi-chart stackedTimelineBars (order: "series") with distinct series counts (2 vs 4)
     //     falsifiably exercises independent per-chart stackedCategoryOwners late-fade windows:
@@ -1812,22 +2046,20 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       target: { kind: "stackCategory", categoryIndex: 0 },
       part: "label",
     });
-    const ms042 = multiStackedTl.stateAt(21); // t = 0.42s: stacked mid-fade, stacked4 hidden
-    const ms054 = multiStackedTl.stateAt(27); // t = 0.54s: stacked settled, stacked4 still hidden
-    const ms072 = multiStackedTl.stateAt(36); // t = 0.72s: stacked settled, stacked4 mid-fade
-    if (ms042.type === "frame" && ms054.type === "frame" && ms072.type === "frame") {
-      const m42 = new Map((ms042.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      const m54 = new Map((ms054.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      const m72 = new Map((ms072.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m42.get(stkCatLblKey)?.opacity).toBeGreaterThan(0);
-      expect(m42.get(stkCatLblKey)?.opacity).toBeLessThan(1);
-      expect(m42.get(stk4CatLblKey)?.opacity).toBe(0);
-      expect(m54.get(stkCatLblKey)).toBeUndefined();
-      expect(m54.get(stk4CatLblKey)?.opacity).toBe(0);
-      expect(m72.get(stkCatLblKey)).toBeUndefined();
-      expect(m72.get(stk4CatLblKey)?.opacity).toBeGreaterThan(0);
-      expect(m72.get(stk4CatLblKey)?.opacity).toBeLessThan(1);
-    }
+    const ms042 = assertFrameUnit(multiStackedTl.stateAt(21), "ms042"); // t = 0.42s: stacked mid-fade, stacked4 hidden
+    const ms054 = assertFrameUnit(multiStackedTl.stateAt(27), "ms054"); // t = 0.54s: stacked settled, stacked4 still hidden
+    const ms072 = assertFrameUnit(multiStackedTl.stateAt(36), "ms072"); // t = 0.72s: stacked settled, stacked4 mid-fade
+    const m42 = new Map((ms042.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const m54 = new Map((ms054.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const m72 = new Map((ms072.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m42.get(stkCatLblKey)?.opacity).toBeGreaterThan(0);
+    expect(m42.get(stkCatLblKey)?.opacity).toBeLessThan(1);
+    expect(m42.get(stk4CatLblKey)?.opacity).toBe(0);
+    expect(m54.get(stkCatLblKey)).toBeUndefined();
+    expect(m54.get(stk4CatLblKey)?.opacity).toBe(0);
+    expect(m72.get(stkCatLblKey)).toBeUndefined();
+    expect(m72.get(stk4CatLblKey)?.opacity).toBeGreaterThan(0);
+    expect(m72.get(stk4CatLblKey)?.opacity).toBeLessThan(1);
   });
 
   it("Scenario 6 & 7: animates sankeyPath hops decoupled from staggerSec, DAG-frontier anchor skipping, reveal on sankeyPath, and deduplicated highlight spotlights", () => {
@@ -2038,89 +2270,79 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
     const dagTl = solveVideoTimeline({ storyboard: dagSb, targets: skTargets, video: fps20 });
 
     // Beat 0: t=0.15s -> rev animating (scaleY + lateFade), rev->gp hidden (0)
-    const f015 = dagTl.stateAt(3);
+    const f015 = assertFrameUnit(dagTl.stateAt(3), "f015");
     // Beat 0: t=0.45s -> rev settled, rev->gp wiping (0 < progress < 1), gp still hidden (0)
-    const f045 = dagTl.stateAt(9);
+    const f045 = assertFrameUnit(dagTl.stateAt(9), "f045");
     // Beat 1: t=2.65s (0.15s into beat 1) -> gp steady (not overridden), BOTH gp->rd and gp->sga wiping!
-    const f265 = dagTl.stateAt(53);
+    const f265 = assertFrameUnit(dagTl.stateAt(53), "f265");
     // Beat 1: t=2.95s -> gp->rd & gp->sga settled, BOTH rd & sga animating!
-    const f295 = dagTl.stateAt(59);
+    const f295 = assertFrameUnit(dagTl.stateAt(59), "f295");
     // Beat 2: t=4.25s (0.75s into beat 2: alt [3.5..3.8], alt->ebitda [3.8..4.1], ebitda skipped, ebitda->tax [4.1..4.4])
-    const f425 = dagTl.stateAt(85);
+    const f425 = assertFrameUnit(dagTl.stateAt(85), "f425");
     // Beat 3: t=5.15s -> alt & gp steady, bridge link alt->gp wiping!
-    const f515 = dagTl.stateAt(103);
+    const f515 = assertFrameUnit(dagTl.stateAt(103), "f515");
     // Beat 4: t=6.0s -> spotlight settled at dimOpacity 0.25, chrome untouched, highlighted paths at 1.0
-    const f600 = dagTl.stateAt(120);
+    const f600 = assertFrameUnit(dagTl.stateAt(120), "f600");
 
-    if (
-      f015.type === "frame" &&
-      f045.type === "frame" &&
-      f265.type === "frame" &&
-      f295.type === "frame" &&
-      f425.type === "frame" &&
-      f515.type === "frame" &&
-      f600.type === "frame"
-    ) {
-      const m015 = new Map((f015.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m015.get(nodeKey("rev", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
-      expect(m015.get(nodeKey("rev", "label"))?.opacity).toBe(0);
-      expect(m015.get(linkKey("rev", "gp"))?.opacity).toBe(0);
+    const m015 = new Map((f015.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m015.get(nodeKey("rev", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
+    expect(m015.get(nodeKey("rev", "label"))?.opacity).toBe(0);
+    expect(m015.get(linkKey("rev", "gp"))?.opacity).toBe(0);
 
-      const m045 = new Map((f045.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m045.get(nodeKey("rev", "shape"))).toBeUndefined();
-      expect(m045.get(linkKey("rev", "gp", "shape"))?.wipe?.progress).toBeGreaterThan(0);
-      expect(m045.get(linkKey("rev", "gp", "shape"))?.wipe?.progress).toBeLessThan(1);
-      expect(m045.get(nodeKey("gp"))?.opacity).toBe(0);
+    const m045 = new Map((f045.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m045.get(nodeKey("rev", "shape"))).toBeUndefined();
+    expect(m045.get(linkKey("rev", "gp", "shape"))?.wipe?.progress).toBeGreaterThan(0);
+    expect(m045.get(linkKey("rev", "gp", "shape"))?.wipe?.progress).toBeLessThan(1);
+    expect(m045.get(nodeKey("gp"))?.opacity).toBe(0);
 
-      // Beat 1: zero dead delay on skipped `gp`, full durationSec link wipes even with staggerSec: 0!
-      const m265 = new Map((f265.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m265.get(nodeKey("gp"))).toBeUndefined();
-      expect(m265.get(nodeKey("gp", "shape"))).toBeUndefined();
-      expect(m265.get(linkKey("gp", "rd", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
-      expect(m265.get(linkKey("gp", "sga", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
-      expect(m265.get(nodeKey("rd"))?.opacity).toBe(0);
-      expect(m265.get(nodeKey("sga"))?.opacity).toBe(0);
+    // Beat 1: zero dead delay on skipped `gp`, full durationSec link wipes even with staggerSec: 0!
+    const m265 = new Map((f265.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m265.get(nodeKey("gp"))).toBeUndefined();
+    expect(m265.get(nodeKey("gp", "shape"))).toBeUndefined();
+    expect(m265.get(linkKey("gp", "rd", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+    expect(m265.get(linkKey("gp", "sga", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+    expect(m265.get(nodeKey("rd"))?.opacity).toBe(0);
+    expect(m265.get(nodeKey("sga"))?.opacity).toBe(0);
 
-      const m295 = new Map((f295.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m295.get(linkKey("gp", "rd", "shape"))).toBeUndefined();
-      expect(m295.get(nodeKey("rd", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
-      expect(m295.get(nodeKey("sga", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
+    const m295 = new Map((f295.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m295.get(linkKey("gp", "rd", "shape"))).toBeUndefined();
+    expect(m295.get(nodeKey("rd", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
+    expect(m295.get(nodeKey("sga", "shape"))?.transform?.scaleY).toBeGreaterThan(0);
 
-      // Beat 2: interior anchor `ebitda` skipped with zero dead delay -> `ebitda->tax` wipes at [4.1..4.4]
-      const m425 = new Map((f425.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m425.get(nodeKey("ebitda"))).toBeUndefined();
-      expect(m425.get(nodeKey("ebitda", "shape"))).toBeUndefined();
-      expect(m425.get(linkKey("ebitda", "tax", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+    // Beat 2: interior anchor `ebitda` skipped with zero dead delay -> `ebitda->tax` wipes at [4.1..4.4]
+    const m425 = new Map((f425.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m425.get(nodeKey("ebitda"))).toBeUndefined();
+    expect(m425.get(nodeKey("ebitda", "shape"))).toBeUndefined();
+    expect(m425.get(linkKey("ebitda", "tax", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
 
-      // Beat 3: bridge link wipes immediately at [5.0..5.3]
-      const m515 = new Map((f515.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m515.get(nodeKey("alt"))).toBeUndefined();
-      expect(m515.get(nodeKey("gp"))).toBeUndefined();
-      expect(m515.get(linkKey("alt", "gp", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
+    // Beat 3: bridge link wipes immediately at [5.0..5.3]
+    const m515 = new Map((f515.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m515.get(nodeKey("alt"))).toBeUndefined();
+    expect(m515.get(nodeKey("gp"))).toBeUndefined();
+    expect(m515.get(linkKey("alt", "gp", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
 
-      // Beat 4: spotlight keeps all highlighted path members at 1.0, dims peer data to 0.25, keeps chrome untouched
-      const m600 = new Map((f600.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m600.get(frameTargetKey({ type: "chartRole", id: "sk", role: "data" }))?.opacity).toBe(
-        0.25,
-      );
-      expect(
-        m600.get(frameTargetKey({ type: "chartRole", id: "sk", role: "chrome" })),
-      ).toBeUndefined();
-      for (const expectedFull of [
-        nodeKey("rev"),
-        linkKey("rev", "gp"),
-        nodeKey("gp"),
-        linkKey("gp", "rd"),
-        nodeKey("rd"),
-        linkKey("gp", "sga"),
-        nodeKey("sga"),
-      ]) {
-        expect(m600.get(expectedFull)?.opacity, expectedFull).toBe(1);
-      }
-      // Peer nodes/links inherit 0.25 without explicit 1.0 override
-      expect(m600.get(nodeKey("ebitda"))).toBeUndefined();
-      expect(m600.get(linkKey("gp", "ebitda"))).toBeUndefined();
+    // Beat 4: spotlight keeps all highlighted path members at 1.0, dims peer data to 0.25, keeps chrome untouched
+    const m600 = new Map((f600.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m600.get(frameTargetKey({ type: "chartRole", id: "sk", role: "data" }))?.opacity).toBe(
+      0.25,
+    );
+    expect(
+      m600.get(frameTargetKey({ type: "chartRole", id: "sk", role: "chrome" })),
+    ).toBeUndefined();
+    for (const expectedFull of [
+      nodeKey("rev"),
+      linkKey("rev", "gp"),
+      nodeKey("gp"),
+      linkKey("gp", "rd"),
+      nodeKey("rd"),
+      linkKey("gp", "sga"),
+      nodeKey("sga"),
+    ]) {
+      expect(m600.get(expectedFull)?.opacity, expectedFull).toBe(1);
     }
+    // Peer nodes/links inherit 0.25 without explicit 1.0 override
+    expect(m600.get(nodeKey("ebitda"))).toBeUndefined();
+    expect(m600.get(linkKey("gp", "ebitda"))).toBeUndefined();
 
     // 2. Branching `staggerSec: 0.2` offsets branch 1 by 0.2s while still keeping full 0.3s wipes
     const staggeredBranchTl = solveVideoTimeline({
@@ -2162,20 +2384,14 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       targets: skTargets,
       video: fps20,
     });
-    const sbAt110 = staggeredBranchTl.stateAt(22); // t = 1.10s: gp->rd wiping, gp->sga still hidden (starts 1.2s)
-    const sbAt135 = staggeredBranchTl.stateAt(27); // t = 1.35s: gp->rd settled, gp->sga at midpoint (0.15/0.3 = 0.5)
-    if (sbAt110.type === "frame" && sbAt135.type === "frame") {
-      const m110 = new Map(
-        (sbAt110.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      const m135 = new Map(
-        (sbAt135.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      expect(m110.get(linkKey("gp", "rd", "shape"))?.wipe?.progress).toBeGreaterThan(0);
-      expect(m110.get(linkKey("gp", "sga"))?.opacity).toBe(0);
-      expect(m135.get(linkKey("gp", "rd", "shape"))).toBeUndefined();
-      expect(m135.get(linkKey("gp", "sga", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
-    }
+    const sbAt110 = assertFrameUnit(staggeredBranchTl.stateAt(22), "sbAt110"); // t = 1.10s: gp->rd wiping, gp->sga still hidden (starts 1.2s)
+    const sbAt135 = assertFrameUnit(staggeredBranchTl.stateAt(27), "sbAt135"); // t = 1.35s: gp->rd settled, gp->sga at midpoint (0.15/0.3 = 0.5)
+    const m110 = new Map((sbAt110.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const m135 = new Map((sbAt135.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m110.get(linkKey("gp", "rd", "shape"))?.wipe?.progress).toBeGreaterThan(0);
+    expect(m110.get(linkKey("gp", "sga"))?.opacity).toBe(0);
+    expect(m135.get(linkKey("gp", "rd", "shape"))).toBeUndefined();
+    expect(m135.get(linkKey("gp", "sga", "shape"))?.wipe?.progress).toBeCloseTo(0.5, 4);
 
     // 3. `reveal` on `sankeyPath` fades & translates all unentered members together as one unit while skipping anchor
     const revealPathTl = solveVideoTimeline({
@@ -2210,18 +2426,16 @@ describe("Track 2: Precision focus, intra-beat fractional handoffs, table cells,
       targets: skTargets,
       video: fps20,
     });
-    const rpAt070 = revealPathTl.stateAt(14); // t = 0.70s (midpoint of [0.5, 0.9]): gp steady, gp->rd & rd move together
-    if (rpAt070.type === "frame") {
-      const m = new Map((rpAt070.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(m.get(nodeKey("gp"))).toBeUndefined();
-      const lOv = m.get(linkKey("gp", "rd"));
-      const nOv = m.get(nodeKey("rd"));
-      expect(lOv?.opacity).toBeGreaterThan(0);
-      expect(lOv?.opacity).toBeLessThan(1);
-      expect(nOv?.opacity).toBe(lOv?.opacity);
-      expect(lOv?.transform?.translateY).toBeGreaterThan(0);
-      expect(nOv?.transform?.translateY).toBe(lOv?.transform?.translateY);
-    }
+    const rpAt070 = assertFrameUnit(revealPathTl.stateAt(14), "rpAt070"); // t = 0.70s (midpoint of [0.5, 0.9]): gp steady, gp->rd & rd move together
+    const m = new Map((rpAt070.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(m.get(nodeKey("gp"))).toBeUndefined();
+    const lOv = m.get(linkKey("gp", "rd"));
+    const nOv = m.get(nodeKey("rd"));
+    expect(lOv?.opacity).toBeGreaterThan(0);
+    expect(lOv?.opacity).toBeLessThan(1);
+    expect(nOv?.opacity).toBe(lOv?.opacity);
+    expect(lOv?.transform?.translateY).toBeGreaterThan(0);
+    expect(nOv?.transform?.translateY).toBe(lOv?.transform?.translateY);
   });
 });
 

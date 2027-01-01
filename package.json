@@ -1,6 +1,6 @@
 {
   "name": "f10-engine",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Programmatic document and narrated video compiler with deterministic layout verification, PDF, editable PPTX, PNG, and MP4 output",
   "keywords": [
     "charts",

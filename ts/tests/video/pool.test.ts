@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { Worker } from "node:worker_threads";
 
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -289,6 +290,106 @@ describe("Scenario 1: FontSet/ImageAssets snapshotting, compileSpecJson fidelity
     }
   });
 
+  it("handles empty, non-bundled, bundled-only, 0-byte, prototype-key, non-handle, and forged-prototype snapshot boundaries", () => {
+    const rawFont1 = new Uint8Array(readFileSync(SAMPLE_FONT_PATH_1));
+    const rawFont2 = new Uint8Array(readFileSync(SAMPLE_FONT_PATH_2));
+
+    // Empty non-bundled FontSet.
+    const emptyFonts = new FontSet();
+    try {
+      expect(snapshotFontSet(emptyFonts)).toEqual({ bundledLatin: false, blobs: [] });
+
+      // Non-bundled FontSet with registered fonts + failed registration.
+      emptyFonts.register(rawFont1);
+      expect(() => emptyFonts.register(new Uint8Array([9, 8, 7]))).toThrowError(F10Error);
+      emptyFonts.register(rawFont2);
+      const nonBundledSnap = snapshotFontSet(emptyFonts);
+      expect(nonBundledSnap.bundledLatin).toBe(false);
+      expect(nonBundledSnap.blobs).toHaveLength(2);
+      expect(Buffer.isBuffer(nonBundledSnap.blobs[0])).toBe(false);
+      expect(Buffer.isBuffer(nonBundledSnap.blobs[1])).toBe(false);
+      expect(Buffer.compare(nonBundledSnap.blobs[0] ?? new Uint8Array(), rawFont1)).toBe(0);
+      expect(Buffer.compare(nonBundledSnap.blobs[1] ?? new Uint8Array(), rawFont2)).toBe(0);
+    } finally {
+      emptyFonts.dispose();
+    }
+
+    // Bundled-only FontSet exports zero user blobs (bundled blobs are never copied out of WASM).
+    const bundledOnly = FontSet.withBundledLatin();
+    try {
+      expect(bundledOnly.blobCount()).toBeGreaterThan(0);
+      expect(snapshotFontSet(bundledOnly)).toEqual({ bundledLatin: true, blobs: [] });
+    } finally {
+      bundledOnly.dispose();
+    }
+
+    // Empty ImageAssets + 0-byte Uint8Array(0) + empty/prototype keys.
+    const images = new ImageAssets();
+    try {
+      expect(snapshotImageAssets(images)).toEqual([]);
+
+      images.insert("empty", new Uint8Array(0));
+      images.insert("", new Uint8Array([1]));
+      images.insert("__proto__", new Uint8Array([2, 3]));
+      images.insert("toString", new Uint8Array([4]));
+      images.insert("constructor", new Uint8Array([5, 6]));
+      // Overwrite preserves insertion order.
+      images.insert("__proto__", new Uint8Array([7, 8, 9]));
+
+      const snap = snapshotImageAssets(images);
+      expect(snap.map(([k]) => k)).toEqual(["empty", "", "__proto__", "toString", "constructor"]);
+      expect(snap[0]?.[1]).toBeInstanceOf(Uint8Array);
+      expect(Buffer.isBuffer(snap[0]?.[1])).toBe(false);
+      expect(snap[0]?.[1].byteLength).toBe(0);
+      expect(snap[1]?.[1]).toEqual(new Uint8Array([1]));
+      expect(snap[2]?.[1]).toEqual(new Uint8Array([7, 8, 9]));
+      expect(snap[3]?.[1]).toEqual(new Uint8Array([4]));
+      expect(snap[4]?.[1]).toEqual(new Uint8Array([5, 6]));
+    } finally {
+      images.dispose();
+    }
+
+    // Non-handle arguments reject with F10Error("INVALID_VALUE").
+    const liveFonts = new FontSet();
+    const liveImages = new ImageAssets();
+    try {
+      for (const bad of [null, undefined, {}, 42, "fonts", liveImages]) {
+        expect(() => {
+          Reflect.apply(snapshotFontSet, undefined, [bad]);
+        }).toThrowError(F10Error);
+        try {
+          Reflect.apply(snapshotFontSet, undefined, [bad]);
+        } catch (err: unknown) {
+          expect(err).toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+        }
+      }
+      for (const bad of [null, undefined, {}, 42, "images", liveFonts]) {
+        expect(() => {
+          Reflect.apply(snapshotImageAssets, undefined, [bad]);
+        }).toThrowError(F10Error);
+        try {
+          Reflect.apply(snapshotImageAssets, undefined, [bad]);
+        } catch (err: unknown) {
+          expect(err).toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+        }
+      }
+    } finally {
+      liveImages.dispose();
+      liveFonts.dispose();
+    }
+
+    // Forged prototype objects fail JS private-field brand checks with TypeError.
+    const forgedFonts: unknown = Object.create(FontSet.prototype);
+    expect(() => {
+      Reflect.apply(snapshotFontSet, undefined, [forgedFonts]);
+    }).toThrow(TypeError);
+
+    const forgedImages: unknown = Object.create(ImageAssets.prototype);
+    expect(() => {
+      Reflect.apply(snapshotImageAssets, undefined, [forgedImages]);
+    }).toThrow(TypeError);
+  });
+
   it("derives draft configs accurately across all presets and rejects invalid VideoConfig inputs", () => {
     expect(DEFAULT_RASTER_WORKERS).toBe(4);
     expect(DEFAULT_MAX_IN_FLIGHT).toBe(8);
@@ -336,6 +437,9 @@ describe("Scenario 1: FontSet/ImageAssets snapshotting, compileSpecJson fidelity
       { widthPx: 1920, heightPx: 1080, fps: 0 },
       { widthPx: 1920, heightPx: 1080, fps: 29.97 },
       { widthPx: 1920, heightPx: 1080, fps: 30, extra: true },
+      { widthPx: 4, heightPx: 20_000, fps: 500 },
+      { widthPx: 16_384, heightPx: 16_384, fps: 30 },
+      { widthPx: 1920, heightPx: 1080, fps: 121 },
     ]) {
       expect(() => Reflect.apply(deriveDraftVideoConfig, undefined, [bad])).toThrowError(F10Error);
     }
@@ -997,4 +1101,405 @@ describe("Scenario 3: Worker crash, init failure, truncated frame, premature exi
       fonts.dispose();
     }
   });
+
+  it("replies with structured INVALID_VALUE errors on malformed RasterWorkerRequest directly against dist/node/video/worker.js and handles optional-jobId error replies in pool", async () => {
+    const activeWorkersBefore = countActiveWorkerResources();
+    const { built } = buildTwoSceneAnimatedFixture();
+    const specJson = serializeDocumentValue(built.spec);
+    const realWorkerUrl = pathToFileURL(resolve(REPO_ROOT, "dist/node/video/worker.js"));
+
+    // 1. Direct malformed IPC replies against real compiled dist/node/video/worker.js
+    const worker = new Worker(realWorkerUrl, {
+      workerData: {
+        workerId: 0,
+        specJson,
+        bundledLatinFonts: true,
+        fontBlobs: [],
+        imageEntries: [["badge", VALID_PNG_1X1_A]],
+        widthPx: 160,
+        heightPx: 90,
+      },
+      execArgv: [],
+    });
+
+    const nextMessage = (): Promise<unknown> =>
+      new Promise<unknown>((resolveMsg, rejectMsg) => {
+        const timer = setTimeout(() => {
+          rejectMsg(new Error("timed out waiting for real worker IPC reply"));
+        }, 5_000);
+        worker.once("message", (msg: unknown) => {
+          clearTimeout(timer);
+          resolveMsg(msg);
+        });
+        worker.once("error", (err: Error) => {
+          clearTimeout(timer);
+          rejectMsg(err);
+        });
+      });
+
+    try {
+      const ready = await nextMessage();
+      expect(ready).toEqual({ type: "ready", workerId: 0 });
+
+      // Malformed render request WITH valid jobId -> echoes jobId cleanly
+      const withJobIdPromise = nextMessage();
+      worker.postMessage({ type: "render", jobId: 7, unit: { type: "invalid" } }, []);
+      const withJobIdReply = await withJobIdPromise;
+      expect(withJobIdReply).toEqual({
+        type: "error",
+        workerId: 0,
+        jobId: 7,
+        error: {
+          kind: "f10",
+          code: "INVALID_VALUE",
+          message: "malformed RasterWorkerRequest payload",
+        },
+      });
+
+      // Malformed request WITHOUT jobId -> omits jobId property cleanly
+      const withoutJobIdPromise = nextMessage();
+      worker.postMessage("not-an-object", []);
+      const withoutJobIdReply = await withoutJobIdPromise;
+      expect(withoutJobIdReply).toEqual({
+        type: "error",
+        workerId: 0,
+        error: {
+          kind: "f10",
+          code: "INVALID_VALUE",
+          message: "malformed RasterWorkerRequest payload",
+        },
+      });
+      expect(
+        typeof withoutJobIdReply === "object" &&
+          withoutJobIdReply !== null &&
+          Object.hasOwn(withoutJobIdReply, "jobId"),
+      ).toBe(false);
+
+      // Malformed request with invalid negative jobId -> omits jobId property cleanly
+      const badJobIdPromise = nextMessage();
+      worker.postMessage({ type: "render", jobId: -3, unit: {} }, []);
+      const badJobIdReply = await badJobIdPromise;
+      expect(badJobIdReply).toEqual({
+        type: "error",
+        workerId: 0,
+        error: {
+          kind: "f10",
+          code: "INVALID_VALUE",
+          message: "malformed RasterWorkerRequest payload",
+        },
+      });
+      expect(
+        typeof badJobIdReply === "object" &&
+          badJobIdReply !== null &&
+          Object.hasOwn(badJobIdReply, "jobId"),
+      ).toBe(false);
+
+      // Worker remains healthy and processes shutdown cleanly
+      const closedPromise = nextMessage();
+      const exitPromise = new Promise<number>((resolveExit) => {
+        worker.once("exit", (code: number) => resolveExit(code));
+      });
+      worker.postMessage({ type: "shutdown" }, []);
+      expect(await closedPromise).toEqual({ type: "closed", workerId: 0 });
+      expect(await exitPromise).toBe(0);
+    } finally {
+      await worker.terminate();
+    }
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+
+    // 2. Pool handling of `{ type: "error", workerId, error }` without jobId (and rejecting invalid non-undefined jobId)
+    const dir = makeTempDir("f10-pool-protocol-err-");
+    const idleGenericErrWorker = writeTempWorkerScript(
+      dir,
+      "idle-generic-err.mjs",
+      [
+        `import { parentPort, workerData } from "node:worker_threads";`,
+        `parentPort.postMessage({ type: "ready", workerId: workerData.workerId });`,
+        `if (workerData.workerId === 0) {`,
+        `  setTimeout(() => {`,
+        `    parentPort.postMessage({`,
+        `      type: "error",`,
+        `      workerId: 0,`,
+        `      error: { kind: "generic", message: "idle protocol fault" },`,
+        `    });`,
+        `  }, 15);`,
+        `} else {`,
+        `  parentPort.on("message", () => {});`,
+        `}`,
+      ].join("\n"),
+    );
+
+    let genericProtoErr: unknown;
+    try {
+      await renderUnitsWithPool({
+        specJson: "{}",
+        bundledLatinFonts: false,
+        fontBlobs: [],
+        imageEntries: [],
+        widthPx: 4,
+        heightPx: 4,
+        renderPlan: dummyPlan,
+        workers: 2,
+        maxInFlight: 4,
+        workerUrl: idleGenericErrWorker,
+        onFrame: () => undefined,
+      });
+    } catch (err: unknown) {
+      genericProtoErr = err;
+    }
+    expect(isVideoError(genericProtoErr)).toBe(true);
+    if (isVideoError(genericProtoErr)) {
+      expect(genericProtoErr.code).toBe("WORKER_FAILED");
+      expect(genericProtoErr.workerId).toBe(0);
+      expect(genericProtoErr.message).toContain("reported protocol error");
+      expect(genericProtoErr.message).toContain("idle protocol fault");
+      expect(genericProtoErr.message).not.toContain("undefined");
+    }
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+
+    const idleF10ErrWorker = writeTempWorkerScript(
+      dir,
+      "idle-f10-err.mjs",
+      [
+        `import { parentPort, workerData } from "node:worker_threads";`,
+        `parentPort.postMessage({ type: "ready", workerId: workerData.workerId });`,
+        `if (workerData.workerId === 0) {`,
+        `  parentPort.postMessage({`,
+        `    type: "error",`,
+        `    workerId: 0,`,
+        `    error: { kind: "f10", code: "INVALID_VALUE", message: "malformed RasterWorkerRequest payload" },`,
+        `  });`,
+        `} else {`,
+        `  parentPort.on("message", () => {});`,
+        `}`,
+      ].join("\n"),
+    );
+    await expect(
+      renderUnitsWithPool({
+        specJson: "{}",
+        bundledLatinFonts: false,
+        fontBlobs: [],
+        imageEntries: [],
+        widthPx: 4,
+        heightPx: 4,
+        renderPlan: dummyPlan,
+        workers: 2,
+        maxInFlight: 4,
+        workerUrl: idleF10ErrWorker,
+        onFrame: () => undefined,
+      }),
+    ).rejects.toMatchObject({
+      name: "F10Error",
+      code: "INVALID_VALUE",
+      message: "malformed RasterWorkerRequest payload",
+    });
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+
+    const badJobIdErrWorker = writeTempWorkerScript(
+      dir,
+      "bad-jobid-err.mjs",
+      [
+        `import { parentPort, workerData } from "node:worker_threads";`,
+        `parentPort.postMessage({ type: "ready", workerId: workerData.workerId });`,
+        `if (workerData.workerId === 0) {`,
+        `  parentPort.postMessage({`,
+        `    type: "error",`,
+        `    workerId: 0,`,
+        `    jobId: -1,`,
+        `    error: { kind: "generic", message: "invalid jobId field" },`,
+        `  });`,
+        `} else {`,
+        `  parentPort.on("message", () => {});`,
+        `}`,
+      ].join("\n"),
+    );
+    let badJobIdErr: unknown;
+    try {
+      await renderUnitsWithPool({
+        specJson: "{}",
+        bundledLatinFonts: false,
+        fontBlobs: [],
+        imageEntries: [],
+        widthPx: 4,
+        heightPx: 4,
+        renderPlan: dummyPlan,
+        workers: 2,
+        maxInFlight: 4,
+        workerUrl: badJobIdErrWorker,
+        onFrame: () => undefined,
+      });
+    } catch (err: unknown) {
+      badJobIdErr = err;
+    }
+    expect(isVideoError(badJobIdErr)).toBe(true);
+    if (isVideoError(badJobIdErr)) {
+      expect(badJobIdErr.code).toBe("WORKER_FAILED");
+      expect(badJobIdErr.message).toContain("malformed IPC response");
+    }
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+  });
+
+  it("rehydrates real-worker init and mid-render F10Errors across workers: 2 with default worker.js and leaks zero worker resources", async () => {
+    const activeWorkersBefore = countActiveWorkerResources();
+    const { built } = buildTwoSceneAnimatedFixture();
+    const validSpecJson = serializeDocumentValue(built.spec);
+    const validImages: readonly (readonly [string, Uint8Array])[] = [["badge", VALID_PNG_1X1_A]];
+
+    const firstRun = {
+      startFrame: 0,
+      repeatCount: 1,
+      isStaticHold: false,
+      unit: {
+        type: "frame" as const,
+        page: 1,
+        pageId: "scene1",
+        sceneIndex: 0,
+        state: {},
+      },
+    };
+    const twoUnitPlan = [
+      firstRun,
+      {
+        startFrame: 1,
+        repeatCount: 1,
+        isStaticHold: false,
+        unit: {
+          type: "frame" as const,
+          page: 2,
+          pageId: "scene2",
+          sceneIndex: 1,
+          state: {},
+        },
+      },
+    ];
+
+    // 1. Invalid specJson -> F10Error("INVALID_JSON") via real worker init-error
+    await expect(
+      renderUnitsWithPool({
+        specJson: "{ not valid json",
+        bundledLatinFonts: true,
+        fontBlobs: [],
+        imageEntries: validImages,
+        widthPx: 160,
+        heightPx: 90,
+        renderPlan: twoUnitPlan,
+        workers: 2,
+        maxInFlight: 4,
+        onFrame: () => undefined,
+      }),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_JSON" });
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+
+    // 2. Invalid fontBlobs -> F10Error("INVALID_FONT") via real worker init-error
+    await expect(
+      renderUnitsWithPool({
+        specJson: validSpecJson,
+        bundledLatinFonts: true,
+        fontBlobs: [new Uint8Array([1, 2, 3, 4])],
+        imageEntries: validImages,
+        widthPx: 160,
+        heightPx: 90,
+        renderPlan: twoUnitPlan,
+        workers: 2,
+        maxInFlight: 4,
+        onFrame: () => undefined,
+      }),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_FONT" });
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+
+    // 3. Unknown theme -> F10Error("UNKNOWN_THEME") preserving astPath via real worker init-error
+    const unknownThemeSpecJson = serializeDocumentValue({
+      ...built.spec,
+      defaultTheme: "missing_theme",
+    });
+    let unknownThemeErr: unknown;
+    try {
+      await renderUnitsWithPool({
+        specJson: unknownThemeSpecJson,
+        bundledLatinFonts: true,
+        fontBlobs: [],
+        imageEntries: validImages,
+        widthPx: 160,
+        heightPx: 90,
+        renderPlan: twoUnitPlan,
+        workers: 2,
+        maxInFlight: 4,
+        onFrame: () => undefined,
+      });
+    } catch (err: unknown) {
+      unknownThemeErr = err;
+    }
+    expect(unknownThemeErr).toBeInstanceOf(F10Error);
+    if (unknownThemeErr instanceof F10Error) {
+      expect(unknownThemeErr.code).toBe("UNKNOWN_THEME");
+      expect(unknownThemeErr.astPath).toBe("defaultTheme");
+    }
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+
+    // 4. Out-of-range page -> F10Error("INVALID_PAGE_SELECTOR") via real worker mid-render error
+    const outOfRangePagePlan = [
+      firstRun,
+      {
+        startFrame: 1,
+        repeatCount: 1,
+        isStaticHold: false,
+        unit: {
+          type: "frame" as const,
+          page: 99,
+          pageId: "scene99",
+          sceneIndex: 1,
+          state: {},
+        },
+      },
+    ];
+    await expect(
+      renderUnitsWithPool({
+        specJson: validSpecJson,
+        bundledLatinFonts: true,
+        fontBlobs: [],
+        imageEntries: validImages,
+        widthPx: 160,
+        heightPx: 90,
+        renderPlan: outOfRangePagePlan,
+        workers: 2,
+        maxInFlight: 4,
+        onFrame: () => undefined,
+      }),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_PAGE_SELECTOR" });
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+
+    // 5. Out-of-range frame opacity -> F10Error("INVALID_FRAME_STATE") via real worker mid-render error
+    const badOpacityPlan = [
+      firstRun,
+      {
+        startFrame: 1,
+        repeatCount: 1,
+        isStaticHold: false,
+        unit: {
+          type: "frame" as const,
+          page: 1,
+          pageId: "scene1",
+          sceneIndex: 0,
+          state: {
+            overrides: [{ target: { type: "node" as const, id: "title1" }, opacity: 2.0 }],
+          },
+        },
+      },
+    ];
+    await expect(
+      renderUnitsWithPool({
+        specJson: validSpecJson,
+        bundledLatinFonts: true,
+        fontBlobs: [],
+        imageEntries: validImages,
+        widthPx: 160,
+        heightPx: 90,
+        renderPlan: badOpacityPlan,
+        workers: 2,
+        maxInFlight: 4,
+        onFrame: () => undefined,
+      }),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_FRAME_STATE" });
+    expect(countActiveWorkerResources()).toBe(activeWorkersBefore);
+  }, 20_000);
 });

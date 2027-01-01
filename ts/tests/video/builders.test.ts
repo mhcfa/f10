@@ -1555,4 +1555,493 @@ describe("storyboard DSL, frozen target namespace, and canonical selectors (Scen
       expect(err.astPath, JSON.stringify(tc.video)).toBe(tc.expectedPath);
     }
   });
+
+  it("normalizes morph transition shorthand/object forms and rejects unknown keys or invalid durationSec with exact astPath (Scenario 1)", () => {
+    // Shorthand "morph", { type: "morph" }, and { type: "morph", durationSec }
+    const scShort = scene({
+      pageId: "p1",
+      transition: "morph",
+      beats: [{ durationSec: 1.0 }],
+    });
+    expect(scShort.transition).toEqual({ type: "morph" });
+    expect(Object.isFrozen(scShort.transition)).toBe(true);
+
+    const scObj = scene({
+      pageId: "p1",
+      transition: { type: "morph" },
+      beats: [{ durationSec: 1.0 }],
+    });
+    expect(scObj.transition).toEqual({ type: "morph" });
+    expect(Object.isFrozen(scObj.transition)).toBe(true);
+
+    const scDur = scene({
+      pageId: "p1",
+      transition: { type: "morph", durationSec: 0.8 },
+      beats: [{ durationSec: 1.0 }],
+    });
+    expect(scDur.transition).toEqual({ type: "morph", durationSec: 0.8 });
+    expect(Object.isFrozen(scDur.transition)).toBe(true);
+
+    const sb = storyboard({
+      scenes: [
+        { pageId: "p1", transition: "morph", beats: [{ durationSec: 1.0 }] },
+        {
+          pageId: "p2",
+          transition: { type: "morph", durationSec: 0.8 },
+          beats: [{ durationSec: 1.0 }],
+        },
+        { pageId: "p3", beats: [{ durationSec: 1.0 }] },
+      ],
+    });
+    expect(sb.scenes[0]?.transition).toEqual({ type: "morph" });
+    expect(sb.scenes[1]?.transition).toEqual({ type: "morph", durationSec: 0.8 });
+    expect(Object.isFrozen(sb.scenes[0]?.transition)).toBe(true);
+    expect(Object.isFrozen(sb.scenes[1]?.transition)).toBe(true);
+
+    // Raw unbuilt StoryboardSpec passes through normalizeStoryboardSpec identically
+    const rawNorm = builders.normalizeStoryboardSpec({
+      scenes: [
+        { pageId: "p1", transition: "morph", beats: [{ durationSec: 1.0 }] },
+        {
+          pageId: "p2",
+          transition: { type: "morph", durationSec: 0.8 },
+          beats: [{ durationSec: 1.0 }],
+        },
+      ],
+    });
+    expect(rawNorm.scenes[0]?.transition).toEqual({ type: "morph" });
+    expect(rawNorm.scenes[1]?.transition).toEqual({ type: "morph", durationSec: 0.8 });
+
+    // Unknown keys on morph transition (e.g., `direction`) & unknown `defaults.morphDurationSec`
+    const sceneDirErr = expectInvalidValue(() =>
+      Reflect.apply(scene, undefined, [
+        {
+          pageId: "p1",
+          transition: { type: "morph", direction: "left" },
+          beats: [{ durationSec: 1.0 }],
+        },
+      ]),
+    );
+    expect(sceneDirErr.astPath).toBe("scene.transition.direction");
+
+    const sbDirErr = expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        {
+          scenes: [
+            {
+              pageId: "p1",
+              transition: { type: "morph", direction: "left" },
+              beats: [{ durationSec: 1.0 }],
+            },
+          ],
+        },
+      ]),
+    );
+    expect(sbDirErr.astPath).toBe("scenes[0].transition.direction");
+
+    const rawDirErr = expectInvalidValue(() =>
+      builders.normalizeStoryboardSpec({
+        scenes: [
+          {
+            pageId: "p1",
+            transition: { type: "morph", extra: undefined },
+            beats: [{ durationSec: 1.0 }],
+          },
+        ],
+      }),
+    );
+    expect(rawDirErr.astPath).toBe("scenes[0].transition.extra");
+
+    const defaultsErr = expectInvalidValue(() =>
+      Reflect.apply(storyboard, undefined, [
+        {
+          defaults: { morphDurationSec: 0.6 },
+          scenes: [{ pageId: "p1", beats: [{ durationSec: 1.0 }] }],
+        },
+      ]),
+    );
+    expect(defaultsErr.astPath).toBe("defaults.morphDurationSec");
+
+    const rawDefaultsErr = expectInvalidValue(() =>
+      builders.normalizeStoryboardSpec({
+        defaults: { morphDurationSec: 0.6 },
+        scenes: [{ pageId: "p1", beats: [{ durationSec: 1.0 }] }],
+      }),
+    );
+    expect(rawDefaultsErr.astPath).toBe("defaults.morphDurationSec");
+
+    // Non-positive, non-finite, and f32-underflow durationSec rejected with exact astPath
+    for (const badDur of [
+      0,
+      -0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1e-46,
+    ]) {
+      const scErr = expectInvalidValue(() =>
+        scene({
+          pageId: "p1",
+          transition: { type: "morph", durationSec: badDur },
+          beats: [{ durationSec: 1.0 }],
+        }),
+      );
+      expect(scErr.astPath, `scene badDur=${String(badDur)}`).toBe("scene.transition.durationSec");
+
+      const sbErr = expectInvalidValue(() =>
+        storyboard({
+          scenes: [
+            {
+              pageId: "p1",
+              transition: { type: "morph", durationSec: badDur },
+              beats: [{ durationSec: 1.0 }],
+            },
+          ],
+        }),
+      );
+      expect(sbErr.astPath, `sb badDur=${String(badDur)}`).toBe("scenes[0].transition.durationSec");
+
+      const rawErr = expectInvalidValue(() =>
+        builders.normalizeStoryboardSpec({
+          scenes: [
+            {
+              pageId: "p1",
+              transition: { type: "morph", durationSec: badDur },
+              beats: [{ durationSec: 1.0 }],
+            },
+          ],
+        }),
+      );
+      expect(rawErr.astPath, `raw badDur=${String(badDur)}`).toBe(
+        "scenes[0].transition.durationSec",
+      );
+    }
+  });
+
+  it("validates, canonicalizes, and deep-freezes morph exclude/pairs overrides strictly (Scenario 8)", () => {
+    // 1. Empty exclude/pairs arrays canonicalize out to `{ type: "morph" }`
+    const emptyBuilt = scene({
+      pageId: "p1",
+      transition: { type: "morph", exclude: [], pairs: [] },
+      beats: [{ durationSec: 1.0 }],
+    });
+    expect(emptyBuilt.transition).toEqual({ type: "morph" });
+    expect(Object.hasOwn(emptyBuilt.transition ?? {}, "exclude")).toBe(false);
+    expect(Object.hasOwn(emptyBuilt.transition ?? {}, "pairs")).toBe(false);
+
+    const emptyRaw = builders.normalizeStoryboardSpec({
+      scenes: [
+        {
+          pageId: "p1",
+          transition: { type: "morph", durationSec: 0.8, exclude: [], pairs: [] },
+          beats: [{ durationSec: 1.0 }],
+        },
+      ],
+    });
+    expect(emptyRaw.scenes[0]?.transition).toEqual({ type: "morph", durationSec: 0.8 });
+    expect(Object.hasOwn(emptyRaw.scenes[0]?.transition ?? {}, "exclude")).toBe(false);
+    expect(Object.hasOwn(emptyRaw.scenes[0]?.transition ?? {}, "pairs")).toBe(false);
+
+    // 2. Non-empty exclude/pairs deep-freeze intact, including self-pairs, swaps, chains, and prototype-key IDs
+    const validSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          transition: {
+            type: "morph",
+            durationSec: 0.8,
+            exclude: ["__proto__", "constructor", "toString"],
+            pairs: [
+              { from: "a", to: "b" },
+              { from: "b", to: "a" },
+              { from: "c", to: "c" },
+              { from: "valueOf", to: "hasOwnProperty" },
+            ],
+          },
+          beats: [{ durationSec: 1.0 }],
+        }),
+      ],
+    });
+    const tr = validSb.scenes[0]?.transition;
+    expect(tr).toEqual({
+      type: "morph",
+      durationSec: 0.8,
+      exclude: ["__proto__", "constructor", "toString"],
+      pairs: [
+        { from: "a", to: "b" },
+        { from: "b", to: "a" },
+        { from: "c", to: "c" },
+        { from: "valueOf", to: "hasOwnProperty" },
+      ],
+    });
+    expect(Object.isFrozen(tr)).toBe(true);
+    if (tr?.type === "morph") {
+      expect(Object.isFrozen(tr.exclude)).toBe(true);
+      expect(Object.isFrozen(tr.pairs)).toBe(true);
+      expect(Object.isFrozen(tr.pairs?.[0])).toBe(true);
+    }
+
+    // 3. Duplicate prototype-key IDs in exclude/pairs are rejected cleanly by Set without prototype pollution
+    const protoDupEx = expectInvalidValue(() =>
+      scene({
+        pageId: "p1",
+        transition: { type: "morph", exclude: ["__proto__", "__proto__"] },
+        beats: [{ durationSec: 1.0 }],
+      }),
+    );
+    expect(protoDupEx.astPath).toBe("scene.transition.exclude[1]");
+
+    const protoConflict = expectInvalidValue(() =>
+      scene({
+        pageId: "p1",
+        transition: {
+          type: "morph",
+          exclude: ["constructor"],
+          pairs: [{ from: "constructor", to: "toString" }],
+        },
+        beats: [{ durationSec: 1.0 }],
+      }),
+    );
+    expect(protoConflict.astPath).toBe("scene.transition.pairs[0].from");
+
+    // 4. Reject exclude/pairs on cut/fade/slide and unknown keys on morph or MorphPair
+    const sparseExclude: string[] = [];
+    sparseExclude[0] = "a";
+    sparseExclude[2] = "b";
+    const sparsePairs: { readonly from: string; readonly to: string }[] = [];
+    sparsePairs[0] = { from: "a", to: "b" };
+    sparsePairs.length = 2;
+
+    for (const [label, badTr, expectedPath] of [
+      ["exclude on cut", { type: "cut", exclude: ["a"] }, "scenes[0].transition.exclude"],
+      ["pairs on fade", { type: "fade", pairs: [] }, "scenes[0].transition.pairs"],
+      [
+        "exclude on slide",
+        { type: "slide", direction: "left", exclude: ["a"] },
+        "scenes[0].transition.exclude",
+      ],
+      [
+        "unknown key on MorphPair",
+        { type: "morph", pairs: [{ from: "a", to: "b", extra: 1 }] },
+        "scenes[0].transition.pairs[0].extra",
+      ],
+      [
+        "non-plain prototype-inherited MorphPair",
+        { type: "morph", pairs: [Object.create({ from: "a", to: "b" })] },
+        "scenes[0].transition.pairs[0]",
+      ],
+      ["non-array exclude", { type: "morph", exclude: "a" }, "scenes[0].transition.exclude"],
+      [
+        "non-array pairs",
+        { type: "morph", pairs: { from: "a", to: "b" } },
+        "scenes[0].transition.pairs",
+      ],
+      [
+        "sparse exclude",
+        { type: "morph", exclude: sparseExclude },
+        "scenes[0].transition.exclude[1]",
+      ],
+      ["sparse pairs", { type: "morph", pairs: sparsePairs }, "scenes[0].transition.pairs[1]"],
+      ["non-string exclude", { type: "morph", exclude: [42] }, "scenes[0].transition.exclude[0]"],
+      ["empty exclude", { type: "morph", exclude: [""] }, "scenes[0].transition.exclude[0]"],
+      [
+        "whitespace exclude",
+        { type: "morph", exclude: ["   "] },
+        "scenes[0].transition.exclude[0]",
+      ],
+      [
+        "control char exclude",
+        { type: "morph", exclude: ["a\nb"] },
+        "scenes[0].transition.exclude[0]",
+      ],
+      [
+        "duplicate exclude",
+        { type: "morph", exclude: ["a", "a"] },
+        "scenes[0].transition.exclude[1]",
+      ],
+      [
+        "empty pair.from",
+        { type: "morph", pairs: [{ from: "", to: "b" }] },
+        "scenes[0].transition.pairs[0].from",
+      ],
+      [
+        "whitespace pair.to",
+        { type: "morph", pairs: [{ from: "a", to: "\t " }] },
+        "scenes[0].transition.pairs[0].to",
+      ],
+      [
+        "control char pair.to",
+        { type: "morph", pairs: [{ from: "a", to: "b\u0085" }] },
+        "scenes[0].transition.pairs[0].to",
+      ],
+      [
+        "missing pair.to",
+        { type: "morph", pairs: [{ from: "a" }] },
+        "scenes[0].transition.pairs[0].to",
+      ],
+      [
+        "duplicate pair.from",
+        {
+          type: "morph",
+          pairs: [
+            { from: "a", to: "b" },
+            { from: "a", to: "c" },
+          ],
+        },
+        "scenes[0].transition.pairs[1].from",
+      ],
+      [
+        "duplicate pair.to",
+        {
+          type: "morph",
+          pairs: [
+            { from: "a", to: "b" },
+            { from: "c", to: "b" },
+          ],
+        },
+        "scenes[0].transition.pairs[1].to",
+      ],
+      [
+        "exclude intersects pair.from",
+        { type: "morph", exclude: ["a"], pairs: [{ from: "a", to: "b" }] },
+        "scenes[0].transition.pairs[0].from",
+      ],
+      [
+        "exclude intersects pair.to",
+        { type: "morph", exclude: ["b"], pairs: [{ from: "a", to: "b" }] },
+        "scenes[0].transition.pairs[0].to",
+      ],
+    ] as const) {
+      // Validated even on final scene (single-scene storyboard) in both storyboard() and raw normalizeStoryboardSpec()
+      const sbErr = expectInvalidValue(() =>
+        Reflect.apply(storyboard, undefined, [
+          {
+            scenes: [{ pageId: "p1", transition: badTr, beats: [{ durationSec: 1.0 }] }],
+          },
+        ]),
+      );
+      expect(sbErr.astPath, `storyboard ${label}`).toBe(expectedPath);
+
+      const rawErr = expectInvalidValue(() =>
+        builders.normalizeStoryboardSpec({
+          scenes: [{ pageId: "p1", transition: badTr, beats: [{ durationSec: 1.0 }] }],
+        }),
+      );
+      expect(rawErr.astPath, `raw ${label}`).toBe(expectedPath);
+    }
+
+    // 5. Cyclic pair structure rejected
+    const cyclicPair: Record<string, unknown> = { from: "a" };
+    cyclicPair.to = cyclicPair;
+    const cyclicErr = expectInvalidValue(() =>
+      builders.normalizeStoryboardSpec({
+        scenes: [
+          {
+            pageId: "p1",
+            transition: { type: "morph", pairs: [cyclicPair] },
+            beats: [{ durationSec: 1.0 }],
+          },
+        ],
+      }),
+    );
+    expect(cyclicErr.astPath).toBe("scenes[0].transition.pairs[0].to");
+  });
+
+  it("accepts multiline \\n labels in chart/table/list/sankey/mark selectors while keeping empty, control chars, and identifier \\n rejected", () => {
+    const ml = "Q1\n2026";
+    const mlSeries = "Core\nRevenue";
+
+    // 1. All selector builders accepting IndexOrName / { label } accept `\n` verbatim and round-trip through raw storyboard()
+    const validSelectors = [
+      target.bar("c1", ml),
+      target.groupedBar("c2", { category: ml, series: mlSeries }),
+      target.stackedSegment("c3", { category: ml, series: mlSeries }),
+      target.stackCategory("c3", ml),
+      target.bridgeStep("c4", "Net\nIncome"),
+      target.series("c5", mlSeries),
+      target.range("c6", "DCF\nRange"),
+      target.xyPoint("c7", { series: mlSeries, point: "Outlier\nCo" }),
+      target.slice("c8", "Cloud\nTier"),
+      target.tile("c9", "North\nAmerica"),
+      target.tile("c10", { group: "EMEA\nCore", item: "UK\nOps" }),
+      target.treemapGroup("c10", "EMEA\nCore"),
+      target.sankeyStage("c11", "Stage 1\nRevenue"),
+      target.sankeyNode("c11", { label: "Gross\nProfit" }),
+      target.sankeyPath("c11", [{ label: "Total\nRev" }, { label: "Gross\nProfit" }]),
+      target.mark("c1", { label: "Peak\nTarget" }),
+      target.mark("c1", { label: "Peak\nTarget", kind: "callout" }),
+      // Blank-multiline strings pass builder validation (deferred to resolver UNKNOWN_TARGET, matching "   ")
+      target.bar("c1", "\n"),
+      target.bar("c1", "  \n  "),
+      target.sankeyNode("c11", { label: "\n" }),
+      target.mark("c1", { label: " \n " }),
+    ];
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: validSelectors.map((sel, i) => ({
+            id: `b-${i}`,
+            durationSec: 1,
+            actions: [{ effect: "highlight", target: sel }],
+          })),
+        }),
+      ],
+    });
+    expect(sb.scenes[0]?.beats).toHaveLength(validSelectors.length);
+    const rawRoundTrip = builders.normalizeStoryboardSpec(JSON.parse(JSON.stringify(sb)));
+    expect(rawRoundTrip).toEqual(sb);
+
+    // 2. Empty strings and non-`\n` control characters remain rejected on label selectors
+    for (const badLabel of ["", "a\rb", "a\r\nb", "a\tb", "a\0b", "a\x7fb", "a\x85b"]) {
+      expectInvalidValue(() => target.bar("c1", badLabel));
+      expectInvalidValue(() => target.sankeyNode("c11", { label: badLabel }));
+      expectInvalidValue(() => target.sankeyPath("c11", [{ label: badLabel }, { nodeId: "n2" }]));
+      expectInvalidValue(() => target.mark("c1", { label: badLabel }));
+    }
+
+    // 3. Identifier fields continue rejecting `\n`
+    expectInvalidValue(() => target.node("bad\nid"));
+    expectInvalidValue(() => target.span("bad\nspan"));
+    expectInvalidValue(() => target.sankeyNode("c11", "bad\nnode"));
+    expectInvalidValue(() => target.sankeyNode("c11", { nodeId: "bad\nnode" }));
+    expectInvalidValue(() => target.sankeyLink("c11", { sourceId: "a\nb", targetId: "c" }));
+    expectInvalidValue(() => target.sankeyLink("c11", { sourceId: "a", targetId: "c\nd" }));
+    expectInvalidValue(() => target.diagramAnchor("diag", "bad\nanchor"));
+    expectInvalidValue(() =>
+      target.diagramConnector("diag", { fromAnchor: "a\nb", toAnchor: "c" }),
+    );
+    expectInvalidValue(() =>
+      target.diagramConnector("diag", { fromAnchor: "a", toAnchor: "b\nc" }),
+    );
+    expectInvalidValue(() =>
+      target.diagramConnectorLabel("diag", { connector: 0, label: { elementId: "lbl\n1" } }),
+    );
+    expectInvalidValue(() => target.svgElement("art", "elem\n1"));
+    expectInvalidValue(() =>
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: ["bad\nid"] },
+            beats: [{ durationSec: 1 }],
+          }),
+        ],
+      }),
+    );
+    expectInvalidValue(() =>
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", pairs: [{ from: "a\nb", to: "c" }] },
+            beats: [{ durationSec: 1 }],
+          }),
+        ],
+      }),
+    );
+    expectInvalidValue(() => beat({ id: "beat\n1", durationSec: 1 }));
+    expectInvalidValue(() => scene({ pageId: "page\n1", beats: [{ durationSec: 1 }] }));
+  });
 });

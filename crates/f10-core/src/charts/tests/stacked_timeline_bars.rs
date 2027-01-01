@@ -2835,3 +2835,401 @@ fn scenario_1_compensated_stacking_prevents_unit_drift_in_stacked_timeline_bars(
     .unwrap();
     assert_eq!(out_ov_clip.scene.clip_state, ChartClipState::Clipped);
 }
+
+#[test]
+fn phase2_scenario_7_stacked_timeline_bars_clipped_and_sliver_end_labels() {
+    use serde_json::json;
+
+    use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+    use crate::compiler::{TargetNodeDetail, compile};
+    use crate::images::ImageAssets;
+    use crate::spec::EndLabelMode;
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(480.0), pt(260.0)).unwrap();
+
+    fn end_label_texts(
+        primitives: &[ChartPrimitive],
+        category_index: usize,
+        series_index: usize,
+    ) -> Vec<&crate::charts::ChartText> {
+        let target = ChartTarget::StackedSegment {
+            category_index,
+            series_index,
+        };
+        let mut out = Vec::new();
+        for prim in primitives {
+            match prim {
+                ChartPrimitive::Tagged { tag, children } => {
+                    if matches!(
+                        tag,
+                        ChartTag::Target { target: t, part: ChartPart::Label, .. } if *t == target
+                    ) {
+                        for child in children {
+                            if let ChartPrimitive::Text(txt) = child {
+                                out.push(txt);
+                            }
+                        }
+                    }
+                    out.extend(end_label_texts(children, category_index, series_index));
+                }
+                ChartPrimitive::ClipRect { children, .. } => {
+                    out.extend(end_label_texts(children, category_index, series_index));
+                }
+                ChartPrimitive::Rect { .. }
+                | ChartPrimitive::Line { .. }
+                | ChartPrimitive::Path { .. }
+                | ChartPrimitive::Polygon { .. }
+                | ChartPrimitive::Circle { .. }
+                | ChartPrimitive::Text(_) => {}
+            }
+        }
+        out
+    }
+
+    let make_spec = |series: Vec<BarSeriesInput>,
+                     y_lim: Option<(f64, f64)>,
+                     end_labels: EndLabelMode| StackedTimelineBarsInput {
+        categories: vec!["Q1".to_owned()],
+        series,
+        forecast_start: None,
+        axis_label: None,
+        value_fmt: Some(ValueFormatSpec::parse("{:.0f}").unwrap()),
+        y_lim,
+        show_totals: false,
+        total_labels: None,
+        segment_labels: SegmentLabelMode::None,
+        end_labels,
+        category_tick_step: None,
+        legend_loc: None,
+        legend_ncol: None,
+        chrome: crate::charts::CartesianChrome::default(),
+        marks: Vec::new(),
+    };
+
+    // 1. S0: [60] (partially clipped to [0, 50]) + S1: [40] (completely clipped [60, 100])
+    //    across both EndLabelMode::Name and EndLabelMode::NameAndValue.
+    for mode in [EndLabelMode::Name, EndLabelMode::NameAndValue] {
+        let spec = make_spec(
+            vec![
+                BarSeriesInput {
+                    name: "S0".to_owned(),
+                    values: vec![60.0],
+                    color: None,
+                    value_labels: None,
+                },
+                BarSeriesInput {
+                    name: "S1".to_owned(),
+                    values: vec![40.0],
+                    color: None,
+                    value_labels: None,
+                },
+            ],
+            Some((0.0, 50.0)),
+            mode,
+        );
+        let out = render_stacked_timeline_bars(&spec, vp, &theme, &shaper).unwrap();
+        assert!(
+            out.diagnostics.is_empty(),
+            "{mode:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.scene.clip_state, ChartClipState::Clipped);
+        assert_eq!(out.scene.end_labels.map(|s| s.total()), Some(1));
+        // Default legend stays visible because S1 is completely clipped at last category.
+        assert!(out.scene.legend.is_some());
+        assert!(
+            end_label_texts(&out.scene.primitives, 0, 1).is_empty(),
+            "completely clipped S1 must emit no end label"
+        );
+        let s0_lbls = end_label_texts(&out.scene.primitives, 0, 0);
+        assert_eq!(s0_lbls.len(), 1);
+        let pb = out.scene.plot_box;
+        let expected_mid_y = pb.y().get() + 0.5 * pb.height().get();
+        assert!(
+            (s0_lbls[0].position.y.get() - expected_mid_y).abs() < 0.25,
+            "S0 end label must anchor at visible drawn_rect midpoint {expected_mid_y}, got {}",
+            s0_lbls[0].position.y.get()
+        );
+    }
+
+    // 2. Diverging 4-series partially clipped stack: all 4 visible -> 4 end labels, default legend
+    //    suppressed, and physical order PosHi < PosLo < NegHi < NegLo.
+    let div4 = make_spec(
+        vec![
+            BarSeriesInput {
+                name: "PosLo".to_owned(),
+                values: vec![10.0],
+                color: None,
+                value_labels: None,
+            },
+            BarSeriesInput {
+                name: "PosHi".to_owned(),
+                values: vec![10.0], // [10, 20] -> visible [10, 15]
+                color: None,
+                value_labels: None,
+            },
+            BarSeriesInput {
+                name: "NegHi".to_owned(),
+                values: vec![-3.0], // [-3, 0] -> visible [-3, 0]
+                color: None,
+                value_labels: None,
+            },
+            BarSeriesInput {
+                name: "NegLo".to_owned(),
+                values: vec![-10.0], // [-13, -3] -> visible [-5, -3]
+                color: None,
+                value_labels: None,
+            },
+        ],
+        Some((-5.0, 15.0)),
+        EndLabelMode::Name,
+    );
+    let div4_out = render_stacked_timeline_bars(&div4, vp, &theme, &shaper).unwrap();
+    assert!(
+        div4_out.diagnostics.is_empty(),
+        "{:?}",
+        div4_out.diagnostics
+    );
+    assert_eq!(div4_out.scene.end_labels.map(|s| s.total()), Some(4));
+    assert!(
+        div4_out.scene.legend.is_none(),
+        "default legend suppressed when all 4 series have visible end labels"
+    );
+    let y_of = |s_idx: usize| {
+        end_label_texts(&div4_out.scene.primitives, 0, s_idx)[0]
+            .position
+            .y
+            .get()
+    };
+    assert!(y_of(1) < y_of(0) && y_of(0) < y_of(2) && y_of(2) < y_of(3));
+
+    // 3. Lower-clipped earlier series offsetting later visible series under y_lim: (10, 50).
+    let lower_clip = make_spec(
+        vec![
+            BarSeriesInput {
+                name: "ClippedLow".to_owned(),
+                values: vec![5.0], // [0, 5] <= 10 -> completely clipped
+                color: None,
+                value_labels: None,
+            },
+            BarSeriesInput {
+                name: "Mid".to_owned(),
+                values: vec![20.0], // [5, 25] -> visible [10, 25], midpoint 17.5
+                color: None,
+                value_labels: None,
+            },
+            BarSeriesInput {
+                name: "Top".to_owned(),
+                values: vec![30.0], // [25, 55] -> visible [25, 50], midpoint 37.5
+                color: None,
+                value_labels: None,
+            },
+        ],
+        Some((10.0, 50.0)),
+        EndLabelMode::Name,
+    );
+    let lc_out = render_stacked_timeline_bars(&lower_clip, vp, &theme, &shaper).unwrap();
+    assert!(lc_out.diagnostics.is_empty(), "{:?}", lc_out.diagnostics);
+    assert_eq!(lc_out.scene.end_labels.map(|s| s.total()), Some(2));
+    assert!(lc_out.scene.legend.is_some());
+    assert!(end_label_texts(&lc_out.scene.primitives, 0, 0).is_empty());
+    let lc_scale = LinearScale::new(
+        (10.0, 50.0),
+        (
+            lc_out.scene.plot_box.bottom().unwrap(),
+            lc_out.scene.plot_box.y(),
+        ),
+    )
+    .unwrap();
+    let mid_y = end_label_texts(&lc_out.scene.primitives, 0, 1)[0]
+        .position
+        .y
+        .get();
+    let top_y = end_label_texts(&lc_out.scene.primitives, 0, 2)[0]
+        .position
+        .y
+        .get();
+    assert!((mid_y - lc_scale.map(17.5).unwrap().get()).abs() < 0.25);
+    assert!((top_y - lc_scale.map(37.5).unwrap().get()).abs() < 0.25);
+
+    // 4. All-clipped last category: end_labels is None and zero unused right_pad is reserved.
+    let all_clipped_series = vec![
+        BarSeriesInput {
+            name: "VeryLongSeriesNameForRightPadCheck".to_owned(),
+            values: vec![20.0],
+            color: None,
+            value_labels: None,
+        },
+        BarSeriesInput {
+            name: "AnotherLongSeriesName".to_owned(),
+            values: vec![30.0],
+            color: None,
+            value_labels: None,
+        },
+    ];
+    let all_clip_on = make_spec(
+        all_clipped_series.clone(),
+        Some((100.0, 200.0)),
+        EndLabelMode::Name,
+    );
+    let all_clip_off = make_spec(all_clipped_series, Some((100.0, 200.0)), EndLabelMode::None);
+    let out_on = render_stacked_timeline_bars(&all_clip_on, vp, &theme, &shaper).unwrap();
+    let out_off = render_stacked_timeline_bars(&all_clip_off, vp, &theme, &shaper).unwrap();
+    assert_eq!(out_on.scene.end_labels, None);
+    assert!(out_on.scene.legend.is_some());
+    assert_eq!(
+        out_on.scene.plot_box.right().unwrap(),
+        out_off.scene.plot_box.right().unwrap(),
+        "all-clipped last category must not reserve unused right_pad"
+    );
+
+    // 5. Quantized zero-height sliver segment (`1e-4` on `[0, 1e10]`) emits no orphaned end label;
+    //    absorbed f64 segment (`1.0` atop `1e20`) also omits end label and retains default legend.
+    let sliver = make_spec(
+        vec![
+            BarSeriesInput {
+                name: "Huge".to_owned(),
+                values: vec![5e9],
+                color: None,
+                value_labels: None,
+            },
+            BarSeriesInput {
+                name: "Sliver".to_owned(),
+                values: vec![1e-4],
+                color: None,
+                value_labels: None,
+            },
+        ],
+        Some((0.0, 1e10)),
+        EndLabelMode::Name,
+    );
+    let sliver_out = render_stacked_timeline_bars(&sliver, vp, &theme, &shaper).unwrap();
+    assert!(
+        sliver_out.diagnostics.is_empty(),
+        "{:?}",
+        sliver_out.diagnostics
+    );
+    assert_eq!(sliver_out.scene.end_labels.map(|s| s.total()), Some(1));
+    assert!(end_label_texts(&sliver_out.scene.primitives, 0, 1).is_empty());
+
+    let absorbed = make_spec(
+        vec![
+            BarSeriesInput {
+                name: "Giant".to_owned(),
+                values: vec![1e20],
+                color: None,
+                value_labels: None,
+            },
+            BarSeriesInput {
+                name: "Absorbed".to_owned(),
+                values: vec![1.0],
+                color: None,
+                value_labels: None,
+            },
+        ],
+        None,
+        EndLabelMode::Name,
+    );
+    let abs_out = render_stacked_timeline_bars(&absorbed, vp, &theme, &shaper).unwrap();
+    assert!(abs_out.diagnostics.is_empty(), "{:?}", abs_out.diagnostics);
+    assert_eq!(abs_out.scene.end_labels.map(|s| s.total()), Some(1));
+    assert!(abs_out.scene.legend.is_some());
+    assert!(end_label_texts(&abs_out.scene.primitives, 0, 1).is_empty());
+
+    // 6. E2E `compile()` + `targets()` confirms completely clipped S1 produces no StackedSegment target.
+    let doc_json = json!({
+        "defaultPageSize": { "width": 480.0, "height": 260.0 },
+        "defaultTheme": "light",
+        "themes": {
+            "light": {
+                "colors": { "canvas": "#FFFFFF", "ink": "#0F172A", "accent": "#2563EB" },
+                "fonts": { "sans": ["Instrument Sans"] },
+                "textStyles": {
+                    "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 1.3, "color": "ink" }
+                },
+                "tableStyles": {},
+                "chart": {
+                    "fontRole": "sans",
+                    "series": ["accent", "#10B981"],
+                    "actualColor": "#1E3A8A",
+                    "forecastColor": "#93C5FD",
+                    "positiveColor": "#166534",
+                    "negativeColor": "#991B1B",
+                    "mutedBarColor": "#A1A1A1",
+                    "axisColor": "#64748B",
+                    "gridColor": "#E2E8F0",
+                    "labelColor": "ink",
+                    "mutedLabelColor": "#475569",
+                    "forecastZoneFill": "#F1F5F9B4",
+                    "legendCardFill": "#FFFFFFEB",
+                    "legendCardBorder": "#CBD5E1",
+                    "calloutFill": "#FFFFFF",
+                    "referenceLineColor": "#64748B",
+                    "markerHaloColor": "#FFFFFF",
+                    "compactThresholds": { "narrowWidth": 300.0, "shortHeight": 190.0 },
+                    "minPlotSize": { "width": 80.0, "height": 50.0 },
+                    "typography": {
+                        "regular": { "tickSize": 8.5, "axisLabelSize": 9.0, "valueSize": 8.5, "legendSize": 8.5 },
+                        "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+                    }
+                }
+            }
+        },
+        "pages": [{
+            "type": "page",
+            "id": "p1",
+            "fill": { "type": "solid", "color": "canvas" },
+            "root": {
+                "type": "chart",
+                "id": "ch1",
+                "spec": {
+                    "type": "stackedTimelineBars",
+                    "categories": ["Q1"],
+                    "series": [
+                        { "name": "S0", "values": [60.0] },
+                        { "name": "S1", "values": [40.0] }
+                    ],
+                    "yLim": [0.0, 50.0],
+                    "showTotals": false,
+                    "endLabels": "nameAndValue"
+                }
+            }
+        }]
+    })
+    .to_string();
+    let compiled = compile(&doc_json, &fonts, &ImageAssets::new()).unwrap();
+    assert!(compiled.diagnostics().is_empty());
+    let targets = compiled.targets();
+    let ch = targets.pages[0]
+        .nodes
+        .iter()
+        .find_map(|n| match &n.detail {
+            Some(TargetNodeDetail::Chart(c)) => Some(c),
+            _ => None,
+        })
+        .expect("expected chart targets");
+    assert!(ch.targets.iter().any(|e| {
+        e.target
+            == ChartTarget::StackedSegment {
+                category_index: 0,
+                series_index: 0,
+            }
+            && e.has_shape
+            && e.has_label
+    }));
+    let s1_entry = ch
+        .targets
+        .iter()
+        .find(|e| {
+            e.target
+                == ChartTarget::StackedSegment {
+                    category_index: 0,
+                    series_index: 1,
+                }
+        })
+        .expect("expected logical inventory entry for S1");
+    assert!(!s1_entry.has_shape && !s1_entry.has_label && s1_entry.rect.is_none());
+}

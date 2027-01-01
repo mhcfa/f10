@@ -7,8 +7,8 @@ use indexmap::IndexMap;
 use crate::compiler::ingest::validate::{
     ActiveTheme, PageSpanRegistry, validate_color_spec, validate_edges, validate_fill,
     validate_inlines, validate_linear_gradient, validate_non_empty_identifier,
-    validate_non_negative_pt, validate_optional_label, validate_positive_f32, validate_positive_pt,
-    validate_text_style_ref,
+    validate_non_negative_pt, validate_optional_color_spec, validate_optional_label,
+    validate_positive_f32, validate_positive_pt, validate_text_style_ref,
 };
 use crate::compiler::ingest::{ValidatedEdges, ValidatedFill, ValidatedInline, ValidatedTheme};
 use crate::error::F10Error;
@@ -373,11 +373,8 @@ pub(crate) fn validate_table(
         };
         let fill =
             validate_optional_fill(col.fill.as_ref(), active_theme, &format!("{col_path}.fill"))?;
-        let color = validate_optional_color_spec(
-            col.color.as_deref(),
-            active_theme,
-            &format!("{col_path}.color"),
-        )?;
+        let color =
+            validate_optional_color_spec(col.color.as_deref(), active_theme, &col_path, "color")?;
         let text_style = validate_optional_text_style_ref(
             col.text_style.as_deref(),
             active_theme,
@@ -516,11 +513,8 @@ fn validate_row_cells(
                 Some(ValidatedCellFill::Fill(validated_fill))
             }
         };
-        let color = validate_optional_color_spec(
-            cell.color.as_deref(),
-            active_theme,
-            &format!("{cell_path}.color"),
-        )?;
+        let color =
+            validate_optional_color_spec(cell.color.as_deref(), active_theme, &cell_path, "color")?;
         let text_style = validate_optional_text_style_ref(
             cell.text_style.as_deref(),
             active_theme,
@@ -558,22 +552,6 @@ fn validate_row_cells(
     }
 
     Ok(validated)
-}
-
-fn validate_optional_color_spec(
-    raw: Option<&str>,
-    active_theme: ActiveTheme<'_>,
-    ast_path: &str,
-) -> Result<Option<ColorSpec>, F10Error> {
-    match raw {
-        Some(color) => Ok(Some(validate_color_spec(
-            color,
-            active_theme.id,
-            &active_theme.theme.colors,
-            ast_path,
-        )?)),
-        None => Ok(None),
-    }
 }
 
 fn validate_optional_text_style_ref(

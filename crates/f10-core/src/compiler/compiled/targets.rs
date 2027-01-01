@@ -150,18 +150,7 @@ pub struct ImageTargets {
     pub duplicate_svg_ids: Vec<String>,
 }
 
-/// Canonical camelCase mark kind across Cartesian and XY chart overlay marks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ChartMarkKind {
-    ReferenceLine,
-    CategoryLine,
-    Band,
-    PointMarker,
-    Callout,
-    GrowthArrow,
-    LineOverlay,
-}
+pub use crate::charts::tag::ChartMarkKind;
 
 /// Authored chart overlay mark descriptor in declaration order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -517,42 +506,10 @@ fn extract_cartesian_marks(marks: &[ChartMark]) -> Vec<ChartMarkTargetInfo> {
     marks
         .iter()
         .enumerate()
-        .map(|(mark_index, mark)| match mark {
-            ChartMark::ReferenceLine(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::ReferenceLine,
-                label: m.label.clone(),
-            },
-            ChartMark::CategoryLine(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::CategoryLine,
-                label: m.label.clone(),
-            },
-            ChartMark::Band(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::Band,
-                label: m.label.clone(),
-            },
-            ChartMark::PointMarker(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::PointMarker,
-                label: m.label.clone(),
-            },
-            ChartMark::Callout(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::Callout,
-                label: Some(m.text.clone()),
-            },
-            ChartMark::GrowthArrow(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::GrowthArrow,
-                label: Some(m.label.clone()),
-            },
-            ChartMark::LineOverlay(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::LineOverlay,
-                label: m.label.clone(),
-            },
+        .map(|(mark_index, mark)| ChartMarkTargetInfo {
+            mark_index,
+            kind: mark.kind(),
+            label: mark.label().map(str::to_owned),
         })
         .collect()
 }
@@ -561,27 +518,10 @@ fn extract_xy_marks(marks: &[XyChartMark]) -> Vec<ChartMarkTargetInfo> {
     marks
         .iter()
         .enumerate()
-        .map(|(mark_index, mark)| match mark {
-            XyChartMark::ReferenceLine(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::ReferenceLine,
-                label: m.label.clone(),
-            },
-            XyChartMark::Band(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::Band,
-                label: m.label.clone(),
-            },
-            XyChartMark::PointMarker(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::PointMarker,
-                label: m.label.clone(),
-            },
-            XyChartMark::Callout(m) => ChartMarkTargetInfo {
-                mark_index,
-                kind: ChartMarkKind::Callout,
-                label: Some(m.text.clone()),
-            },
+        .map(|(mark_index, mark)| ChartMarkTargetInfo {
+            mark_index,
+            kind: mark.kind(),
+            label: mark.label().map(str::to_owned),
         })
         .collect()
 }
@@ -1086,20 +1026,16 @@ fn column_header_text(header_rows: &[&BoundTableRow], col_idx: usize) -> Option<
     None
 }
 
-fn pt_f64(value: f64) -> Pt {
-    Pt::new("coord", value as f32).unwrap_or(Pt::ZERO)
-}
-
-fn pt_non_neg_f64(value: f64) -> Pt {
-    Pt::non_negative("size", value.max(0.0) as f32).unwrap_or(Pt::ZERO)
-}
-
 fn rect_from_f64_xywh(x: f64, y: f64, w: f64, h: f64) -> Rect {
-    let size = Size::new(pt_non_neg_f64(w), pt_non_neg_f64(h)).unwrap_or(Size::ZERO);
+    let size = Size::new(
+        Pt::non_negative_from_f64_saturated(w),
+        Pt::non_negative_from_f64_saturated(h),
+    )
+    .unwrap_or(Size::ZERO);
     Rect::from_origin_size(
         Point {
-            x: pt_f64(x),
-            y: pt_f64(y),
+            x: Pt::from_f64_saturated(x),
+            y: Pt::from_f64_saturated(y),
         },
         size,
     )
