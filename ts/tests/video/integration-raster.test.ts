@@ -77,6 +77,7 @@ import * as videoBarrel from "../../src/video/index.js";
 import { beat, scene, storyboard, target } from "../../src/video/index.js";
 import { openRasterSession } from "../../src/video/runtime.js";
 import { solveVideoTimeline } from "../../src/video/timeline/index.js";
+import { assertFrameUnit } from "../helpers/assertions.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const DIST_DIR = resolve(REPO_ROOT, "dist");
@@ -1008,42 +1009,40 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       ],
     });
     const tlReveal = solveVideoTimeline({ storyboard: sbReveal, targets, video });
-    const revBefore = tlReveal.stateAt(0); // t = 0.0s (bar 1 opacity 0)
-    const revMid = tlReveal.stateAt(4); // t = 0.4s (u = 0.25, e * 0.25 ~= 0.145 < 0.25)
-    const revSettled = tlReveal.stateAt(15); // t = 1.5s (bar 1 settled at dimOpacity 0.25)
-    if (revBefore.type === "frame" && revMid.type === "frame" && revSettled.type === "frame") {
-      const fBefore = session.renderFrame(revBefore.page, revBefore.state);
-      const fMid = session.renderFrame(revMid.page, revMid.state);
-      const fSettled = session.renderFrame(revSettled.page, revSettled.state);
-      const midX = Math.floor(video.widthPx / 2);
-      const inkBefore = measureColorInk(
-        fBefore.data,
-        video.widthPx,
-        video.heightPx,
-        midX,
-        video.widthPx,
-        tealExcess,
-      );
-      const inkMid = measureColorInk(
-        fMid.data,
-        video.widthPx,
-        video.heightPx,
-        midX,
-        video.widthPx,
-        tealExcess,
-      );
-      const inkSettled = measureColorInk(
-        fSettled.data,
-        video.widthPx,
-        video.heightPx,
-        midX,
-        video.widthPx,
-        tealExcess,
-      );
-      expect(inkBefore).toBe(0);
-      expect(inkMid).toBeGreaterThan(0);
-      expect(inkMid).toBeLessThan(inkSettled);
-    }
+    const revBefore = assertFrameUnit(tlReveal.stateAt(0), "revBefore"); // t = 0.0s (bar 1 opacity 0)
+    const revMid = assertFrameUnit(tlReveal.stateAt(4), "revMid"); // t = 0.4s (u = 0.25, e * 0.25 ~= 0.145 < 0.25)
+    const revSettled = assertFrameUnit(tlReveal.stateAt(15), "revSettled"); // t = 1.5s (bar 1 settled at dimOpacity 0.25)
+    const revFrameBefore = session.renderFrame(revBefore.page, revBefore.state);
+    const revFrameMid = session.renderFrame(revMid.page, revMid.state);
+    const revFrameSettled = session.renderFrame(revSettled.page, revSettled.state);
+    const revMidX = Math.floor(video.widthPx / 2);
+    const inkBefore = measureColorInk(
+      revFrameBefore.data,
+      video.widthPx,
+      video.heightPx,
+      revMidX,
+      video.widthPx,
+      tealExcess,
+    );
+    const inkMid = measureColorInk(
+      revFrameMid.data,
+      video.widthPx,
+      video.heightPx,
+      revMidX,
+      video.widthPx,
+      tealExcess,
+    );
+    const inkSettled = measureColorInk(
+      revFrameSettled.data,
+      video.widthPx,
+      video.heightPx,
+      revMidX,
+      video.widthPx,
+      tealExcess,
+    );
+    expect(inkBefore).toBe(0);
+    expect(inkMid).toBeGreaterThan(0);
+    expect(inkMid).toBeLessThan(inkSettled);
 
     // Case 3: reveal(series 0) during highlight(groupedBar(0, 0)):
     // spotlighted leaf stays modulated by entering ancestor (never pops to 1.0), sibling never exceeds dimOpacity!
@@ -1076,66 +1075,71 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       ],
     });
     const tlGrouped = solveVideoTimeline({ storyboard: sbGrouped, targets, video });
-    const gBefore = tlGrouped.stateAt(0);
-    const gMid = tlGrouped.stateAt(3); // t = 0.3s (u = 0.125, e ~= 0.330)
-    const gSettled = tlGrouped.stateAt(15); // t = 1.5s
-    if (gBefore.type === "frame" && gMid.type === "frame" && gSettled.type === "frame") {
-      const fBefore = session.renderFrame(gBefore.page, gBefore.state);
-      const fMid = session.renderFrame(gMid.page, gMid.state);
-      const fSettled = session.renderFrame(gSettled.page, gSettled.state);
-      const midX = Math.floor(video.widthPx / 2);
+    const gBefore = assertFrameUnit(tlGrouped.stateAt(0), "gBefore");
+    const gMid = assertFrameUnit(tlGrouped.stateAt(3), "gMid"); // t = 0.3s (u = 0.125, e ~= 0.330)
+    const gSettled = assertFrameUnit(tlGrouped.stateAt(15), "gSettled"); // t = 1.5s
+    const gFrameBefore = session.renderFrame(gBefore.page, gBefore.state);
+    const gFrameMid = session.renderFrame(gMid.page, gMid.state);
+    const gFrameSettled = session.renderFrame(gSettled.page, gSettled.state);
+    const gMidX = Math.floor(video.widthPx / 2);
 
-      // Left half: spotlighted leaf groupedBar(0, 0) (red Series 0)
-      const leftBefore = measureColorInk(
-        fBefore.data,
-        video.widthPx,
-        video.heightPx,
-        0,
-        midX,
-        redExcess,
-      );
-      const leftMid = measureColorInk(fMid.data, video.widthPx, video.heightPx, 0, midX, redExcess);
-      const leftSettled = measureColorInk(
-        fSettled.data,
-        video.widthPx,
-        video.heightPx,
-        0,
-        midX,
-        redExcess,
-      );
-      expect(leftBefore).toBe(0);
-      expect(leftMid).toBeGreaterThan(0);
-      expect(leftMid).toBeLessThan(leftSettled * 0.6);
+    // Left half: spotlighted leaf groupedBar(0, 0) (red Series 0)
+    const leftBefore = measureColorInk(
+      gFrameBefore.data,
+      video.widthPx,
+      video.heightPx,
+      0,
+      gMidX,
+      redExcess,
+    );
+    const leftMid = measureColorInk(
+      gFrameMid.data,
+      video.widthPx,
+      video.heightPx,
+      0,
+      gMidX,
+      redExcess,
+    );
+    const leftSettled = measureColorInk(
+      gFrameSettled.data,
+      video.widthPx,
+      video.heightPx,
+      0,
+      gMidX,
+      redExcess,
+    );
+    expect(leftBefore).toBe(0);
+    expect(leftMid).toBeGreaterThan(0);
+    expect(leftMid).toBeLessThan(leftSettled * 0.6);
 
-      // Right half: un-spotlighted sibling groupedBar(1, 0) (red Series 0)
-      const rightBefore = measureColorInk(
-        fBefore.data,
-        video.widthPx,
-        video.heightPx,
-        midX,
-        video.widthPx,
-        redExcess,
-      );
-      const rightMid = measureColorInk(
-        fMid.data,
-        video.widthPx,
-        video.heightPx,
-        midX,
-        video.widthPx,
-        redExcess,
-      );
-      const rightSettled = measureColorInk(
-        fSettled.data,
-        video.widthPx,
-        video.heightPx,
-        midX,
-        video.widthPx,
-        redExcess,
-      );
-      expect(rightBefore).toBe(0);
-      expect(rightMid).toBeGreaterThan(0);
-      expect(rightMid).toBeLessThan(rightSettled);
-    }
+    // Right half: un-spotlighted sibling groupedBar(1, 0) (red Series 0)
+    const rightBefore = measureColorInk(
+      gFrameBefore.data,
+      video.widthPx,
+      video.heightPx,
+      gMidX,
+      video.widthPx,
+      redExcess,
+    );
+    const rightMid = measureColorInk(
+      gFrameMid.data,
+      video.widthPx,
+      video.heightPx,
+      gMidX,
+      video.widthPx,
+      redExcess,
+    );
+    const rightSettled = measureColorInk(
+      gFrameSettled.data,
+      video.widthPx,
+      video.heightPx,
+      gMidX,
+      video.widthPx,
+      redExcess,
+    );
+    expect(rightBefore).toBe(0);
+    expect(rightMid).toBeGreaterThan(0);
+    expect(rightMid).toBeLessThan(rightSettled);
 
     // Case 4 (Pass 2): revealChart(order: "series", durationSec: 0.8) + highlight(groupedBar(0, 0), dimOpacity: 0.25)
     // on groupedBars (`showValues: true`): zero premature green label pixels at u < 0.6!
@@ -3708,16 +3712,14 @@ describe("end-to-end WASM openRasterSession integration + browser isolation", ()
       ],
     });
     const revealPathTl = solveVideoTimeline({ storyboard: revealPathSb, targets, video });
-    const rpU0 = revealPathTl.stateAt(0);
-    const rpUMid = revealPathTl.stateAt(2);
-    const rpUEnd = revealPathTl.stateAt(5);
-    if (rpU0.type === "frame" && rpUMid.type === "frame" && rpUEnd.type === "frame") {
-      const f0 = session.renderFrame(rpU0.page, rpU0.state);
-      const fMid = session.renderFrame(rpUMid.page, rpUMid.state);
-      const fEnd = session.renderFrame(rpUEnd.page, rpUEnd.state);
-      expect(diffRgbPixels(f0.data, fMid.data)).toBeGreaterThan(100);
-      expect(diffRgbPixels(fMid.data, fEnd.data)).toBeGreaterThan(100);
-    }
+    const rpU0 = assertFrameUnit(revealPathTl.stateAt(0), "rpU0");
+    const rpUMid = assertFrameUnit(revealPathTl.stateAt(2), "rpUMid");
+    const rpUEnd = assertFrameUnit(revealPathTl.stateAt(5), "rpUEnd");
+    const f0 = session.renderFrame(rpU0.page, rpU0.state);
+    const fMid = session.renderFrame(rpUMid.page, rpUMid.state);
+    const fEnd = session.renderFrame(rpUEnd.page, rpUEnd.state);
+    expect(diffRgbPixels(f0.data, fMid.data)).toBeGreaterThan(100);
+    expect(diffRgbPixels(fMid.data, fEnd.data)).toBeGreaterThan(100);
   });
 
   it("Scenario 6: renders chart sub-target and sankeyPath zoom (with highlight & emphasisBox) end-to-end through WASM RasterSession with resting parity after release", () => {

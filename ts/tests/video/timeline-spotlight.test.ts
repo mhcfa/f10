@@ -7,6 +7,7 @@ import { chartTargetKey, frameTargetKey } from "../../src/video/resolver/index.j
 import type { FrameState } from "../../src/video/runtime.js";
 import type { ChartPart, ChartRole, StoryboardSpec } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline/index.js";
+import { assertFrameUnit } from "../helpers/assertions.js";
 import {
   RECT,
   assertNoDuplicateOverrideTargets,
@@ -916,63 +917,61 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       ],
     });
     const tlCase2 = solveVideoTimeline({ storyboard: sbCase2, targets, video });
-    const c2Unentered = tlCase2.stateAt(2); // t = 0.2s
-    const c2Mid = tlCase2.stateAt(7); // t = 0.7s (u = 0.25)
-    const c2Done = tlCase2.stateAt(15); // t = 1.5s
-    if (c2Unentered.type === "frame" && c2Mid.type === "frame" && c2Done.type === "frame") {
-      assertNoDuplicateOverrideTargets(c2Unentered.state);
-      assertNoDuplicateOverrideTargets(c2Mid.state);
-      const mUn = new Map(
-        (c2Unentered.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      expect(
-        mUn.get(
-          frameTargetKey({
-            type: "chart",
-            id: "gbars",
-            target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
-            part: "shape",
-          }),
-        )?.opacity,
-      ).toBe(0);
+    const c2Unentered = assertFrameUnit(tlCase2.stateAt(2), "c2Unentered"); // t = 0.2s
+    const c2Mid = assertFrameUnit(tlCase2.stateAt(7), "c2Mid"); // t = 0.7s (u = 0.25)
+    const c2Done = assertFrameUnit(tlCase2.stateAt(15), "c2Done"); // t = 1.5s
+    assertNoDuplicateOverrideTargets(c2Unentered.state);
+    assertNoDuplicateOverrideTargets(c2Mid.state);
+    const mC2Un = new Map(
+      (c2Unentered.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    expect(
+      mC2Un.get(
+        frameTargetKey({
+          type: "chart",
+          id: "gbars",
+          target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
+          part: "shape",
+        }),
+      )?.opacity,
+    ).toBe(0);
 
-      const mMid = new Map((c2Mid.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      const e = easeOutCubic(0.25);
-      expect(
-        mMid.get(
-          frameTargetKey({
-            type: "chart",
-            id: "gbars",
-            target: { kind: "series", seriesIndex: 0 },
-            part: "shape",
-          }),
-        )?.opacity,
-      ).toBeCloseTo(e * 0.25, 12);
-      expect(
-        mMid.get(
-          frameTargetKey({
-            type: "chart",
-            id: "gbars",
-            target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
-            part: "shape",
-          }),
-        )?.opacity,
-      ).toBeCloseTo(e, 12);
+    const mC2Mid = new Map((c2Mid.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    const e = easeOutCubic(0.25);
+    expect(
+      mC2Mid.get(
+        frameTargetKey({
+          type: "chart",
+          id: "gbars",
+          target: { kind: "series", seriesIndex: 0 },
+          part: "shape",
+        }),
+      )?.opacity,
+    ).toBeCloseTo(e * 0.25, 12);
+    expect(
+      mC2Mid.get(
+        frameTargetKey({
+          type: "chart",
+          id: "gbars",
+          target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
+          part: "shape",
+        }),
+      )?.opacity,
+    ).toBeCloseTo(e, 12);
 
-      const mDone = new Map(
-        (c2Done.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      expect(
-        mDone.get(
-          frameTargetKey({
-            type: "chart",
-            id: "gbars",
-            target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
-            part: "shape",
-          }),
-        ),
-      ).toBeUndefined();
-    }
+    const mC2Done = new Map(
+      (c2Done.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    expect(
+      mC2Done.get(
+        frameTargetKey({
+          type: "chart",
+          id: "gbars",
+          target: { kind: "groupedBar", categoryIndex: 0, seriesIndex: 0 },
+          part: "shape",
+        }),
+      ),
+    ).toBeUndefined();
 
     // Case 3a: reveal(stackCategory(1), delaySec: 0.2, durationSec: 0.8) + highlight(series(0), dimOpacity: 0.25):
     // Tier 4 stackedSegment(1, 0) smoothly tracks easeOutCubic(u) * 1.0 instead of Tier 2b's 0.25x crush / 4x jump.
@@ -1005,61 +1004,53 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       ],
     });
     const tlCase3a = solveVideoTimeline({ storyboard: sbCase3a, targets, video });
-    const c3aUn = tlCase3a.stateAt(1); // t = 0.1s
-    const c3aMid1 = tlCase3a.stateAt(4); // t = 0.4s (u = 0.25)
-    const c3aMid2 = tlCase3a.stateAt(6); // t = 0.6s (u = 0.5)
-    const c3aNearEnd = tlCase3a.stateAt(9); // t = 0.9s (u = 0.875)
-    const c3aDone = tlCase3a.stateAt(15); // t = 1.5s
-    if (
-      c3aUn.type === "frame" &&
-      c3aMid1.type === "frame" &&
-      c3aMid2.type === "frame" &&
-      c3aNearEnd.type === "frame" &&
-      c3aDone.type === "frame"
-    ) {
-      assertNoDuplicateOverrideTargets(c3aUn.state);
-      assertNoDuplicateOverrideTargets(c3aMid1.state);
-      assertNoDuplicateOverrideTargets(c3aNearEnd.state);
-      const seg10Key = frameTargetKey({
-        type: "chart",
-        id: "sbars",
-        target: { kind: "stackedSegment", categoryIndex: 1, seriesIndex: 0 },
-      });
-      const seg00Key = frameTargetKey({
-        type: "chart",
-        id: "sbars",
-        target: { kind: "stackedSegment", categoryIndex: 0, seriesIndex: 0 },
-      });
-      const cat1Key = frameTargetKey({
-        type: "chart",
-        id: "sbars",
-        target: { kind: "stackCategory", categoryIndex: 1 },
-      });
+    const c3aUn = assertFrameUnit(tlCase3a.stateAt(1), "c3aUn"); // t = 0.1s
+    const c3aMid1 = assertFrameUnit(tlCase3a.stateAt(4), "c3aMid1"); // t = 0.4s (u = 0.25)
+    const c3aMid2 = assertFrameUnit(tlCase3a.stateAt(6), "c3aMid2"); // t = 0.6s (u = 0.5)
+    const c3aNearEnd = assertFrameUnit(tlCase3a.stateAt(9), "c3aNearEnd"); // t = 0.9s (u = 0.875)
+    const c3aDone = assertFrameUnit(tlCase3a.stateAt(15), "c3aDone"); // t = 1.5s
+    assertNoDuplicateOverrideTargets(c3aUn.state);
+    assertNoDuplicateOverrideTargets(c3aMid1.state);
+    assertNoDuplicateOverrideTargets(c3aNearEnd.state);
+    const seg10Key = frameTargetKey({
+      type: "chart",
+      id: "sbars",
+      target: { kind: "stackedSegment", categoryIndex: 1, seriesIndex: 0 },
+    });
+    const seg00Key = frameTargetKey({
+      type: "chart",
+      id: "sbars",
+      target: { kind: "stackedSegment", categoryIndex: 0, seriesIndex: 0 },
+    });
+    const cat1Key = frameTargetKey({
+      type: "chart",
+      id: "sbars",
+      target: { kind: "stackCategory", categoryIndex: 1 },
+    });
 
-      const mUn = new Map((c3aUn.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      // Tier 2b stackCategory(1) === 0 already dominates Tier 2a series(0) === 1.0 in Rust, so
-      // minimal 5-tier emission omits a redundant Tier 4 zero override on stackedSegment(1, 0).
-      expect(mUn.get(cat1Key)?.opacity).toBe(0);
-      expect(mUn.get(seg10Key)).toBeUndefined();
-      expect(mUn.get(seg00Key)).toBeUndefined();
+    const mC3aUn = new Map((c3aUn.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    // Tier 2b stackCategory(1) === 0 already dominates Tier 2a series(0) === 1.0 in Rust, so
+    // minimal 5-tier emission omits a redundant Tier 4 zero override on stackedSegment(1, 0).
+    expect(mC3aUn.get(cat1Key)?.opacity).toBe(0);
+    expect(mC3aUn.get(seg10Key)).toBeUndefined();
+    expect(mC3aUn.get(seg00Key)).toBeUndefined();
 
-      for (const [frame, u] of [
-        [c3aMid1, 0.25],
-        [c3aMid2, 0.5],
-        [c3aNearEnd, 0.875],
-      ] as const) {
-        const m = new Map((frame.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-        const e = easeOutCubic(u);
-        expect(m.get(cat1Key)?.opacity).toBeCloseTo(e * 0.25, 12);
-        expect(m.get(seg10Key)?.opacity).toBeCloseTo(e, 12);
-        expect(m.get(seg00Key)).toBeUndefined();
-      }
-
-      const mDone = new Map(
-        (c3aDone.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      expect(mDone.get(seg10Key)).toBeUndefined();
+    for (const [frame, u] of [
+      [c3aMid1, 0.25],
+      [c3aMid2, 0.5],
+      [c3aNearEnd, 0.875],
+    ] as const) {
+      const m = new Map((frame.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+      const eased = easeOutCubic(u);
+      expect(m.get(cat1Key)?.opacity).toBeCloseTo(eased * 0.25, 12);
+      expect(m.get(seg10Key)?.opacity).toBeCloseTo(eased, 12);
+      expect(m.get(seg00Key)).toBeUndefined();
     }
+
+    const mC3aDone = new Map(
+      (c3aDone.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    expect(mC3aDone.get(seg10Key)).toBeUndefined();
 
     // Case 3b: reveal(stackCategory(1)) un-entered + highlight(series(0), part: "shape"):
     // Tier 5 (stackedSegment(1, 0), "shape") === 0 blocks Tier 3a (series(0), "shape") === 1 leak.
@@ -1092,31 +1083,29 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       ],
     });
     const tlCase3b = solveVideoTimeline({ storyboard: sbCase3b, targets, video });
-    const c3bUn = tlCase3b.stateAt(2); // t = 0.2s
-    const c3bDone = tlCase3b.stateAt(15); // t = 1.5s
-    if (c3bUn.type === "frame" && c3bDone.type === "frame") {
-      assertNoDuplicateOverrideTargets(c3bUn.state);
-      const seg10ShapeKey = frameTargetKey({
-        type: "chart",
-        id: "sbars",
-        target: { kind: "stackedSegment", categoryIndex: 1, seriesIndex: 0 },
-        part: "shape",
-      });
-      const seg00ShapeKey = frameTargetKey({
-        type: "chart",
-        id: "sbars",
-        target: { kind: "stackedSegment", categoryIndex: 0, seriesIndex: 0 },
-        part: "shape",
-      });
-      const mUn = new Map((c3bUn.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(mUn.get(seg10ShapeKey)?.opacity).toBe(0);
-      expect(mUn.get(seg00ShapeKey)).toBeUndefined();
+    const c3bUn = assertFrameUnit(tlCase3b.stateAt(2), "c3bUn"); // t = 0.2s
+    const c3bDone = assertFrameUnit(tlCase3b.stateAt(15), "c3bDone"); // t = 1.5s
+    assertNoDuplicateOverrideTargets(c3bUn.state);
+    const seg10ShapeKey = frameTargetKey({
+      type: "chart",
+      id: "sbars",
+      target: { kind: "stackedSegment", categoryIndex: 1, seriesIndex: 0 },
+      part: "shape",
+    });
+    const seg00ShapeKey = frameTargetKey({
+      type: "chart",
+      id: "sbars",
+      target: { kind: "stackedSegment", categoryIndex: 0, seriesIndex: 0 },
+      part: "shape",
+    });
+    const mC3bUn = new Map((c3bUn.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(mC3bUn.get(seg10ShapeKey)?.opacity).toBe(0);
+    expect(mC3bUn.get(seg00ShapeKey)).toBeUndefined();
 
-      const mDone = new Map(
-        (c3bDone.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      expect(mDone.get(seg10ShapeKey)).toBeUndefined();
-    }
+    const mC3bDone = new Map(
+      (c3bDone.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    expect(mC3bDone.get(seg10ShapeKey)).toBeUndefined();
 
     // Case 4: reveal(series(1), part: "shape", delaySec: 0.5) + highlight(stackCategory(0), part: "shape"):
     // Tier 5 (stackedSegment(0, 1), "shape") === 0 blocks Tier 3b (stackCategory(0), "shape") === 1 leak.
@@ -1149,37 +1138,35 @@ describe("zero-flash spotlight cross-fade & container opacity models (Scenario 6
       ],
     });
     const tlCase4 = solveVideoTimeline({ storyboard: sbCase4, targets, video });
-    const c4Un = tlCase4.stateAt(2); // t = 0.2s
-    const c4Mid = tlCase4.stateAt(7); // t = 0.7s (u = 0.25)
-    const c4Done = tlCase4.stateAt(15); // t = 1.5s
-    if (c4Un.type === "frame" && c4Mid.type === "frame" && c4Done.type === "frame") {
-      assertNoDuplicateOverrideTargets(c4Un.state);
-      assertNoDuplicateOverrideTargets(c4Mid.state);
-      const seg01ShapeKey = frameTargetKey({
-        type: "chart",
-        id: "sbars",
-        target: { kind: "stackedSegment", categoryIndex: 0, seriesIndex: 1 },
-        part: "shape",
-      });
-      const seg00ShapeKey = frameTargetKey({
-        type: "chart",
-        id: "sbars",
-        target: { kind: "stackedSegment", categoryIndex: 0, seriesIndex: 0 },
-        part: "shape",
-      });
+    const c4Un = assertFrameUnit(tlCase4.stateAt(2), "c4Un"); // t = 0.2s
+    const c4Mid = assertFrameUnit(tlCase4.stateAt(7), "c4Mid"); // t = 0.7s (u = 0.25)
+    const c4Done = assertFrameUnit(tlCase4.stateAt(15), "c4Done"); // t = 1.5s
+    assertNoDuplicateOverrideTargets(c4Un.state);
+    assertNoDuplicateOverrideTargets(c4Mid.state);
+    const seg01ShapeKey = frameTargetKey({
+      type: "chart",
+      id: "sbars",
+      target: { kind: "stackedSegment", categoryIndex: 0, seriesIndex: 1 },
+      part: "shape",
+    });
+    const seg00ShapeKeyCase4 = frameTargetKey({
+      type: "chart",
+      id: "sbars",
+      target: { kind: "stackedSegment", categoryIndex: 0, seriesIndex: 0 },
+      part: "shape",
+    });
 
-      const mUn = new Map((c4Un.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(mUn.get(seg01ShapeKey)?.opacity).toBe(0);
-      expect(mUn.get(seg00ShapeKey)).toBeUndefined();
+    const mC4Un = new Map((c4Un.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(mC4Un.get(seg01ShapeKey)?.opacity).toBe(0);
+    expect(mC4Un.get(seg00ShapeKeyCase4)).toBeUndefined();
 
-      const mMid = new Map((c4Mid.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
-      expect(mMid.get(seg01ShapeKey)?.opacity).toBeCloseTo(easeOutCubic(0.25), 12);
+    const mC4Mid = new Map((c4Mid.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]));
+    expect(mC4Mid.get(seg01ShapeKey)?.opacity).toBeCloseTo(easeOutCubic(0.25), 12);
 
-      const mDone = new Map(
-        (c4Done.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
-      );
-      expect(mDone.get(seg01ShapeKey)).toBeUndefined();
-    }
+    const mC4Done = new Map(
+      (c4Done.state.overrides ?? []).map((o) => [frameTargetKey(o.target), o]),
+    );
+    expect(mC4Done.get(seg01ShapeKey)).toBeUndefined();
   });
 
   it("satisfies mathematical 5-tier Rust opacity equivalence across part-scoped cross-fades, leaf entrances under part spotlights, and stacked revealChart", () => {

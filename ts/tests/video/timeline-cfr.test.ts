@@ -9,6 +9,7 @@ import type { FrameState } from "../../src/video/runtime.js";
 import { VIDEO_PRESETS } from "../../src/video/spec.js";
 import type { StoryboardSpec } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline/index.js";
+import { assertFrameUnit } from "../helpers/assertions.js";
 import { assertMonotonic, makeTimelineTargets } from "../helpers/video-timeline.js";
 
 function overrideOpacity(state: FrameState, key: string): number {
@@ -1197,39 +1198,37 @@ describe("CFR snapping, cross-page transitions, sidecar default, slot captions &
     const chartMarkKey = frameTargetKey({ type: "chartRole", id: "ch-rev", role: "mark" });
     const markEntryCurve: number[] = [];
     for (let f = 30; f <= 42; f += 1) {
-      const u = markAndSharedTl.stateAt(f);
-      if (u.type === "frame") {
-        // Under a mark highlight, data role dims monotonically 0.24 -> 0.30 while mark role also stays bounded
-        markEntryCurve.push(
-          pageVisibilityFor(u.state, "ch-rev") * overrideOpacity(u.state, chartDataKey),
-        );
-        const markEff =
-          pageVisibilityFor(u.state, "ch-rev") * overrideOpacity(u.state, chartMarkKey);
-        expect(markEff).toBeGreaterThanOrEqual(0.24 - 1e-6);
-        expect(markEff).toBeLessThanOrEqual(0.3 + 1e-6);
-      }
+      const u = assertFrameUnit(markAndSharedTl.stateAt(f), `markEntry frame ${f}`);
+      // Under a mark highlight, data role dims monotonically 0.24 -> 0.30 while mark role also stays bounded
+      markEntryCurve.push(
+        pageVisibilityFor(u.state, "ch-rev") * overrideOpacity(u.state, chartDataKey),
+      );
+      const markEff = pageVisibilityFor(u.state, "ch-rev") * overrideOpacity(u.state, chartMarkKey);
+      expect(markEff).toBeGreaterThanOrEqual(0.24 - 1e-6);
+      expect(markEff).toBeLessThanOrEqual(0.3 + 1e-6);
     }
+    expect(markEntryCurve).toHaveLength(13);
     assertMonotonic(markEntryCurve, 0.24, 0.3, "chart mark entry data peer");
 
     // Shared-cutout Beat 1 -> Beat 2 [frames 60..72]: ex-chart cutout stays at 1.0, so ch-rev data role stays rock-steady at 0.30!
+    let sharedCutoutFrames = 0;
     for (let f = 60; f <= 72; f += 1) {
-      const u = markAndSharedTl.stateAt(f);
-      if (u.type === "frame") {
-        expect(pageVisibilityFor(u.state, "ch-rev")).toBeCloseTo(1, 12);
-        expect(overrideOpacity(u.state, chartDataKey)).toBeCloseTo(0.3, 12);
-      }
+      const u = assertFrameUnit(markAndSharedTl.stateAt(f), `sharedCutout frame ${f}`);
+      sharedCutoutFrames += 1;
+      expect(pageVisibilityFor(u.state, "ch-rev")).toBeCloseTo(1, 12);
+      expect(overrideOpacity(u.state, chartDataKey)).toBeCloseTo(0.3, 12);
     }
+    expect(sharedCutoutFrames).toBe(13);
 
     // Table header row entry [frames 90..102]: body peers rise monotonically 0.24 -> 0.32
     const hdrEntryBodyCurve: number[] = [];
     for (let f = 90; f <= 102; f += 1) {
-      const u = markAndSharedTl.stateAt(f);
-      if (u.type === "frame") {
-        hdrEntryBodyCurve.push(
-          pageVisibilityFor(u.state, "tbl-pnl") * overrideOpacity(u.state, tblPeerRowKey),
-        );
-      }
+      const u = assertFrameUnit(markAndSharedTl.stateAt(f), `hdrEntry frame ${f}`);
+      hdrEntryBodyCurve.push(
+        pageVisibilityFor(u.state, "tbl-pnl") * overrideOpacity(u.state, tblPeerRowKey),
+      );
     }
+    expect(hdrEntryBodyCurve).toHaveLength(13);
     assertMonotonic(hdrEntryBodyCurve, 0.24, 0.32, "table header row entry body peer");
   });
 
