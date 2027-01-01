@@ -21,16 +21,6 @@ import {
   withCycleGuard,
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
-import type {
-  ChartPart,
-  ChartRole,
-  EmphasisFillBlend,
-  EmphasisStyle,
-  SlideDirection,
-  SvgDrawFillMode,
-  SvgDrawOrder,
-  TableSection,
-} from "./runtime.js";
 import {
   MAX_CAMERA_ZOOM,
   MAX_MUSIC_DUCK_DB,
@@ -44,18 +34,26 @@ import type {
   AttentionUntil,
   BeatSpec,
   ChartMarkSelector,
+  ChartPart,
+  ChartRole,
   ChartTargetSelector,
   DiagramConnectorSelector,
   DiagramLabelSelector,
+  EmphasisFillBlend,
+  EmphasisStyle,
   IndexOrName,
   RevealChartOrder,
   RevealDirection,
   SankeyNodeSelector,
   SceneSpec,
   SceneTransitionSpec,
+  SlideDirection,
   StoryboardDefaultsSpec,
   StoryboardMusicSpec,
   StoryboardSpec,
+  SvgDrawFillMode,
+  SvgDrawOrder,
+  TableSection,
   TargetSelector,
   VideoConfig,
 } from "./spec.js";

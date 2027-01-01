@@ -103,5 +103,5 @@ Default WASM builds bundle 3 Latin variable families (6 `.ttf` faces, Roman + It
 - **Raw-spec passthrough:** `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, `document()`'s `themes[*]` passthrough, and raw JSON `compile()` preserve unknown own keys so Rust Pass 1 `deny_unknown_fields` (`INVALID_JSON`) validates them. Cyclic references fail upfront with `INVALID_VALUE`.
 - **Finiteness & serialization helpers:**
   - `normalizeFiniteNumber(v, astPath?)` enforces finite `f32` and `normalizeFiniteF64(v, astPath?)` enforces finite `f64`; both normalize `-0 -> 0`.
-  - `assertFiniteDocumentSpec(spec)` deep-clones with `-0 -> 0`, drops `undefined` object keys, rejects cycles/non-plain objects/sparse holes/`toJSON` hooks/`bigint`/`function`/`symbol` (`INVALID_VALUE`), and enforces `f64` on chart data/limits/marks and `f32` elsewhere.
+  - `assertFiniteDocumentSpec(spec)` deep-clones with `-0 -> 0`, drops `undefined` object keys, rejects cycles/non-plain objects/sparse holes/`undefined` array elements/`toJSON` hooks/`bigint`/`function`/`symbol` (`INVALID_VALUE`), and enforces `f64` on chart data/limits/marks and `f32` elsewhere.
   - `serializeDocumentSpec(spec)` runs the same checks read-only before `JSON.stringify` (invoked by `compile()`). `formatMapKey(parent, key)` formats escaped AST map path segments (e.g., `themes["light"]`).

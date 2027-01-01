@@ -47,7 +47,7 @@ import { isVideoError } from "../../src/node/video/errors.js";
 import { renderVideo } from "../../src/node/video/render.js";
 import type { VideoRenderProgressEvent } from "../../src/node/video/render.js";
 import { encodeWavFloat32 } from "../../src/node/video/wav.js";
-import { formatVideoAuditText } from "../../src/video/audit.js";
+import { formatVideoAuditText } from "../../src/video/audit-format.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { formatSrt, formatVtt } from "../../src/video/sidecar.js";
 import { assertFaststartMoovBeforeMdat, probeMp4 } from "../helpers/mp4.js";

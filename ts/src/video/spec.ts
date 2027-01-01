@@ -5,20 +5,36 @@
  * Pure ES2023 browser-safe TypeScript with zero host runtime, I/O, or WASM coupling.
  */
 
-import type { ChartMarkKind, ChartPreset, DocumentTargets, Rect } from "../audit.js";
+import type { ChartMarkKind, ChartPreset, Rect } from "../audit.js";
 import type { Severity } from "../diagnostics.js";
-import type {
-  ChartPart,
-  ChartRole,
-  EmphasisFillBlend,
-  EmphasisStyle,
-  FrameState,
-  SlideDirection,
-  SvgDrawFillMode,
-  SvgDrawOrder,
-  TableSection,
-  TransitionSpec,
-} from "./runtime.js";
+
+// ---------------------------------------------------------------------------
+// Pure DSL enum unions (shared across storyboard DSL and animation runtime)
+// ---------------------------------------------------------------------------
+
+export type ChartRole = "chrome" | "data" | "mark";
+
+export type ChartPart =
+  | "shape"
+  | "stroke"
+  | "connector"
+  | "marker"
+  | "arrowhead"
+  | "leader"
+  | "label"
+  | "backdrop";
+
+export type TableSection = "header" | "body";
+
+export type EmphasisStyle = "box" | "underline" | "wash";
+
+export type EmphasisFillBlend = "auto" | "multiply" | "screen" | "sourceOver";
+
+export type SvgDrawFillMode = "traceThenFill" | "fade";
+
+export type SvgDrawOrder = "sequential" | "parallel";
+
+export type SlideDirection = "left" | "right" | "up" | "down";
 
 // ---------------------------------------------------------------------------
 // Default constants (single source of truth across builders, resolver, solver, audit)
@@ -382,39 +398,6 @@ export type BeatDurationInput =
   | Readonly<Record<string, number>>
   | ReadonlyMap<string, number>;
 
-export interface SolveVideoTimelineInput {
-  readonly storyboard: StoryboardSpec;
-  readonly targets: DocumentTargets;
-  readonly video: VideoConfig;
-  readonly beatDurations?: BeatDurationInput;
-}
-
-export type RenderUnit =
-  | {
-      readonly type: "frame";
-      readonly page: number;
-      readonly pageId: string;
-      readonly sceneIndex: number;
-      readonly state: FrameState;
-    }
-  | {
-      readonly type: "transition";
-      readonly fromPage: number;
-      readonly fromPageId: string;
-      readonly fromSceneIndex: number;
-      readonly toPage: number;
-      readonly toPageId: string;
-      readonly toSceneIndex: number;
-      readonly transition: TransitionSpec;
-    };
-
-export interface FrameRun {
-  readonly startFrame: number;
-  readonly repeatCount: number;
-  readonly isStaticHold: boolean;
-  readonly unit: RenderUnit;
-}
-
 export interface SolvedBeat {
   readonly sceneIndex: number;
   readonly beatIndex: number;
@@ -447,19 +430,6 @@ export interface SolvedScene {
   readonly transitionFrames: number;
   readonly transition: SceneTransitionSpec;
   readonly beats: readonly SolvedBeat[];
-}
-
-export interface SolvedVideoTimeline {
-  readonly video: VideoConfig;
-  readonly totalFrames: number;
-  readonly durationSec: number;
-  readonly scenes: readonly SolvedScene[];
-  readonly renderPlan: readonly FrameRun[];
-  readonly uniqueRenderUnits: number;
-  readonly activeFrames: number;
-  readonly staticHoldFrames: number;
-  readonly transitionFrames: number;
-  stateAt(frame: number): RenderUnit;
 }
 
 export interface CaptionCue {
@@ -525,10 +495,6 @@ export interface VideoAuditThresholds {
   readonly maxStaticHoldSec?: number;
   readonly targetDurationSec?: number;
   readonly warnUnreferencedTargets?: boolean;
-}
-
-export interface AuditVideoTimelineInput extends SolveVideoTimelineInput {
-  readonly thresholds?: VideoAuditThresholds;
 }
 
 export interface VideoAuditBeatEntry {

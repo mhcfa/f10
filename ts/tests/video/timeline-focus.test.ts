@@ -4,8 +4,8 @@ import type { DocumentTargets } from "../../src/audit.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import { beat, scene, storyboard, target } from "../../src/video/builders.js";
 import { frameTargetKey } from "../../src/video/resolver/index.js";
-import type { ChartPart, FrameState } from "../../src/video/runtime.js";
-import type { ActionSpec } from "../../src/video/spec.js";
+import type { FrameState } from "../../src/video/runtime.js";
+import type { ActionSpec, ChartPart } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline/index.js";
 import { assertNoDuplicateOverrideTargets } from "../helpers/video-timeline.js";
 

@@ -24,7 +24,8 @@ import {
   MIN_MUSIC_DUCK_DB,
   MIN_MUSIC_VOLUME_DB,
 } from "../../video/spec.js";
-import type { SolvedBeat, SolvedVideoTimeline } from "../../video/spec.js";
+import type { SolvedBeat } from "../../video/spec.js";
+import type { SolvedVideoTimeline } from "../../video/timeline/types.js";
 import { writeFileAtomic } from "./atomic.js";
 import type { LoadedBeatAudio } from "./beat-audio.js";
 import type { ResolvedMusicBedConfig } from "./config.js";

@@ -6,7 +6,7 @@
 import { F10Error, formatUnknownValue } from "../errors.js";
 import { assertAllowedKeys, getOwnProperty, isPlainRecord, keysOf } from "../validate.js";
 import { DEFAULT_SIDECAR_MAX_CHARS_PER_LINE, DEFAULT_SIDECAR_MIN_CHARS_PER_LINE } from "./spec.js";
-import type { CaptionCue, SidecarFormatOptions, SolvedVideoTimeline } from "./spec.js";
+import type { CaptionCue, SidecarFormatOptions, SolvedScene } from "./spec.js";
 
 const SIDECAR_OPTIONS_KEYS = keysOf<SidecarFormatOptions>({ maxCharsPerLine: true });
 
@@ -268,7 +268,9 @@ function assertCaptionCueArray(
  * Extracts ordered 1-based `CaptionCue` entries from a solved timeline for every beat with
  * non-empty `captionText`.
  */
-export function extractCaptionCues(timeline: SolvedVideoTimeline): readonly CaptionCue[] {
+export function extractCaptionCues(timeline: {
+  readonly scenes: readonly SolvedScene[];
+}): readonly CaptionCue[] {
   const cues: CaptionCue[] = [];
   let cueIndex = 1;
 

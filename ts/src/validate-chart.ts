@@ -1309,7 +1309,34 @@ function normalizeCategoriesArray(
 ): readonly string[] {
   const categoriesPath = joinAstPath(astPath, "categories");
   assertArrayInput(categories, categoriesPath);
-  return withCycleGuard(categories, categoriesPath, seen, () => [...categories]);
+  return withCycleGuard(categories, categoriesPath, seen, () => {
+    const out: string[] = [];
+    for (let idx = 0; idx < categories.length; idx += 1) {
+      const entryPath = `${categoriesPath}[${idx}]`;
+      if (!Object.hasOwn(categories, idx)) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `invalid value at \`${entryPath}\`: sparse array holes are not allowed`,
+          { astPath: entryPath },
+        );
+      }
+      const entry: unknown = categories[idx];
+      if (entry === undefined) {
+        throw new F10Error(
+          "INVALID_VALUE",
+          `invalid value at \`${entryPath}\`: undefined array elements are not allowed`,
+          { astPath: entryPath },
+        );
+      }
+      if (typeof entry !== "string") {
+        throw new F10Error("INVALID_VALUE", `invalid value at \`${entryPath}\`: expected string`, {
+          astPath: entryPath,
+        });
+      }
+      out.push(entry);
+    }
+    return out;
+  });
 }
 
 function assignChartAxisAndYLim<TLimits>(

@@ -12,14 +12,24 @@ import type { RasterSession as WasmRasterSession } from "#f10-wasm";
 
 import type { ChartTarget, PageSelector, RasterFrame, RasterOptions } from "../audit.js";
 import { isPositiveU32, parseJson } from "../decode.js";
-import { F10Error, isF10Error } from "../errors.js";
+import { F10Error } from "../errors.js";
 import {
   CompiledDocument,
   callWasm,
   serializeOptionsJson,
   unwrapCompiledDocument,
 } from "../runtime.js";
-import { getOwnProperty, isPlainRecord } from "../validate.js";
+import { getOwnProperty, isPlainRecord, serializeFiniteJson } from "../validate.js";
+import type {
+  ChartPart,
+  ChartRole,
+  EmphasisFillBlend,
+  EmphasisStyle,
+  SlideDirection,
+  SvgDrawFillMode,
+  SvgDrawOrder,
+  TableSection,
+} from "./spec.js";
 
 // ---------------------------------------------------------------------------
 // Pixel size, animation, spotlight, camera, and transition wire types
@@ -29,28 +39,6 @@ export interface PixelSize {
   readonly width: number;
   readonly height: number;
 }
-
-export type ChartRole = "chrome" | "data" | "mark";
-
-export type ChartPart =
-  | "shape"
-  | "stroke"
-  | "connector"
-  | "marker"
-  | "arrowhead"
-  | "leader"
-  | "label"
-  | "backdrop";
-
-export type TableSection = "header" | "body";
-
-export type EmphasisStyle = "box" | "underline" | "wash";
-
-export type EmphasisFillBlend = "auto" | "multiply" | "screen" | "sourceOver";
-
-export type SvgDrawFillMode = "traceThenFill" | "fade";
-
-export type SvgDrawOrder = "sequential" | "parallel";
 
 export type FrameTarget =
   | { readonly type: "node"; readonly id: string }
@@ -183,8 +171,6 @@ export interface FrameState {
   readonly camera?: CameraSpec;
 }
 
-export type SlideDirection = "left" | "right" | "up" | "down";
-
 export type TransitionKind =
   | { readonly type: "fade" }
   | { readonly type: "slide"; readonly direction: SlideDirection }
@@ -205,58 +191,19 @@ export interface TransitionSpec {
 // Strict finite-number serialization & JSON decoding
 // ---------------------------------------------------------------------------
 
-function assertFiniteNestedNumbers(value: unknown, context: string, seen: WeakSet<object>): void {
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) {
-      throw new F10Error(
-        "INVALID_FRAME_STATE",
-        `${context} contains non-finite number (${String(value)})`,
-      );
-    }
-    return;
-  }
-  if (typeof value !== "object" || value === null) {
-    return;
-  }
-  if (seen.has(value)) {
-    return;
-  }
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (let idx = 0; idx < value.length; idx += 1) {
-      assertFiniteNestedNumbers(value[idx], `${context}[${idx}]`, seen);
-    }
-    return;
-  }
-  if (isPlainRecord(value)) {
-    for (const key of Object.keys(value)) {
-      assertFiniteNestedNumbers(Reflect.get(value, key), `${context}.${key}`, seen);
-    }
-  }
-}
-
 function serializeFiniteFrameJson(options: unknown, context: string): string {
-  assertFiniteNestedNumbers(options, context, new WeakSet<object>());
-  try {
-    const json = JSON.stringify(options, (key: string, val: unknown): unknown => {
-      if (typeof val === "number" && !Number.isFinite(val)) {
-        throw new F10Error(
-          "INVALID_FRAME_STATE",
-          `${context}${key.length > 0 ? `.${key}` : ""} contains non-finite number (${String(val)})`,
-        );
-      }
-      return val;
-    });
-    if (typeof json !== "string") {
-      throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`);
-    }
-    return json;
-  } catch (err: unknown) {
-    if (isF10Error(err)) {
-      throw err;
-    }
-    throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
-  }
+  return serializeFiniteJson(options, context, (num, astPath) => {
+    const location =
+      astPath.length === 0
+        ? context
+        : astPath.startsWith("[")
+          ? `${context}${astPath}`
+          : `${context}.${astPath}`;
+    throw new F10Error(
+      "INVALID_FRAME_STATE",
+      `${location} contains non-finite number (${String(num)})`,
+    );
+  });
 }
 
 function decodePixelSize(raw: string): PixelSize {

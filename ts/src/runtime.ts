@@ -43,6 +43,7 @@ import {
   getOwnProperty,
   isPlainRecord,
   serializeDocumentValue,
+  serializeFiniteJson,
 } from "./validate.js";
 
 export interface WasmResponseLike {
@@ -190,18 +191,17 @@ export function callWasm<T>(fn: () => T): T {
 
 /** @internal */
 export function serializeOptionsJson(options: unknown, context: string): string {
-  try {
-    const json = JSON.stringify(options);
-    if (typeof json !== "string") {
-      throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`);
+  return serializeFiniteJson(options, context, (num, astPath) => {
+    const reason = Number.isNaN(num)
+      ? "value (NaN) must be finite"
+      : `value (${String(num)}) must be finite`;
+    if (astPath.length > 0) {
+      throw new F10Error("INVALID_VALUE", `invalid ${context} at \`${astPath}\`: ${reason}`, {
+        astPath,
+      });
     }
-    return json;
-  } catch (err: unknown) {
-    if (isF10Error(err)) {
-      throw err;
-    }
-    throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
-  }
+    throw new F10Error("INVALID_VALUE", `invalid ${context}: ${reason}`);
+  });
 }
 
 async function runAsyncInit(source?: WasmInitInput): Promise<void> {

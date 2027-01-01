@@ -4,7 +4,6 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -14,6 +13,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { assertBrowserBundlePurity } from "./helpers/bundle-graph.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DIST_DIR = resolve(REPO_ROOT, "dist");
@@ -59,38 +60,6 @@ function runNodeScript(
       resolveRun({ exitCode: code ?? -1, stdout, stderr });
     });
   });
-}
-
-function collectTransitiveGraph(entryFile: string): {
-  readonly files: readonly string[];
-  readonly specifiers: readonly string[];
-} {
-  const visited = new Set<string>();
-  const specifiers = new Set<string>();
-  const queue = [entryFile];
-  const importRe = /(?:import|export)\s+(?:[^"']*?\s+from\s+)?["']([^"']+)["']/g;
-
-  while (queue.length > 0) {
-    const file = queue.pop();
-    if (file === undefined || visited.has(file)) {
-      continue;
-    }
-    visited.add(file);
-    const source = readFileSync(file, "utf8");
-    for (const match of source.matchAll(importRe)) {
-      const spec = match[1];
-      if (spec === undefined) {
-        continue;
-      }
-      specifiers.add(spec);
-      if (spec.startsWith(".")) {
-        queue.push(resolve(dirname(file), spec));
-      } else if (spec === "#f10-wasm") {
-        queue.push(resolve(DIST_DIR, "wasm/f10_wasm.js"));
-      }
-    }
-  }
-  return { files: [...visited].toSorted(), specifiers: [...specifiers].toSorted() };
 }
 
 beforeAll(() => {
@@ -150,6 +119,8 @@ describe("Scenario 3: Root 'f10-engine' conditional Node auto-init, export parit
         `  "parseBaseDirOptions",`,
         `  "getOwnProperty",`,
         `  "serializeDocumentValue",`,
+        `  "serializeFiniteJson",`,
+        `  "writeStreamChunk",`,
         `  "snapshotFontSet",`,
         `  "snapshotImageAssets",`,
         `  "compileSpecJson",`,
@@ -438,18 +409,8 @@ describe("Scenario 3: Root 'f10-engine' conditional Node auto-init, export parit
   });
 
   it("keeps 'browser' condition and dist/index.js free of node:* imports, dist/node imports, and process sniffing", async () => {
-    const graph = collectTransitiveGraph(resolve(DIST_DIR, "index.js"));
-    expect(graph.specifiers.filter((spec) => spec.startsWith("node:"))).toEqual([]);
-    expect(graph.files.filter((file) => file.includes("/dist/node/"))).toEqual([]);
-
-    // Non-WASM glue TS output files must have zero references to Node's global `process`.
-    for (const file of graph.files) {
-      if (file.endsWith("/wasm/f10_wasm.js")) {
-        continue;
-      }
-      const source = readFileSync(file, "utf8");
-      expect(source, `unexpected process reference in ${file}`).not.toMatch(/\bprocess\b/);
-    }
+    const graph = assertBrowserBundlePurity(resolve(DIST_DIR, "index.js"), DIST_DIR);
+    expect(graph.files).toContain(resolve(DIST_DIR, "wasm/f10_wasm.js"));
 
     // Selecting the "browser" condition resolves "f10-engine" to dist/index.js without lazy auto-init.
     const browserCondRun = await runNodeScript(

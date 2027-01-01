@@ -15,7 +15,7 @@ import {
   resolveStoryboard,
 } from "../resolver/index.js";
 import type { ResolvedActionEntry, ResolvedStoryboardResult } from "../resolver/index.js";
-import type { EmphasisBox, EmphasisStyle, FrameTarget, TransitionSpec } from "../runtime.js";
+import type { EmphasisBox, FrameTarget, TransitionSpec } from "../runtime.js";
 import {
   DEFAULT_ATTENTION_RAMP_IN_SEC,
   DEFAULT_BEAT_PAUSE_SEC,
@@ -47,13 +47,10 @@ import {
 import type {
   AttentionUntil,
   BeatDurationInput,
-  FrameRun,
-  RenderUnit,
+  EmphasisStyle,
   SceneTransitionSpec,
-  SolveVideoTimelineInput,
   SolvedBeat,
   SolvedScene,
-  SolvedVideoTimeline,
   VideoAuditDiagnostic,
   VideoConfig,
 } from "../spec.js";
@@ -76,7 +73,11 @@ import {
 } from "./types.js";
 import type {
   CompiledSceneEvaluatorData,
+  FrameRun,
   RawZoomAction,
+  RenderUnit,
+  SolveVideoTimelineInput,
+  SolvedVideoTimeline,
   TimedEmphasisAction,
   TimedEntranceRecord,
   TimedPageSpotlightAction,

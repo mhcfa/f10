@@ -2,7 +2,7 @@ import type { ChartTarget, ChartTargets } from "../../audit.js";
 import { F10Error } from "../../errors.js";
 import { clamp01, lerp, normalizeZero } from "../easing.js";
 import { STACKED_BAR_PRESETS, chartTargetKey } from "../resolver/index.js";
-import type { ChartPart, ChartRole } from "../runtime.js";
+import type { ChartPart, ChartRole } from "../spec.js";
 import {
   compensatePoolDim,
   computeMembershipShare,

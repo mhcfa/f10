@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { timelineBars } from "../src/builders-chart.js";
 import { F10Error, isF10Error } from "../src/errors.js";
 import { normalizeAxisLimitsInput } from "../src/shorthands.js";
 import type { DocumentSpec, NodeSpec } from "../src/spec.js";
@@ -4779,5 +4780,100 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
         "spec.style",
       );
     }
+  });
+
+  it("rejects sparse holes, explicit undefined, and non-string entries in categories arrays with exact index astPath", () => {
+    const sparseCategories: unknown[] = [];
+    sparseCategories.length = 3;
+    sparseCategories[0] = "Q1";
+    sparseCategories[2] = "Q3";
+
+    const sparseErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(timelineBars, undefined, [
+          { categories: sparseCategories, values: [10, 20, 30] },
+        ]),
+      "categories[1]",
+    );
+    expect(sparseErr.message).toContain("sparse array holes are not allowed");
+
+    const undefErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(timelineBars, undefined, [
+          { categories: ["Q1", undefined, "Q3"], values: [10, 20, 30] },
+        ]),
+      "categories[1]",
+    );
+    expect(undefErr.message).toContain("undefined array elements are not allowed");
+
+    const nonStringErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(timelineBars, undefined, [
+          { categories: ["Q1", 42, "Q3"], values: [10, 20, 30] },
+        ]),
+      "categories[1]",
+    );
+    expect(nonStringErr.message).toContain("expected string");
+
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: sparseCategories, values: [10, 20, 30] },
+          "spec",
+        ]),
+      "spec.categories[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["Q1", undefined, "Q3"], values: [10, 20, 30] },
+          "spec",
+        ]),
+      "spec.categories[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["Q1", null, "Q3"], values: [10, 20, 30] },
+          "spec",
+        ]),
+      "spec.categories[1]",
+    );
+
+    // Raw DocumentSpec chart series with `undefined` rejects with exact astPath, while `null` data gaps remain accepted.
+    const rawUndefSeriesDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Base", values: [10, undefined, 30] }],
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [rawUndefSeriesDoc]),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [rawUndefSeriesDoc]),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+
+    const rawNullGapDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "multiScenarioLines",
+        categories: ["Q1", "Q2", "Q3"],
+        series: [{ name: "Base", values: [10, null, 30] }],
+      },
+    });
+    expect(serializeDocumentSpec(rawNullGapDoc)).toContain('"values":[10,null,30]');
   });
 });

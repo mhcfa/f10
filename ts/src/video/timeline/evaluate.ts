@@ -4,8 +4,6 @@ import { clamp01, easeInOutCubic, easeOutCubic, lateFade, lerp, normalizeZero } 
 import { LINE_DRAW_PRESETS, chartTargetKey, frameTargetKey } from "../resolver/index.js";
 import type {
   CameraSpec,
-  ChartPart,
-  ChartRole,
   EmphasisBox,
   FrameState,
   FrameTarget,
@@ -15,6 +13,7 @@ import type {
   Transform2D,
 } from "../runtime.js";
 import { DEFAULT_REVEAL_DISTANCE_PT, DEFAULT_REVEAL_ROWS_DISTANCE_PT } from "../spec.js";
+import type { ChartPart, ChartRole } from "../spec.js";
 import {
   FrameOverrideComposer,
   compensatePoolDim,

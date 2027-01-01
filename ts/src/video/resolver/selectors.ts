@@ -10,12 +10,14 @@ import type {
   SpanTargetInfo,
 } from "../../audit.js";
 import { normalizeZero } from "../easing.js";
-import type { ChartPart, FrameTarget, TableSection } from "../runtime.js";
+import type { FrameTarget } from "../runtime.js";
 import type {
+  ChartPart,
   ChartTargetSelector,
   DiagramConnectorSelector,
   IndexOrName,
   SankeyNodeSelector,
+  TableSection,
   TargetSelector,
 } from "../spec.js";
 import {

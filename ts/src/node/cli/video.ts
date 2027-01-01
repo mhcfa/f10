@@ -16,7 +16,7 @@ import type { DocumentSummary } from "../../audit.js";
 import type { Diagnostic } from "../../diagnostics.js";
 import { formatUnknownValue } from "../../errors.js";
 import type { CompiledDocument, FontSet, ImageAssets } from "../../runtime.js";
-import { formatVideoAuditText } from "../../video/audit.js";
+import { formatVideoAuditText } from "../../video/audit-format.js";
 import type { VideoAuditReport } from "../../video/spec.js";
 import { hydrateRawAssetManifest } from "../images.js";
 import { checkVideo } from "../video/check.js";

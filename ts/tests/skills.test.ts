@@ -160,4 +160,33 @@ describe("packaged agent skills (S25)", () => {
       );
     }
   });
+
+  it("keeps skill reference contracts synced with Phase 5 validation and package export semantics", () => {
+    const diagCli = readFileSync(
+      resolve(SRC_SKILLS_DIR, "f10-reporting/references/diagnostics-and-cli.md"),
+      "utf8",
+    );
+    expect(diagCli).toContain("Non-finite numbers (`NaN`/`±Infinity`) throw `INVALID_VALUE`");
+    expect(diagCli).toContain(
+      "Non-finite numbers in options or `page` selectors throw `INVALID_VALUE`; unknown keys or other malformed options/selectors throw `INVALID_JSON`.",
+    );
+
+    const themesRuntime = readFileSync(
+      resolve(SRC_SKILLS_DIR, "f10-reporting/references/themes-assets-and-runtime.md"),
+      "utf8",
+    );
+    expect(themesRuntime).toContain(
+      "rejects cycles/non-plain objects/sparse holes/`undefined` array elements/`toJSON` hooks/`bigint`/`function`/`symbol` (`INVALID_VALUE`)",
+    );
+
+    const skillMd = readFileSync(resolve(SRC_SKILLS_DIR, "f10-reporting/SKILL.md"), "utf8");
+    expect(skillMd).toContain(
+      'For browser-safe `"f10-engine/video"`, resolve the `"browser"` export condition (`"default"` maps to the Node video bundle).',
+    );
+    const videoRef = readFileSync(
+      resolve(SRC_SKILLS_DIR, "f10-reporting/references/video-and-storyboards.md"),
+      "utf8",
+    );
+    expect(videoRef).toContain('`"f10-engine/video"`');
+  });
 });

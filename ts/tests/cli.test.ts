@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { Writable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 
@@ -66,7 +67,7 @@ import {
 } from "../src/node/cli/format.js";
 import * as formatModule from "../src/node/cli/format.js";
 import type { CheckJsonOutput } from "../src/node/cli/format.js";
-import { runCli } from "../src/node/cli/index.js";
+import { runCli, writeStreamChunk } from "../src/node/cli/index.js";
 import type { CliIo } from "../src/node/cli/index.js";
 import { CliInputError, loadDocumentInput } from "../src/node/cli/input.js";
 import { GUIDE_REFERENCE_TOPICS, GUIDE_TOPICS } from "../src/node/cli/skills.js";
@@ -4206,5 +4207,240 @@ describe("Scenario 13: Advisory CONNECTOR_COLLISION warnings in f10 check and f1
     expect(mixedRender.exitCode).toBe(1);
     expect(mixedRender.stderr).toContain("error[EMIT_BLOCKED]:");
     expect(existsSync(blockedPdf)).toBe(false);
+  });
+});
+
+function assertZeroListeners(stream: Writable): void {
+  expect(stream.listenerCount("drain")).toBe(0);
+  expect(stream.listenerCount("error")).toBe(0);
+  expect(stream.listenerCount("close")).toBe(0);
+}
+
+describe("writeStreamChunk stream close and listener cleanup", () => {
+  it("settles pending writes and detaches all listeners on clean destroy() under backpressure", async () => {
+    for (const policy of ["reject", "absorb"] as const) {
+      const stream = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, _callback) {
+          // Intentionally hold callback to simulate stalled backpressured sink.
+        },
+      });
+      const pending = writeStreamChunk(stream, "payload", policy);
+      stream.destroy();
+
+      if (policy === "reject") {
+        await expect(pending).rejects.toThrow("stream closed before write completed");
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+  });
+
+  it("settles cleanly when write callback finishes without drain and stream closes", async () => {
+    for (const policy of ["reject", "absorb"] as const) {
+      const stream = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, callback) {
+          queueMicrotask(() => {
+            callback();
+          });
+        },
+      });
+      // Prevent automatic drain flush by overriding write to return false while calling cb.
+      stream.write = (_chunk: unknown, cb?: unknown): boolean => {
+        if (typeof cb === "function") {
+          queueMicrotask(() => {
+            Reflect.apply(cb, stream, [null]);
+            stream.emit("close");
+          });
+        }
+        return false;
+      };
+
+      const pending = writeStreamChunk(stream, "payload", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toThrow("stream closed before write completed");
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+  });
+
+  it("preserves stream error on destroy(err) under backpressure with zero leaked listeners", async () => {
+    for (const policy of ["reject", "absorb"] as const) {
+      const boom = new Error("broken pipe");
+      const stream = new Writable({
+        highWaterMark: 1,
+        write(_chunk, _encoding, _callback) {
+          // Hold pending write until destroy(boom).
+        },
+      });
+      const pending = writeStreamChunk(stream, "payload", policy);
+      stream.destroy(boom);
+
+      if (policy === "reject") {
+        await expect(pending).rejects.toBe(boom);
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+  });
+
+  it("handles synchronous close inside write() cleanly for completed, backpressured, incomplete, and throwing writes", async () => {
+    // 1. Synchronous cb(null) + synchronous close returning true resolves cleanly.
+    for (const policy of ["reject", "absorb"] as const) {
+      const stream = new Writable({
+        write(_c, _e, cb) {
+          cb();
+        },
+      });
+      stream.write = (_chunk: unknown, cb?: unknown): boolean => {
+        if (typeof cb === "function") {
+          Reflect.apply(cb, stream, [null]);
+        }
+        stream.emit("close");
+        return true;
+      };
+      await expect(writeStreamChunk(stream, "ok", policy)).resolves.toBeUndefined();
+      assertZeroListeners(stream);
+    }
+
+    // 2. Synchronous cb(null) + synchronous close returning false (needs drain) settles per policy.
+    for (const policy of ["reject", "absorb"] as const) {
+      const stream = new Writable({
+        write(_c, _e, cb) {
+          cb();
+        },
+      });
+      stream.write = (_chunk: unknown, cb?: unknown): boolean => {
+        if (typeof cb === "function") {
+          Reflect.apply(cb, stream, [null]);
+        }
+        stream.emit("close");
+        return false;
+      };
+      const pending = writeStreamChunk(stream, "needs-drain", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toThrow("stream closed before write completed");
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+
+    // 3. Synchronous close without cb settles per policy (both true and false returns).
+    for (const retVal of [true, false]) {
+      for (const policy of ["reject", "absorb"] as const) {
+        const stream = new Writable({
+          write(_c, _e, cb) {
+            cb();
+          },
+        });
+        stream.write = (): boolean => {
+          stream.emit("close");
+          return retVal;
+        };
+        const pending = writeStreamChunk(stream, "no-cb", policy);
+        if (policy === "reject") {
+          await expect(pending).rejects.toThrow("stream closed before write completed");
+        } else {
+          await expect(pending).resolves.toBeUndefined();
+        }
+        assertZeroListeners(stream);
+      }
+    }
+
+    // 4. Synchronous close followed by synchronous write() throw preserves the thrown error.
+    for (const policy of ["reject", "absorb"] as const) {
+      const boom = new Error("sync write throw");
+      const stream = new Writable({
+        write(_c, _e, cb) {
+          cb();
+        },
+      });
+      stream.write = (): boolean => {
+        stream.emit("close");
+        throw boom;
+      };
+      const pending = writeStreamChunk(stream, "throws", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toBe(boom);
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      assertZeroListeners(stream);
+    }
+  });
+
+  it("detaches all listeners after cb(err) + error/close and after normal backpressure drain", async () => {
+    // 1. cb(err) followed by error + close preserves err and leaves zero listeners.
+    for (const policy of ["reject", "absorb"] as const) {
+      const err = new Error("write callback error");
+      const stream = new Writable({
+        write(_chunk, _encoding, callback) {
+          queueMicrotask(() => {
+            callback(err);
+          });
+        },
+      });
+      const pending = writeStreamChunk(stream, "bad", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toBe(err);
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      await new Promise<void>((r) => {
+        setImmediate(r);
+      });
+      assertZeroListeners(stream);
+    }
+
+    // 2. cb(err) followed only by close (no error event) still detaches all listeners.
+    for (const policy of ["reject", "absorb"] as const) {
+      const err = new Error("callback-only error");
+      const stream = new Writable({
+        write(_c, _e, cb) {
+          cb();
+        },
+      });
+      stream.write = (_chunk: unknown, cb?: unknown): boolean => {
+        if (typeof cb === "function") {
+          queueMicrotask(() => {
+            Reflect.apply(cb, stream, [err]);
+            stream.emit("close");
+          });
+        }
+        return false;
+      };
+      const pending = writeStreamChunk(stream, "bad", policy);
+      if (policy === "reject") {
+        await expect(pending).rejects.toBe(err);
+      } else {
+        await expect(pending).resolves.toBeUndefined();
+      }
+      await new Promise<void>((r) => {
+        setImmediate(r);
+      });
+      assertZeroListeners(stream);
+    }
+
+    // 3. Normal backpressure + drain resolves cleanly with zero remaining listeners.
+    let finishWrite: (() => void) | undefined;
+    const stream = new Writable({
+      highWaterMark: 1,
+      write(_chunk, _encoding, callback) {
+        finishWrite = () => {
+          callback();
+        };
+      },
+    });
+    const pending = writeStreamChunk(stream, "backpressured", "reject");
+    expect(finishWrite).toBeDefined();
+    finishWrite?.();
+    await expect(pending).resolves.toBeUndefined();
+    assertZeroListeners(stream);
   });
 });

@@ -4,8 +4,8 @@ import type { ChartTarget, ChartTargets, DocumentTargets } from "../../src/audit
 import { scene, storyboard, target } from "../../src/video/builders.js";
 import { easeInOutCubic, easeOutCubic, lateFade, lerp } from "../../src/video/easing.js";
 import { chartTargetKey, frameTargetKey } from "../../src/video/resolver/index.js";
-import type { ChartPart, ChartRole, FrameState } from "../../src/video/runtime.js";
-import type { StoryboardSpec } from "../../src/video/spec.js";
+import type { FrameState } from "../../src/video/runtime.js";
+import type { ChartPart, ChartRole, StoryboardSpec } from "../../src/video/spec.js";
 import { solveVideoTimeline } from "../../src/video/timeline/index.js";
 import {
   RECT,

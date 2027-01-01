@@ -23,7 +23,7 @@ import type { CompiledDocument } from "../../runtime.js";
 import { getOwnProperty, isPlainRecord } from "../../validate.js";
 import { openRasterSession } from "../../video/runtime.js";
 import type { RasterSession } from "../../video/runtime.js";
-import type { FrameRun, RenderUnit } from "../../video/spec.js";
+import type { FrameRun, RenderUnit } from "../../video/timeline/types.js";
 import { initNode } from "../wasm.js";
 import { VideoError, isSignalAborted, isVideoErrorCode, rehydrateVideoError } from "./errors.js";
 import type {

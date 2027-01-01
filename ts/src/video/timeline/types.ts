@@ -1,4 +1,4 @@
-import type { ChartPreset, ChartTargets, Rect } from "../../audit.js";
+import type { ChartPreset, ChartTargets, DocumentTargets, Rect } from "../../audit.js";
 import { F10Error } from "../../errors.js";
 import { normalizeZero } from "../easing.js";
 import { frameTargetKey, frameTargetsOverlapForEntrance } from "../resolver/index.js";
@@ -7,8 +7,61 @@ import type {
   ResolvedScenePlan,
   ResolvedTargetResult,
 } from "../resolver/index.js";
-import type { EmphasisBox, EmphasisFillBlend, EmphasisStyle, FrameTarget } from "../runtime.js";
-import type { BeatDurationInput, SolvedScene } from "../spec.js";
+import type { EmphasisBox, FrameState, FrameTarget, TransitionSpec } from "../runtime.js";
+import type {
+  BeatDurationInput,
+  EmphasisFillBlend,
+  EmphasisStyle,
+  SolvedScene,
+  StoryboardSpec,
+  VideoConfig,
+} from "../spec.js";
+
+export interface SolveVideoTimelineInput {
+  readonly storyboard: StoryboardSpec;
+  readonly targets: DocumentTargets;
+  readonly video: VideoConfig;
+  readonly beatDurations?: BeatDurationInput;
+}
+
+export type RenderUnit =
+  | {
+      readonly type: "frame";
+      readonly page: number;
+      readonly pageId: string;
+      readonly sceneIndex: number;
+      readonly state: FrameState;
+    }
+  | {
+      readonly type: "transition";
+      readonly fromPage: number;
+      readonly fromPageId: string;
+      readonly fromSceneIndex: number;
+      readonly toPage: number;
+      readonly toPageId: string;
+      readonly toSceneIndex: number;
+      readonly transition: TransitionSpec;
+    };
+
+export interface FrameRun {
+  readonly startFrame: number;
+  readonly repeatCount: number;
+  readonly isStaticHold: boolean;
+  readonly unit: RenderUnit;
+}
+
+export interface SolvedVideoTimeline {
+  readonly video: VideoConfig;
+  readonly totalFrames: number;
+  readonly durationSec: number;
+  readonly scenes: readonly SolvedScene[];
+  readonly renderPlan: readonly FrameRun[];
+  readonly uniqueRenderUnits: number;
+  readonly activeFrames: number;
+  readonly staticHoldFrames: number;
+  readonly transitionFrames: number;
+  stateAt(frame: number): RenderUnit;
+}
 
 export const TIMING_EPS_SEC = 1e-6;
 export const WEIGHT_UNIT_EPS = 1e-12;
