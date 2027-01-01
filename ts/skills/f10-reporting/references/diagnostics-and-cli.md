@@ -4,7 +4,7 @@
 
 ## 1. `CompiledDocument` API
 
-Dispose every handle via `using compiled = compile(doc)` or `.dispose()` (calling methods after disposal throws `HANDLE_DISPOSED`).
+Call `using compiled = compile(doc)` or `.dispose()` to free Rust/WASM linear memory (`raw.free()`) deterministically instead of waiting on non-deterministic JS `FinalizationRegistry` GC (calling methods after disposal throws `HANDLE_DISPOSED`).
 
 - **`diagnostics()` / `hasErrors()` / `summary()`:**
   - Return cached, frozen Pass 3 diagnostics (sorted deterministically), error presence boolean, and `DocumentSummary` (`title` omitted when `metadata.title` is absent/blank; `diagnosticsByCode` includes non-zero entries only).
@@ -42,7 +42,7 @@ Dispose every handle via `using compiled = compile(doc)` or `.dispose()` (callin
 
 ## 2. Pass 3 Diagnostics (`DIAGNOSTIC_CODES`, 8 Codes)
 
-Use `isDiagnosticCode(value)`. Compiler diagnostics never set both `label` and `ancestorLabel`. Seven codes emit at `severity: "error"` (blocking strict emit); `CONNECTOR_COLLISION` emits at advisory `severity: "warning"`:
+Type guard: `isDiagnosticCode(value)`. Compiler diagnostics never set both `label` and `ancestorLabel`. Seven codes emit at `severity: "error"` (blocking strict emit); `CONNECTOR_COLLISION` emits at advisory `severity: "warning"`:
 
 - **`OVERFLOW` (`error`):**
   - Emits when content, `box` insets, `rule` cross-axis (`weight` or arrowhead width), fixed tracks, `list` markers (`(marker exceeds indent)` even under unbounded width), `layer` insets (`(children[i].inset)`), or `diagram` connectors/labels (`> 1e-3pt` outside `diagram` bounds) exceed bounds.
@@ -110,4 +110,4 @@ Runs on Node `>=22.18.0` with zero runtime dependencies. Bare `f10`, `f10 video`
   - Hyperlinks keep run color, but PowerPoint always underlines links even when `linkUnderline: false`. `Page.bookmark` outlines omit; `pageNumber`, `totalPages`, `pageRef`, and `#pageId` slide jumps emit.
   - `box.opacity` multiplies into child alpha rather than flattened PDF group compositing.
   - `list` auto-numbering inherits bold/italic from the first run; custom suffixes (other than `.` or `)`), depths `> 8`, or `start > 32767` emit styled prefix runs instead.
-  - Clipped chart circles, polygons, and rects pre-clip geometrically; stroked shapes draw a stroke segment along the clip edge.
+  - Clipped chart circles, polygons, closed paths, and rects pre-clip geometrically, splitting clipped stroked shapes into a borderless clipped fill shape and an open clipped stroke shape so no stroke is drawn along the clip edge.

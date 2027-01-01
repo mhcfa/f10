@@ -92,13 +92,13 @@ Default WASM builds bundle 3 Latin variable families (6 `.ttf` faces, Roman + It
   - `INVALID_VALUE`: `assetFile(" ")`, `fontDir(" ")`, `baseDir: " "`, and all 4 `save*` `outputPath` args.
   - `INVALID_IMAGE_ASSET`: `loadImageFile`, `hydrateAssetManifest`, and Node `compile()` raw image `{ type: "file", path: " " }`.
   - `INVALID_FONT`: `loadFontFile`, `loadFonts`, `withFallbackFonts`, and Node `compile()` raw font `{ type: "file" | "dir", path: " " }` or non-regular/empty-dir targets.
-- **Handle disposal:** `FontSet`, `ImageAssets`, and `CompiledDocument` implement `Disposable` (idempotent `dispose()`/`[Symbol.dispose]()`; `.disposed` never throws). Using a disposed handle throws `HANDLE_DISPOSED`; forged objects throw `TypeError`.
+- **Handle disposal:** `FontSet`, `ImageAssets`, and `CompiledDocument` implement `Disposable` (idempotent `dispose()`/`[Symbol.dispose]()`; `.disposed` never throws). Calling `using` or `.dispose()` frees Rust/WASM linear memory (`raw.free()`) deterministically instead of waiting on non-deterministic JS `FinalizationRegistry` GC; using a disposed handle throws `HANDLE_DISPOSED`, and forged objects throw `TypeError`.
 
 ## 5. Upfront Boundary Guards & Serialization (`"f10-engine"`)
 
 - **Strict builder & option guards:**
   - TS spec, layout, chart, and theme builders (attaching `astPath`), plus `BuiltDocument` envelopes, `compile()`, `savePdf()`, and the 5 disk loaders (omitting `astPath`), reject non-plain objects and unknown own keys (even `undefined`) upfront with `F10Error("INVALID_VALUE")`.
-  - `saveDebugPdf()`, `savePptx()`, and `savePng()` reject non-plain options in TS (`INVALID_VALUE`) and unknown keys in WASM (`INVALID_JSON`); `CompiledDocument` emit and markdown methods forward options directly to WASM (`INVALID_JSON` on non-plain options or unknown keys).
+  - `saveDebugPdf()`, `savePptx()`, and `savePng()` reject non-plain options in TS (`INVALID_VALUE`) and unknown keys in WASM (`INVALID_JSON`); `CompiledDocument` emit and markdown methods enforce finite numbers in TS (`INVALID_VALUE`) and serialize options via `JSON.stringify` to WASM without an upfront plain-object guard (`INVALID_JSON` on unknown keys, circular/`BigInt` values, or JSON type mismatches, while objects serializing to `{}` such as `Map`, `Set`, `RegExp`, or empty class instances decode as default options).
   - `BoxStrokeInput` on `box` throws `F10Error("INVALID_BOX_STROKE")` (see `references/primitives-and-layout.md` Section 1); connector `StrokeSideSpec` on `edge`/`bus` throws `INVALID_VALUE`.
 - **Raw-spec passthrough:** `assertFiniteDocumentSpec()`, `serializeDocumentSpec()`, `document()`'s `themes[*]` passthrough, and raw JSON `compile()` preserve unknown own keys so Rust Pass 1 `deny_unknown_fields` (`INVALID_JSON`) validates them. Cyclic references fail upfront with `INVALID_VALUE`.
 - **Finiteness & serialization helpers:**

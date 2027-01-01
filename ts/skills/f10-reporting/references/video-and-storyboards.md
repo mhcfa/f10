@@ -112,7 +112,7 @@ export default storyboard({
 
 ## 3. Typed Target Selectors (`target` Namespace, 30 Methods)
 
-Call `compiled.targets()` (`references/diagnostics-and-cli.md`) to inspect exact page IDs, node IDs, span IDs, SVG element IDs, labels, and indices before authoring selectors.
+Optionally inspect `compiled.targets()` (`references/diagnostics-and-cli.md`) when resolved page IDs, node IDs, span IDs, SVG element IDs, labels, or indices are not already known from the authored spec.
 
 - **Top-level, SVG & Sankey path (5):** `target.node(id)`, `target.span(id)`, `target.svgElement(id, elementId)`, `target.chartRole(id, role)`, `target.sankeyPath(id, nodes)`.
 - **Chart sub-targets (16, all accept optional trailing `part?: ChartPart`):**
@@ -130,7 +130,7 @@ Call `compiled.targets()` (`references/diagnostics-and-cli.md`) to inspect exact
 - **`target.sankeyNode(id, node, part?)`:** In TS builders, a bare string lowers to `{ nodeId }`; raw JSON requires canonical `{ nodeId } | { label }`.
 - **`target.sankeyPath(id, nodes)`:** Requires `>= 2` consecutive forward-linked Sankey nodes (`< 2` throws `F10Error("INVALID_VALUE")`; bare strings lower to `{ nodeId }`, raw JSON requires `{ nodeId } | { label }`). Missing/reversed/self links or non-Sankey charts emit `UNKNOWN_TARGET`; duplicate labels emit `AMBIGUOUS_TARGET`; supports `revealChart`, `reveal`, `highlight`, and `zoom` (`INCOMPATIBLE_ACTION_TARGET` elsewhere).
 - **`target.tableCell`:** `section` defaults to `"body"`. Columns covered by `colSpan > 1` canonicalize to the owning cell's `colStart`.
-- **`groupedTreemap` `target.tile`:** Pass `{ group, item }` for numeric indices; omit `group` only when the string `item` label is unique across all groups.
+- **`groupedTreemap` `target.tile`:** Pass `{ group, item }` for numeric indices (numeric `item` without `group`, unmatched labels, or specifying `group` on ungrouped `treemap` emit `UNKNOWN_TARGET`); omit `group` only when the string `item` label is unique across all groups (duplicate labels emit `AMBIGUOUS_TARGET`).
 - **Diagram sub-selectors:** `DiagramConnectorSelector` accepts a 0-based index, `{ fromAnchor, toAnchor }` (edge), or `{ fromAnchor }` (bus); `DiagramLabelSelector` accepts a 0-based index or `{ elementId }`.
 
 ## 4. Motion Vocabulary (7 Actions) & Transitions
@@ -155,8 +155,8 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 - **`revealRows`:** Staggers `table`/`list` nodes, table rows, or `listItem` targets (`includeHeader: false`, `staggerSec: 0.06`, `durationSec: 0.35`, `8pt` travel, flat DFS order on `list`), advancing one stagger slot across `targets[]`.
 - **`revealChart`:** Animates chart `node`, any of the 15 data sub-targets (with `part` omitted), or `sankeyPath`, keeping `chrome` (axes, gridlines, legends, Sankey headers) visible from frame 0; rejects `chartRole`, `mark`, explicit `part`, and non-chart nodes (`INCOMPATIBLE_ACTION_TARGET`).
   - `order?: RevealChartOrder` (`"category" | "series"`): Valid only on whole-chart `groupedBars`, `groupedHorizontalBars`, `stackedTimelineBars`, and `stackedHorizontalBars` (every element in `targets[]` must qualify; `INCOMPATIBLE_ACTION_TARGET` otherwise).
-  - Multi-target `targets[]`: Staggers targets by `staggerSec` (defaulting to the first target's preset stagger; `0` concurrent) while each target keeps its own preset defaults and auto-mark late-fade window.
-  - Explicit `staggerSec` and `durationSec` apply to both inter-target offsets and each target's internal items (except `sankeyPath` hops); use `targets[]` for atomic sub-targets, `sankeyPath` fan-outs, or same-preset charts, and separate `revealChart` actions with `delaySec` for heterogeneous whole charts.
+  - Multi-target `targets[]`: When `staggerSec` and `durationSec` are omitted, inter-target starts offset by the first target's preset stagger while each target retains its own preset `durationSec`/`staggerSec` defaults and auto-mark late-fade window.
+  - Explicit `staggerSec` (`0` runs targets concurrently) overrides both inter-target start offsets across all targets (including `sankeyPath`) and internal item stagger on non-`sankeyPath` targets, while `sankeyPath` hops ignore `staggerSec`. Explicit `durationSec` overrides item duration across every target (including per-hop `sankeyPath` duration) without changing inter-target start offsets. Use separate `revealChart` actions with `delaySec` to decouple inter-chart offsets from internal item stagger.
   - Auto-mark late-fade: Whole-chart `revealChart` hides and late-fades unowned `mark` overlays in the final 40% of its last item duration without extending beat length; marks with explicit entrances (`draw`/`reveal`) yield without `DUPLICATE_ENTRANCE`. Sub-target `revealChart` never owns marks.
   - `sankeyPath` hop cadence: Each unentered hop runs sequentially over `durationSec`, decoupled from `staggerSec`, so `targets: [pathA, pathB]` with `staggerSec: 0` fans out concurrently without collapsing link wipes to `0s`.
   - Per-preset defaults `(durationSec, staggerSec)` and choreography:
@@ -181,15 +181,15 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 
 - **`highlight` sub-target peer dimming:** Dims sibling peers to `dimOpacity` (`0.25`) on chart sub-targets (chrome stays at `1.0`), `sankeyPath`, `tableHeaderRow`, `tableBodyRow`, `tableColumn`, `tableCell`, `listItem`, `diagramAnchor`, `diagramConnector`, or `diagramBusBranch`.
   - Within one `highlight`, distinct `sankeyPath`s or path+member selectors union-deduplicate; duplicate identical/aliased entries or overlapping same-beat `highlight`s sharing expanded members emit `CONFLICTING_ACTION`.
-  - Body `tableCell` (`section: "body"`) keeps header rows at `1.0` and dims untargeted body cells (include column `0` in `targets` to keep row labels undimmed); header `tableCell` (`section: "header"`) dims untargeted header and body cells. `diagramAnchor` keeps ancestor and descendant anchors at `1.0`.
+  - Pure body `tableCell` (`section: "body"`) or `tableBodyRow` targets leave header dimming inactive so header rows stay at `1.0` while untargeted body cells dim; including `tableColumn`, `tableHeaderRow`, or header `tableCell` (`section: "header"`) activates header-section dimming on untargeted header cells alongside body dimming (to keep a row's label cell undimmed without dimming headers, target that body `tableCell` explicitly in `targets[]`). `diagramAnchor` keeps ancestor and descendant anchors at `1.0`.
 - **`highlight` page-level spotlight:** Pass `node`, `span`, `svgElement`, mixed `targets[]` (positive area / non-empty rects), or positive `rect`.
   - Optional `padding` defaults to `4` (block/`svgElement`) or `1.5` (`span`); `radius` defaults to `4` (block/`svgElement`) or `2` (`span`).
   - Dims surrounding page regions to `dimOpacity` using the page fill below `emphasisBox`, without double-weighting multi-line `span` rects.
 - **`highlight` validation:** `padding` and `radius` require `rect` or all `node`/`span`/`svgElement` selectors (`F10Error("INVALID_VALUE")` otherwise). `chartRole`, `diagramConnectorLabel`, zero-area `node`/`svgElement` targets, and empty-rect `span`s emit `INCOMPATIBLE_ACTION_TARGET`.
-- **`highlight` zero-flash handoffs:** Couple consecutive same-pool highlights by making their timing boundaries abut exactly; any gap releases to `1.0` and flashes the screen before re-dimming.
-  - Across beats: Keep `until: "nextBeat"` (the default) on the outgoing beat and start the incoming highlight at `at: 0` or `delaySec: 0` rather than adding margin gaps like `untilAt: 0.94` to `at: 0.08`.
-  - Within a beat: Match `untilAt` and the next `at` identically (for example `untilAt: 0.5` to `at: 0.5`); exact boundaries do not emit `CONFLICTING_ACTION`, whereas gapped splits like `0.48` to `0.52` flash.
-  - For delayed handoffs into the next beat: Repeat the outgoing target at `at: 0, untilAt: X` and start the new target at `at: X` so focus holds seamlessly until `X` without undimming.
+- **`highlight` zero-flash handoffs:** To cross-fade consecutive same-pool highlights without flashing to `1.0`, make their timing boundaries abut exactly; any gap releases toward `1.0` before re-dimming.
+  - Across beats: Keeping `until: "nextBeat"` (the default) on the outgoing beat and starting the incoming highlight at `at: 0` or `delaySec: 0` couples the handoff continuously, whereas margin gaps such as `untilAt: 0.94` to `at: 0.08` release and flash.
+  - Within a beat: Matching `untilAt` and the next `at` identically (for example `untilAt: 0.5` to `at: 0.5`) cross-fades cleanly without emitting `CONFLICTING_ACTION`, whereas gapped splits such as `0.48` to `0.52` release and flash.
+  - Delayed handoffs into the next beat: Repeating the outgoing target at `at: 0, untilAt: X` and starting the new target at `at: X` holds focus continuously until `X` without undimming.
   - Across table targets: Rows, cells, and columns on one table share one spotlight pool, so abutting row-to-column or cell-to-column handoffs cross-fade cleanly and simultaneous `targets[]` take their union.
   - When holding focus on `until: "sceneEnd"`: Adding another same-pool `highlight` keeps the earlier target lit alongside the new one rather than replacing it; use `until: "nextBeat"` to move focus.
 - **`emphasisBox`:** Draws a post-page overlay above any page spotlight on any target other than `sankeyPath` (`INCOMPATIBLE_ACTION_TARGET`), or on an explicit positive `rect` (rejects empty-rect `span` and zero-area `svgElement`).
@@ -220,7 +220,7 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
 `transition: "morph"` or `{ type: "morph", durationSec?, exclude?, pairs? }` animates matched actors directly in page-point space across consecutive slides, falling back to `fade` when zero painted matched nodes are active.
 
 - **Matching precedence & `exclude`/`pairs` overrides:**
-  - Steps 1–2 match 1:1 page-unique `NodeSpec.id` targets (`explicit pairs > automatic same-ID`); Step 3 runs only on same-size matched `diagram` pairs to auto-pair unclaimed `box.anchor` and matched connector-label nodes (unnamed or cross-ID named).
+  - Steps 1–2 match 1:1 page-unique `NodeSpec.id` targets (`explicit pairs > automatic same-ID`); Step 3 runs only on matched `diagram` pairs across same-size pages to auto-pair unclaimed `box.anchor` and matched connector-label nodes (unnamed or cross-ID named).
   - `exclude?: readonly string[]` opts specific `NodeSpec.id`s out of automatic same-ID and diagram-scoped matching. Exclusion is node-only (excluding a `box` or `diagram` container does not exclude independently matched descendants, though excluding a `diagram` skips all Step 3 diagram-scoped anchor/label pairing). Each ID must be non-empty, unique, disjoint from `pairs`, and present on at least one side (`UNKNOWN_TARGET` if missing on both).
   - `pairs?: readonly { from: string; to: string }[]` pairs outgoing `from` to incoming `to`, preempting automatic same-ID matching on both endpoints without needing `exclude` (self-pairs, swaps, chains, and cycles are valid). Duplicate `from`/`to`, invalid IDs, or `exclude ∩ pairs` conflicts fail fast with `F10Error("INVALID_VALUE")`; missing endpoints emit `UNKNOWN_TARGET`; empty arrays canonicalize away.
 - **Semantic chart morphing (all 18 presets & 11 marks):**
@@ -247,12 +247,12 @@ All 4 entrance actions accept mutually exclusive `target` or `targets[]` (`{ eff
   - Validated via pure-TS RIFF/WAVE parsing (PCM 16/24/32-bit or IEEE float32, 1 or 2 channels, `8_000..=192_000 Hz`; rejects corrupt headers, streaming sentinels, and non-finite float32 samples with `VideoError("INVALID_WAV")` carrying `beatKey`). Repeated `audioFile` paths within one storyboard deduplicate disk reads and parses deterministically.
   - Beat WAV bytes pass through WYSIWYG without silence trimming, per-clip RMS leveling, or intermediate PCM16 re-encoding.
 - **Preparing external TTS or recorded clips:**
-  - Convert `.mp3`/`.m4a` or wrap raw headerless PCM (such as Gemini `24 kHz` mono `s16le`) into `.wav` before passing to `beat.audioFile`, and optionally trim dead air if your external TTS provider pads leading/trailing silence:
+  - Convert `.mp3`/`.m4a` or wrap raw headerless PCM into `.wav` before passing to `beat.audioFile` (`f10` passes WAV audio WYSIWYG without silence trimming):
   ```bash
-  # Convert MP3/M4A to WAV (add silenceremove if your TTS pads silence)
-  ffmpeg -y -i raw.mp3 -af "silenceremove=start_periods=1:start_silence=0.05:start_threshold=-45dB,areverse,silenceremove=start_periods=1:start_silence=0.08:start_threshold=-45dB,areverse" audio/beat-01.wav
-  # Wrap raw 24 kHz mono signed 16-bit PCM into WAV
-  ffmpeg -y -f s16le -ar 24000 -ac 1 -i raw.pcm audio/beat-01.wav
+  # Convert MP3/M4A to WAV
+  ffmpeg -y -i raw.mp3 audio/beat-01.wav
+  # Wrap raw signed 16-bit PCM into WAV
+  ffmpeg -y -f s16le -ar <rate> -ac <ch> -i raw.pcm audio/beat-01.wav
   ```
 - **Narration mastering:**
   - Assembles beat clips onto the solved CFR frame grid (`0.000 ms` drift), keeping internal pre-resampled and assembled voice scratch files in IEEE float32 (`pcm_f32le`) into 2-pass `-16 LUFS` (`-1.5 dBTP`, `11 LU`) mastering and quantizing once to 48 kHz 16-bit stereo WAV. Voiceless timelines without music emit silent stereo with `normalizationType: "silent"`.

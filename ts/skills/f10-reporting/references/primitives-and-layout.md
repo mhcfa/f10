@@ -27,12 +27,12 @@ Canonical `DocumentSpec` AST, `"f10-engine"` builders, shorthands, `BoxConstrain
 | `BoxStrokeInput`  | `{ weight, color, style? }` \| `{ top?, right?, bottom?, left? }` | 4-side `BoxStrokeSpec`                        |
 | `AxisLimitsInput` | `[min, max]` \| `{ min, max }`                                    | `{ min, max }` (`f64`-finite)                 |
 
-- **`CellFillInput`:** Never pass `"none"` for a transparent fill (`"none"` resolves as a color token). Pass `null` or `noFill()` in TS builders, or `{ type: "none" }` in raw JSON. `noFill()` is valid only on `table` cells, never for `FillSpec`.
+- **`CellFillInput`:** Never pass `"none"` for a transparent fill (`"none"` resolves as a color token in TS builders, failing Pass 1 with `UNKNOWN_COLOR_TOKEN` unless the active theme defines a `"none"` token, and fails raw JSON with `INVALID_JSON`). Pass `null` or `noFill()` in TS builders, or `{ type: "none" }` in raw JSON. `noFill()` is valid only on `table` cells, never for `FillSpec` (`INVALID_VALUE` in TS builders, `INVALID_JSON` in raw JSON).
 - **`BoxStrokeInput`:** Accepts `{ weight, color, style: undefined }` (omitting `style`) and omits `stroke` for `{}` or all-`undefined` per-side keys.
   - Rejects non-plain inputs, mixed uniform/per-side keys, unknown own keys, invalid `style`, or missing/wrong-type `weight`/`color` on uniform or per-side strokes with `F10Error("INVALID_BOX_STROKE")`; non-finite `weight` throws `INVALID_VALUE`.
   - Connector `StrokeSideSpec` on `edge({ stroke })` and `bus({ stroke })` throws `INVALID_VALUE` rather than `INVALID_BOX_STROKE`.
 - **Fill & edge helpers:** `edges(input)` normalizes `EdgesInput`; `solidFill(color)` builds a solid fill; `linearGradient({ start, end, stops })` requires `{ x, y }` in `[0, 1] x [0, 1]` (`start != end`) and `>= 2` non-decreasing stops in `0..=1`.
-- **Track helpers:** `pt(value >= 0)`, `fr(weight > 0)`, and `autoTrack()` (valid for `grid` rows and `table` columns, not `grid` columns).
+- **Track helpers:** `pt(value >= 0)`, `fr(weight > 0)`, and `autoTrack()` (valid for `grid` rows and `table` columns; rejected in `grid` columns with `INVALID_VALUE` in TS `grid()` and `INVALID_JSON` in raw JSON).
 
 ### Node & Inline Span Identity (`NodeSpec.id`, `span.id`)
 
