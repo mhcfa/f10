@@ -65,6 +65,19 @@ Binary `f10` accepts `.json`, `-` (stdin JSON), or `.js`, `.mjs`, `.cjs`, `.ts`,
 - Use 1-based indices for page APIs (`Diagnostic.page`, `PageSummary.page`, `PageTargets.page`, `PageSelector`, `--page`).
 - Use 0-based indices for `astPath`, `nodeId`, `grid` `col` and `row`, `connectorLabel.segment`, `TABLE_FILL_CONFLICT`, and all chart and mark indices.
 
+## Recommended Conventions
+
+Optional authoring defaults (not compiler-enforced contracts):
+
+- When authoring documents: Prefer `"f10-engine"` TypeScript builders, and inspect `toMarkdown("layout")` or `emitDebugPdf()` on dense pages even when `errorCount === 0` to verify slack and wrapping.
+- When pairing mixed-size text in `row`: Place kickers above the `row` and use `valign: "center"` rather than `"end"`, because `row` aligns line-box bottoms rather than baselines.
+- When using `Newsreader` below `12pt`: Prefer `weight` or `strongWeight` `600` over `700`, because auto-bound `opsz` thickens hairlines at small sizes.
+- When defining `ThemeSpec.chart`: Start near `compactThresholds: { narrowWidth: 260, shortHeight: 165 }`, `minPlotSize: { width: 80, height: 50 }`, `regular` sizes `7.5–8.5pt`, and `compact` sizes `6.5–7.5pt`.
+- When targeting Office PPTX via `fontMap`: Map `Instrument Sans` to `Calibri` (or `Aptos`), `Newsreader` to `Times New Roman`, `JetBrains Mono` to `Cascadia Mono` or `Consolas`, and `Noto Sans CJK SC` to `Microsoft YaHei`; avoid `SimSun` for CJK serif because faux bold widens lines.
+- When preventing PPTX host metric drift: Leave `5–10%` horizontal slack on tight labels across non-metric-matched fonts, pad tight `table` `auto` columns, and prefer static `.ttf` or Office fonts for macOS PowerPoint.
+- When authoring video: Animate an existing print spread directly with `zoom`, spotlights, and `span({ id })`, or build a dedicated `16:9` deck sharing data and themes; iterate with `f10 video check` and `--draft` before final renders.
+- When external TTS pads silence: Optionally trim leading and trailing dead air with `ffmpeg` `silenceremove` before passing `.wav` clips to `beat.audioFile`.
+
 ## Reference Index
 
 - When authoring document or page shells, node or span `id`s, shorthands, the 6 containers (`box`, `stack`, `row`, `grid`, `layer`, `diagram`), leaves `text`, `list`, `image`, and `rule`, `BoxConstraints`, or Pass 1 bounds: `references/primitives-and-layout.md` via `f10 guide layout`.

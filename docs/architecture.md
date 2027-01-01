@@ -38,7 +38,7 @@ Linear four-pass compiler in `crates/f10-core/src/compiler/` with independent pe
 - Zero runtime npm dependencies: Override `AGENTS.md` `zod` guidance in `ts/`; validate external inputs with hand-written TypeScript guards and zero runtime dependencies.
 - Browser and video purity: Root `"f10-engine"` and browser `"f10-engine/video"` (`ts/src/video/index.ts`) forbid `node:*` imports and runtime/WASM declaration leaks; root `"."` also forbids `/video/`, `RasterSession`, and animation wire DTOs.
 - Node and FFmpeg boundary: `ts/src/node/` owns disk I/O, audio mastering, worker rasterization, and FFmpeg MP4 muxing; `checkVideo` stays FFmpeg-free, `RasterSession` internals stay private, and narration uses caller-supplied `.wav` audio without built-in TTS.
-- Packaged authoring skill: `ts/skills/f10-reporting/` ships in `dist/skills/` and stays synced when public SDK, CLI, or video contracts change.
+- Packaged authoring skill: `ts/skills/f10-reporting/` ships in `dist/skills/` and stays synced when public SDK, CLI, or video contracts change; `## Recommended Conventions` in `ts/skills/f10-reporting/SKILL.md` is user-maintained and edited only when explicitly requested (flag factual drift without rewriting it).
 
 ## Extra verification gates
 
