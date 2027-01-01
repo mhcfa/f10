@@ -1,7 +1,7 @@
 import { beat, scene, storyboard, target } from "f10-engine/video";
 
 /**
- * Silent 7-scene (~50s, 1920x1080 @ 30fps) motion choreography catalog for `slides.ts`.
+ * Silent 9-scene (~67s, 1920x1080 @ 30fps) motion choreography catalog for `slides.ts`.
  *
  * Uses explicit `beat.durationSec` so `f10 video check` and `f10 video render` run keyless
  * and offline with zero external audio files.
@@ -22,6 +22,9 @@ import { beat, scene, storyboard, target } from "f10-engine/video";
  *   `revealChart(targets[])`, stroke-mark `draw(targets[])`, all 5 `reveal` directions, arrowed
  *   `hRule` `draw(targets[])`, `revealRows(targets[table, list])`, and all 3 `emphasisBox` styles
  *   (`box`, `underline`, `wash`) under light (`Multiply`) and dark (`Screen`) auto-blending.
+ * - Cross-page morph: 1:1 `NodeSpec.id` vector morph across light (`paperLight`) -> dark (`obsidian`)
+ *   slides (`box(clip: true)` card, whole-SVG `image`, `text` headline ink flip, and arrowed `hRule`)
+ *   with chrome cross-fade, attention-only landing focus, and automatic `UNREFERENCED_TARGET` accounting.
  */
 export default storyboard({
   defaults: {
@@ -718,7 +721,7 @@ export default storyboard({
     scene({
       id: "entrances-and-emphasis",
       pageId: "entrances-and-emphasis",
-      transition: { type: "cut" },
+      transition: { type: "slide", direction: "left", durationSec: 0.4 },
       beats: [
         beat({
           id: "s7-directions-and-rules",
@@ -845,6 +848,60 @@ export default storyboard({
               fillBlend: "auto",
               at: 0.58,
               durationSec: 0.55,
+              until: "sceneEnd",
+            },
+          ],
+        }),
+      ],
+    }),
+    scene({
+      id: "morph-overview",
+      pageId: "morph-overview",
+      transition: { type: "morph", durationSec: 0.7 },
+      beats: [
+        beat({
+          id: "s8-morph-overview",
+          durationSec: 1.8,
+          actions: [
+            {
+              effect: "reveal",
+              target: target.node("s8-overview-note"),
+              from: "up",
+              delaySec: 0.15,
+              durationSec: 0.4,
+            },
+          ],
+        }),
+      ],
+    }),
+    scene({
+      id: "morph-detail",
+      pageId: "morph-detail",
+      transition: { type: "cut" },
+      beats: [
+        beat({
+          id: "s9-morph-detail",
+          durationSec: 2.4,
+          actions: [
+            {
+              effect: "highlight",
+              target: target.node("morph-card"),
+              dimOpacity: 0.35,
+              padding: 4,
+              radius: 14,
+              at: 0.15,
+              until: "sceneEnd",
+            },
+            {
+              effect: "emphasisBox",
+              target: target.node("morph-card"),
+              style: "box",
+              strokeColor: "#38BDF8",
+              strokeWidth: 2.0,
+              padding: 4,
+              radius: 14,
+              at: 0.2,
+              durationSec: 0.45,
               until: "sceneEnd",
             },
           ],

@@ -43,6 +43,7 @@ import {
   getOwnProperty,
   isPlainRecord,
   serializeDocumentValue,
+  serializeFiniteJson,
 } from "./validate.js";
 
 export interface WasmResponseLike {
@@ -190,18 +191,17 @@ export function callWasm<T>(fn: () => T): T {
 
 /** @internal */
 export function serializeOptionsJson(options: unknown, context: string): string {
-  try {
-    const json = JSON.stringify(options);
-    if (typeof json !== "string") {
-      throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`);
+  return serializeFiniteJson(options, context, (num, astPath) => {
+    const reason = Number.isNaN(num)
+      ? "value (NaN) must be finite"
+      : `value (${String(num)}) must be finite`;
+    if (astPath.length > 0) {
+      throw new F10Error("INVALID_VALUE", `invalid ${context} at \`${astPath}\`: ${reason}`, {
+        astPath,
+      });
     }
-    return json;
-  } catch (err: unknown) {
-    if (isF10Error(err)) {
-      throw err;
-    }
-    throw new F10Error("INVALID_JSON", `failed to serialize ${context} JSON`, { cause: err });
-  }
+    throw new F10Error("INVALID_VALUE", `invalid ${context}: ${reason}`);
+  });
 }
 
 async function runAsyncInit(source?: WasmInitInput): Promise<void> {
@@ -378,10 +378,14 @@ let extractFontSetSnapshot = (_fonts: FontSet): FontSetSnapshot => {
  * Reusable, hermetic in-memory font registry backed by `f10-wasm`.
  */
 export class FontSet implements Disposable {
-  static #pendingInit: { readonly raw: WasmFontSet; readonly bundledLatin: boolean } | null = null;
+  static #pendingInit: {
+    readonly raw: WasmFontSet;
+    readonly bundledLatin: boolean;
+    readonly bundledBlobCount: number;
+  } | null = null;
   #raw: WasmFontSet | null;
   #bundledLatin: boolean;
-  #blobs: Uint8Array[] = [];
+  #bundledBlobCount: number;
 
   static {
     unwrapFontSet = (fonts: FontSet): WasmFontSet => fonts.#requireRaw();
@@ -392,12 +396,14 @@ export class FontSet implements Disposable {
     if (FontSet.#pendingInit !== null) {
       this.#raw = FontSet.#pendingInit.raw;
       this.#bundledLatin = FontSet.#pendingInit.bundledLatin;
+      this.#bundledBlobCount = FontSet.#pendingInit.bundledBlobCount;
       FontSet.#pendingInit = null;
       return;
     }
     assertInitialized();
     this.#raw = callWasm(() => new wasm.FontSet());
     this.#bundledLatin = false;
+    this.#bundledBlobCount = 0;
   }
 
   static withBundledLatin(): FontSet {
@@ -410,8 +416,9 @@ export class FontSet implements Disposable {
       );
     }
     const raw = callWasm(() => Reflect.apply(factory, wasm.FontSet, []));
-    FontSet.#pendingInit = { raw, bundledLatin: true };
     try {
+      const bundledBlobCount = callWasm(() => raw.blobCount());
+      FontSet.#pendingInit = { raw, bundledLatin: true, bundledBlobCount };
       return new FontSet();
     } catch (err: unknown) {
       raw.free();
@@ -432,7 +439,7 @@ export class FontSet implements Disposable {
     }
     this.#raw = null;
     this.#bundledLatin = false;
-    this.#blobs = [];
+    this.#bundledBlobCount = 0;
     raw.free();
   }
 
@@ -448,19 +455,29 @@ export class FontSet implements Disposable {
   }
 
   #snapshot(): FontSetSnapshot {
-    this.#requireRaw();
+    const raw = this.#requireRaw();
+    const totalBlobs = callWasm(() => raw.blobCount());
+    const blobs: Uint8Array[] = [];
+    for (let i = this.#bundledBlobCount; i < totalBlobs; i += 1) {
+      const bytes = callWasm(() => raw.blobBytes(i));
+      if (bytes === undefined) {
+        throw new F10Error(
+          "INVALID_FONT",
+          `missing font blob at index ${i} during FontSet snapshot`,
+        );
+      }
+      blobs.push(bytes);
+    }
     return {
       bundledLatin: this.#bundledLatin,
-      blobs: this.#blobs.map((blob) => new Uint8Array(blob)),
+      blobs,
     };
   }
 
   register(bytes: Uint8Array): readonly FontFaceInfo[] {
     const raw = this.#requireRaw();
     const json = callWasm(() => raw.register(bytes));
-    const faces = decodeFontFaceInfoList(json);
-    this.#blobs.push(new Uint8Array(bytes));
-    return faces;
+    return decodeFontFaceInfoList(json);
   }
 
   blobCount(): number {
@@ -505,7 +522,6 @@ let extractImageAssetsSnapshot = (
  */
 export class ImageAssets implements Disposable {
   #raw: WasmImageAssets | null;
-  #entries = new Map<string, Uint8Array>();
 
   static {
     unwrapImageAssets = (images: ImageAssets): WasmImageAssets => images.#requireRaw();
@@ -529,7 +545,6 @@ export class ImageAssets implements Disposable {
       return;
     }
     this.#raw = null;
-    this.#entries.clear();
     raw.free();
   }
 
@@ -545,10 +560,18 @@ export class ImageAssets implements Disposable {
   }
 
   #snapshot(): readonly (readonly [string, Uint8Array])[] {
-    this.#requireRaw();
+    const raw = this.#requireRaw();
+    const keys = callWasm(() => raw.keys());
     const out: (readonly [string, Uint8Array])[] = [];
-    for (const [key, bytes] of this.#entries) {
-      out.push([key, new Uint8Array(bytes)]);
+    for (const key of keys) {
+      const bytes = callWasm(() => raw.get(key));
+      if (bytes === undefined) {
+        throw new F10Error(
+          "INVALID_IMAGE_ASSET",
+          `missing image asset "${key}" during ImageAssets snapshot`,
+        );
+      }
+      out.push([key, bytes]);
     }
     return out;
   }
@@ -558,7 +581,6 @@ export class ImageAssets implements Disposable {
     callWasm(() => {
       raw.insert(key, bytes);
     });
-    this.#entries.set(key, new Uint8Array(bytes));
   }
 
   len(): number {

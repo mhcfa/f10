@@ -8,8 +8,7 @@ use crate::compiler::bind::table::{
 use crate::compiler::ingest::table::ValidatedTableColumnWidth;
 use crate::compiler::layout::solver::{
     Axis, UnboundedAxis, UnboundedNodeKind, displayed_overflow_excess, format_overflow_message,
-    format_unbounded_message, pt_non_neg_f64, pt_sub_non_neg, size_non_neg, to_shaping_runs,
-    to_shaping_style,
+    format_unbounded_message, pt_sub_non_neg, size_non_neg, to_shaping_runs, to_shaping_style,
 };
 use crate::compiler::layout::{AxisConstraint, BoxConstraints};
 use crate::diagnostic::{Diagnostic, DiagnosticCode, Severity, sort_diagnostics};
@@ -357,8 +356,8 @@ pub(crate) fn solve_table(
         diagnostics.push(make_diagnostic(meta, DiagnosticCode::MissingGlyph, message));
     }
 
-    let content_w = pt_non_neg_f64(shaped.content_w_f64);
-    let content_h = pt_non_neg_f64(vertical.total_h_f64);
+    let content_w = Pt::non_negative_from_f64_saturated(shaped.content_w_f64);
+    let content_h = Pt::non_negative_from_f64_saturated(vertical.total_h_f64);
     let outer_w = match constraints.width {
         AxisConstraint::Tight(avail) => avail,
         AxisConstraint::Loose(avail) => match tracks.fr_mode {
@@ -380,7 +379,9 @@ pub(crate) fn solve_table(
         let display_excess = if shaped.worst_cell_excess_f64 > tracks.table_excess_f64 {
             shaped.worst_cell_excess_f64
         } else if let Some(max_w) = constraints.width.max_bound() {
-            let min_table_w_pt = pt_non_neg_f64(f64::from(max_w.get()) + tracks.table_excess_f64);
+            let min_table_w_pt = Pt::non_negative_from_f64_saturated(
+                f64::from(max_w.get()) + tracks.table_excess_f64,
+            );
             if content_w == min_table_w_pt {
                 displayed_overflow_excess(content_w, max_w, tracks.table_excess_f64)
             } else {
@@ -728,15 +729,15 @@ fn resolve_column_tracks(
         let start_f64 = cursor_x_f64;
         let end_f64 = start_f64 + w_f64;
         col_starts_f64.push(start_f64);
-        col_starts.push(pt_non_neg_f64(start_f64));
-        col_ends.push(pt_non_neg_f64(end_f64));
+        col_starts.push(Pt::non_negative_from_f64_saturated(start_f64));
+        col_ends.push(Pt::non_negative_from_f64_saturated(end_f64));
         cursor_x_f64 = end_f64;
         if j + 1 < n_cols {
             cursor_x_f64 += col_rule_w_f64;
         }
     }
     let tracks_total_w_f64 = cursor_x_f64;
-    let tracks_total_width = pt_non_neg_f64(tracks_total_w_f64);
+    let tracks_total_width = Pt::non_negative_from_f64_saturated(tracks_total_w_f64);
 
     ResolvedColumnTracks {
         col_w_f64,
@@ -794,7 +795,8 @@ fn shape_table_rows(
                         + (slice.len().saturating_sub(1) as f64) * col_rule_w_f64
                 });
 
-            let avail_text_w = pt_non_neg_f64(span_w_f64 - intrinsic.chrome_f64);
+            let avail_text_w =
+                Pt::non_negative_from_f64_saturated(span_w_f64 - intrinsic.chrome_f64);
             let paragraph = if cell.runs.is_empty() {
                 ShapedParagraph::empty()
             } else {
@@ -867,7 +869,7 @@ fn layout_table_rows_and_horizontal_rules(
     if let Some(Some(border)) = collapsed_borders.first().copied() {
         horizontal_rules.push(LaidOutHorizontalRule {
             boundary_index: 0,
-            y: pt_non_neg_f64(cursor_y_f64),
+            y: Pt::non_negative_from_f64_saturated(cursor_y_f64),
             width: tracks_total_width,
             border,
         });
@@ -883,8 +885,8 @@ fn layout_table_rows_and_horizontal_rules(
     {
         let row_top_f64 = cursor_y_f64;
         let row_bot_f64 = row_top_f64 + row_height_f64;
-        let row_y = pt_non_neg_f64(row_top_f64);
-        let row_y_end = pt_non_neg_f64(row_bot_f64);
+        let row_y = Pt::non_negative_from_f64_saturated(row_top_f64);
+        let row_y_end = Pt::non_negative_from_f64_saturated(row_bot_f64);
         let row_h = pt_sub_non_neg(row_y_end, row_y);
 
         row_starts.push(row_y);
@@ -899,7 +901,7 @@ fn layout_table_rows_and_horizontal_rules(
                 },
                 size_non_neg(cell_w, row_h),
             );
-            let text_x = pt_non_neg_f64(
+            let text_x = Pt::non_negative_from_f64_saturated(
                 f64::from(cell_x.get())
                     + f64::from(cell.padding.left.get())
                     + f64::from(cell.indent.get()),
@@ -915,7 +917,9 @@ fn layout_table_rows_and_horizontal_rules(
                 TextAlign::Center => free_y_f64 * 0.5,
                 TextAlign::End => free_y_f64,
             };
-            let text_y = pt_non_neg_f64(f64::from(row_y.get()) + pad_top_f64 + valign_offset_f64);
+            let text_y = Pt::non_negative_from_f64_saturated(
+                f64::from(row_y.get()) + pad_top_f64 + valign_offset_f64,
+            );
 
             laid_out_cells.push(LaidOutTableCell {
                 row_index: row_idx,
@@ -941,7 +945,7 @@ fn layout_table_rows_and_horizontal_rules(
         if let Some(Some(border)) = collapsed_borders.get(row_idx + 1).copied() {
             horizontal_rules.push(LaidOutHorizontalRule {
                 boundary_index: row_idx + 1,
-                y: pt_non_neg_f64(cursor_y_f64),
+                y: Pt::non_negative_from_f64_saturated(cursor_y_f64),
                 width: tracks_total_width,
                 border,
             });

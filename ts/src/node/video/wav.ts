@@ -8,8 +8,8 @@ import { F10Error, formatUnknownValue } from "../../errors.js";
 import { normalizeZero } from "../../video/easing.js";
 import { VideoError } from "./errors.js";
 
-const MIN_SAMPLE_RATE = 8_000;
-const MAX_SAMPLE_RATE = 192_000;
+export const MIN_SAMPLE_RATE = 8_000;
+export const MAX_SAMPLE_RATE = 192_000;
 const MAX_RIFF_SIZE = 0xffff_ffff;
 
 const WAVE_FORMAT_PCM = 1;
@@ -72,7 +72,7 @@ function guidEquals(bytes: Uint8Array, offset: number, expected: Uint8Array): bo
   return true;
 }
 
-function assertValidSampleRate(sampleRate: unknown, context: string): number {
+export function assertValidSampleRate(sampleRate: unknown, label: string): number {
   if (
     typeof sampleRate !== "number" ||
     !Number.isSafeInteger(sampleRate) ||
@@ -81,7 +81,7 @@ function assertValidSampleRate(sampleRate: unknown, context: string): number {
   ) {
     throw new F10Error(
       "INVALID_VALUE",
-      `${context} sampleRate (${formatUnknownValue(sampleRate)}) must be an integer in [${MIN_SAMPLE_RATE}, ${MAX_SAMPLE_RATE}]`,
+      `${label} (${formatUnknownValue(sampleRate)}) must be an integer in [${MIN_SAMPLE_RATE}, ${MAX_SAMPLE_RATE}]`,
     );
   }
   return sampleRate;
@@ -407,7 +407,7 @@ export function encodeWavFloat32(
   if (!(samples instanceof Float32Array)) {
     throw new F10Error("INVALID_VALUE", "encodeWavFloat32 samples must be a Float32Array");
   }
-  const validRate = assertValidSampleRate(sampleRate, "encodeWavFloat32");
+  const validRate = assertValidSampleRate(sampleRate, "encodeWavFloat32 sampleRate");
   const validChannels = assertValidChannels(channels, "encodeWavFloat32");
   if (samples.length % validChannels !== 0) {
     throw new F10Error(
@@ -467,7 +467,7 @@ export function createSilenceWavPcm16(
       `createSilenceWavPcm16 frameCount (${formatUnknownValue(frameCount)}) must be a non-negative integer`,
     );
   }
-  const validRate = assertValidSampleRate(sampleRate, "createSilenceWavPcm16");
+  const validRate = assertValidSampleRate(sampleRate, "createSilenceWavPcm16 sampleRate");
   const validChannels = assertValidChannels(channels, "createSilenceWavPcm16");
   const dataBytes = frameCount * validChannels * 2;
   if (36 + dataBytes > MAX_RIFF_SIZE) {

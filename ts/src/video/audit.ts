@@ -1,21 +1,21 @@
 /**
- * Pure temporal video audit (`auditVideoTimeline`) and token-efficient text audit formatter.
+ * Pure temporal video audit (`auditVideoTimeline` and `auditResolvedVideoTimeline`).
  */
 
 import { F10Error, formatUnknownValue } from "../errors.js";
-import { describeAction, resolveStoryboard } from "./resolver/index.js";
+import { assertObjectWithKeys, getOwnProperty, keysOf, normalizeFiniteF64 } from "../validate.js";
+import { describeAction, resolveStoryboard, validateVideoConfig } from "./resolver/index.js";
 import type { ResolvedStoryboardResult } from "./resolver/index.js";
 import {
   DEFAULT_MAX_CJK_CHARS_PER_MIN,
   DEFAULT_MAX_STATIC_HOLD_SEC,
   DEFAULT_MAX_WPM,
   VIDEO_AUDIT_DIAGNOSTIC_CODES,
+  VIDEO_CONFIG_KEYS,
   isVideoAuditDiagnosticCode,
 } from "./spec.js";
 import type {
-  AuditVideoTimelineInput,
   BeatDurationInput,
-  SolvedVideoTimeline,
   VideoAuditBeatEntry,
   VideoAuditDiagnostic,
   VideoAuditReport,
@@ -26,8 +26,13 @@ import type {
 import { beatKey, countSpeechUnits, normalizeCaptionText } from "./text.js";
 import { analyzeResolvedVideoTimeline } from "./timeline/index.js";
 import type { MissingDurationPolicy } from "./timeline/index.js";
+import type { SolveVideoTimelineInput, SolvedVideoTimeline } from "./timeline/types.js";
 
 export { VIDEO_AUDIT_DIAGNOSTIC_CODES, isVideoAuditDiagnosticCode };
+
+export interface AuditVideoTimelineInput extends SolveVideoTimelineInput {
+  readonly thresholds?: VideoAuditThresholds;
+}
 
 export interface AuditResolvedVideoTimelineInput {
   readonly resolved: ResolvedStoryboardResult;
@@ -42,6 +47,79 @@ export interface AuditedVideoTimeline {
   readonly timeline?: SolvedVideoTimeline;
 }
 
+const THRESHOLDS_KEYS = keysOf<VideoAuditThresholds>({
+  maxWpm: true,
+  maxCjkCharsPerMin: true,
+  maxStaticHoldSec: true,
+  targetDurationSec: true,
+  warnUnreferencedTargets: true,
+});
+
+/**
+ * Shared strict validator for optional `VideoAuditThresholds` objects.
+ *
+ * @internal
+ */
+export function validateAuditThresholds(raw: unknown): VideoAuditThresholds | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  assertObjectWithKeys(raw, THRESHOLDS_KEYS, "VideoAuditThresholds", "thresholds");
+  const parsePositive = (key: string): number | undefined => {
+    const val = getOwnProperty(raw, key);
+    if (val === undefined) {
+      return undefined;
+    }
+    if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) {
+      throw new F10Error(
+        "INVALID_VALUE",
+        `thresholds.${key} must be a finite number > 0 (got ${formatUnknownValue(val)})`,
+      );
+    }
+    return val;
+  };
+  const maxWpm = parsePositive("maxWpm");
+  const maxCjkCharsPerMin = parsePositive("maxCjkCharsPerMin");
+  const maxStaticHoldSec = parsePositive("maxStaticHoldSec");
+  const targetDurationSec = parsePositive("targetDurationSec");
+  const rawWarnUnref = getOwnProperty(raw, "warnUnreferencedTargets");
+  if (rawWarnUnref !== undefined && typeof rawWarnUnref !== "boolean") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `thresholds.warnUnreferencedTargets must be a boolean (got ${formatUnknownValue(rawWarnUnref)})`,
+    );
+  }
+  return {
+    ...(maxWpm !== undefined ? { maxWpm } : {}),
+    ...(maxCjkCharsPerMin !== undefined ? { maxCjkCharsPerMin } : {}),
+    ...(maxStaticHoldSec !== undefined ? { maxStaticHoldSec } : {}),
+    ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
+    ...(rawWarnUnref !== undefined ? { warnUnreferencedTargets: rawWarnUnref } : {}),
+  };
+}
+
+function parseFiniteVideoField(raw: object, key: "widthPx" | "heightPx" | "fps"): number {
+  const val = getOwnProperty(raw, key);
+  const astPath = `video.${key}`;
+  if (typeof val !== "number") {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `invalid value at \`${astPath}\`: expected finite number, got ${formatUnknownValue(val)}`,
+      { astPath },
+    );
+  }
+  return normalizeFiniteF64(val, astPath);
+}
+
+function normalizeAuditVideoConfig(raw: unknown): VideoConfig {
+  assertObjectWithKeys(raw, VIDEO_CONFIG_KEYS, "VideoConfig", "video");
+  return {
+    widthPx: parseFiniteVideoField(raw, "widthPx"),
+    heightPx: parseFiniteVideoField(raw, "heightPx"),
+    fps: parseFiniteVideoField(raw, "fps"),
+  };
+}
+
 /**
  * Audits an already-resolved storyboard in a single timeline analysis pass, returning both
  * the `VideoAuditReport` and the solved `SolvedVideoTimeline` (when error-free).
@@ -51,16 +129,17 @@ export interface AuditedVideoTimeline {
 export function auditResolvedVideoTimeline(
   input: AuditResolvedVideoTimelineInput,
 ): AuditedVideoTimeline {
-  const rawWarnUnref = input.thresholds?.warnUnreferencedTargets;
-  if (rawWarnUnref !== undefined && typeof rawWarnUnref !== "boolean") {
+  const thresholds = validateAuditThresholds(input.thresholds);
+  const video = normalizeAuditVideoConfig(input.video);
+  if (input.resolved.videoValid && validateVideoConfig(video).length > 0) {
     throw new F10Error(
       "INVALID_VALUE",
-      `thresholds.warnUnreferencedTargets must be a boolean (got ${formatUnknownValue(rawWarnUnref)})`,
+      `video config (${video.widthPx}x${video.heightPx} @ ${video.fps}fps) is invalid for a resolved storyboard marked videoValid`,
     );
   }
   const analyzed = analyzeResolvedVideoTimeline({
     resolved: input.resolved,
-    video: input.video,
+    video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
     ...(input.missingDurationPolicy !== undefined
       ? { missingDurationPolicy: input.missingDurationPolicy }
@@ -69,7 +148,7 @@ export function auditResolvedVideoTimeline(
   const storyboard = analyzed.resolved.storyboard;
   const diagnostics: VideoAuditDiagnostic[] = [...analyzed.diagnostics];
 
-  if (rawWarnUnref === true) {
+  if (thresholds?.warnUnreferencedTargets === true) {
     for (const u of analyzed.resolved.unreferencedTargets) {
       diagnostics.push({
         code: "UNREFERENCED_TARGET",
@@ -81,10 +160,10 @@ export function auditResolvedVideoTimeline(
     }
   }
 
-  const maxWpm = input.thresholds?.maxWpm ?? DEFAULT_MAX_WPM;
-  const maxCjkCpm = input.thresholds?.maxCjkCharsPerMin ?? DEFAULT_MAX_CJK_CHARS_PER_MIN;
-  const maxStaticHoldSec = input.thresholds?.maxStaticHoldSec ?? DEFAULT_MAX_STATIC_HOLD_SEC;
-  const budgetSec = input.thresholds?.targetDurationSec ?? storyboard.targetDurationSec;
+  const maxWpm = thresholds?.maxWpm ?? DEFAULT_MAX_WPM;
+  const maxCjkCpm = thresholds?.maxCjkCharsPerMin ?? DEFAULT_MAX_CJK_CHARS_PER_MIN;
+  const maxStaticHoldSec = thresholds?.maxStaticHoldSec ?? DEFAULT_MAX_STATIC_HOLD_SEC;
+  const budgetSec = thresholds?.targetDurationSec ?? storyboard.targetDurationSec;
 
   const solvedSceneByIndex = new Map<number, NonNullable<typeof analyzed.solvedScenes>[number]>();
   if (analyzed.solvedScenes !== undefined) {
@@ -231,9 +310,9 @@ export function auditResolvedVideoTimeline(
     errorCount,
     warningCount,
     video: {
-      widthPx: input.video.widthPx,
-      heightPx: input.video.heightPx,
-      fps: input.video.fps,
+      widthPx: video.widthPx,
+      heightPx: video.heightPx,
+      fps: video.fps,
     },
     ...(tl !== undefined
       ? {
@@ -261,114 +340,14 @@ export function auditResolvedVideoTimeline(
  * thresholds, collecting all errors and warnings into a plain JSON-serializable `VideoAuditReport`.
  */
 export function auditVideoTimeline(input: AuditVideoTimelineInput): VideoAuditReport {
-  const resolved = resolveStoryboard(input.storyboard, input.targets, input.video);
+  const thresholds = validateAuditThresholds(input.thresholds);
+  const video = normalizeAuditVideoConfig(input.video);
+  const resolved = resolveStoryboard(input.storyboard, input.targets, video);
   return auditResolvedVideoTimeline({
     resolved,
-    video: input.video,
+    video,
     ...(input.beatDurations !== undefined ? { beatDurations: input.beatDurations } : {}),
     missingDurationPolicy: "strict",
-    ...(input.thresholds !== undefined ? { thresholds: input.thresholds } : {}),
+    ...(thresholds !== undefined ? { thresholds } : {}),
   }).report;
-}
-
-// ---------------------------------------------------------------------------
-// Token-efficient text formatter for `f10 video check`
-// ---------------------------------------------------------------------------
-
-function formatClock(sec: number): string {
-  const totalCs = Math.round(Math.max(0, sec) * 100);
-  const mins = Math.floor(totalCs / 6000);
-  const remSec = (totalCs % 6000) / 100;
-  return `${String(mins).padStart(2, "0")}:${remSec.toFixed(2).padStart(5, "0")}`;
-}
-
-function formatTransitionLabel(tr: VideoAuditSceneEntry["transition"]): string {
-  if (tr.type === "cut") {
-    return "cut";
-  }
-  if (tr.type === "fade") {
-    return tr.durationSec !== undefined ? `fade(${tr.durationSec}s)` : "fade";
-  }
-  return tr.durationSec !== undefined
-    ? `slide(${tr.direction}, ${tr.durationSec}s)`
-    : `slide(${tr.direction})`;
-}
-
-/** Formats a `VideoAuditReport` into a concise, deterministic plain-text audit view. */
-export function formatVideoAuditText(report: VideoAuditReport): string {
-  const lines: string[] = [];
-  const status = report.hasErrors ? "FAIL" : "OK";
-  lines.push(
-    `Video Audit [${status}] ${report.video.widthPx}x${report.video.heightPx} @ ${report.video.fps}fps | errors=${report.errorCount} warnings=${report.warningCount}`,
-  );
-
-  if (
-    report.totalDurationSec !== undefined &&
-    report.totalFrames !== undefined &&
-    report.uniqueRenderUnits !== undefined &&
-    report.activeFrames !== undefined &&
-    report.staticHoldFrames !== undefined &&
-    report.transitionFrames !== undefined
-  ) {
-    lines.push(
-      `Timeline: ${report.totalDurationSec.toFixed(2)}s | frames=${report.totalFrames} (unique=${report.uniqueRenderUnits}, active=${report.activeFrames}, staticHold=${report.staticHoldFrames}, transition=${report.transitionFrames})`,
-    );
-  }
-
-  for (const sc of report.scenes) {
-    const pagePart = sc.page !== undefined ? `page ${sc.page} ` : "";
-    const rangePart =
-      sc.startSec !== undefined && sc.endSec !== undefined
-        ? ` [${formatClock(sc.startSec)} - ${formatClock(sc.endSec)}]`
-        : "";
-    lines.push(
-      `Scene ${sc.sceneIndex} (${pagePart}pageId="${sc.pageId}", transition=${formatTransitionLabel(sc.transition)})${rangePart}`,
-    );
-    for (const b of sc.beats) {
-      const timePrefix =
-        b.startSec !== undefined && b.endSec !== undefined
-          ? `[${formatClock(b.startSec)} - ${formatClock(b.endSec)}] `
-          : "";
-      const timingLabel = b.audioFile !== undefined ? "audio" : "duration";
-      const timingDetail =
-        b.activeDurationSec !== undefined && b.exactSilencePadSec !== undefined
-          ? ` (${timingLabel} ${b.activeDurationSec.toFixed(2)}s + pad ${b.exactSilencePadSec.toFixed(2)}s)`
-          : "";
-      const actionsDetail = b.actions.length > 0 ? ` | actions: ${b.actions.join(", ")}` : "";
-      const captionDetail =
-        b.captionText !== undefined ? ` | caption: ${JSON.stringify(b.captionText)}` : "";
-      lines.push(
-        `  ${timePrefix}beat "${b.beatKey}"${timingDetail}${actionsDetail}${captionDetail}`,
-      );
-    }
-  }
-
-  if (report.unreferencedTargets.length > 0) {
-    const items = report.unreferencedTargets.map((u) => `${u.pageId}#${u.nodeId}`).join(", ");
-    lines.push(`Unreferenced targets (${report.unreferencedTargets.length}): ${items}`);
-  }
-
-  if (report.diagnostics.length > 0) {
-    lines.push(`Diagnostics (${report.diagnostics.length}):`);
-    for (const d of report.diagnostics) {
-      const sev = d.severity === "error" ? "ERROR" : "WARN";
-      const locParts: string[] = [];
-      if (d.sceneIndex !== undefined) {
-        locParts.push(`scene ${d.sceneIndex}`);
-      }
-      if (d.beatIndex !== undefined) {
-        locParts.push(`beat ${d.beatIndex}`);
-      }
-      if (d.pageId !== undefined) {
-        locParts.push(`pageId="${d.pageId}"`);
-      }
-      if (d.target !== undefined) {
-        locParts.push(`target="${d.target}"`);
-      }
-      const loc = locParts.length > 0 ? ` (${locParts.join(", ")})` : "";
-      lines.push(`  ${sev} [${d.code}]${loc}: ${d.message}`);
-    }
-  }
-
-  return `${lines.join("\n")}\n`;
 }

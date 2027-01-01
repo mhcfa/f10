@@ -6007,7 +6007,8 @@ fn scenario_7_diagram_pdf_vector_paths_shaft_trim_z_order_debug_pdf_and_determin
                             "endArrow": "triangle"
                         },
                         // 3: short-end-segment elbow a.right (80,60) -> e.top (140,63), endArrow (trim=6pt >= 3pt).
-                        //    Dropping the final vertex leaves shaft [(80,60), (140,60)] without eating past the 90° corner!
+                        //    Multi-segment arc-length trimming consumes the 3pt vertical stub and 3pt along the
+                        //    horizontal leg -> shaft [(80,60), (137,60)] with zero protrusion into the arrowhead!
                         {
                             "type": "edge",
                             "from": { "anchor": "a", "side": "right" },
@@ -6144,10 +6145,10 @@ fn scenario_7_diagram_pdf_vector_paths_shaft_trim_z_order_debug_pdf_and_determin
     assert!(approx_pt(strokes[2].points[2], (210.0, 20.0)));
     assert!(approx_pt(strokes[2].points[3], (210.0, 34.0)));
 
-    // Edge 3: short end segment (3pt < 6pt trim) drops final vertex cleanly without eating around the 90° corner -> [(80,60), (140,60)].
+    // Edge 3: short end segment (3pt < 6pt trim) continues trimming 3pt along the preceding horizontal leg -> [(80,60), (137,60)].
     assert_eq!(strokes[3].points.len(), 2);
     assert!(approx_pt(strokes[3].points[0], (80.0, 60.0)));
-    assert!(approx_pt(strokes[3].points[1], (140.0, 60.0)));
+    assert!(approx_pt(strokes[3].points[1], (137.0, 60.0)));
 
     // Z-order: green boxes (diagram.child) -> red connector strokes & triangles -> blue label pill & text.
     let last_green_pos = tokens

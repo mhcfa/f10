@@ -22,14 +22,14 @@ use crate::charts::cartesian::{
     LegendSwatch,
 };
 use crate::charts::multi_scenario_lines::series::validate_series_marker_placement;
-use crate::charts::scales::{
-    normalize_f64_zero, validate_chart_text, validate_multiline_chart_text,
-};
+use crate::charts::scales::{validate_chart_text, validate_multiline_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartMarkerShape, CollisionDetailList, LabeledRect,
 };
+use crate::charts::tag::ChartMarkKind;
 use crate::charts::theme::ChartTheme;
 use crate::format::{ValueFormatSpec, format_number};
+use crate::geometry::normalize_f64_zero;
 use crate::spec::{
     CalloutLeaderStyle, CalloutPointer, CalloutStyle, GrowthArrowStyle, LineInterpolation,
     MarkerPlacement, Rgba, SeriesEmphasis, SeriesMarker, StrokeStyle, ValueDomainMode,
@@ -60,13 +60,15 @@ pub(crate) use self::line_overlay::has_secondary_line_overlay;
 use self::line_overlay::resolve_line_overlay_style;
 pub(crate) use self::point_marker::{
     POINT_MARKER_HALO_STROKE_PT, POINT_MARKER_RADIUS_COMPACT_PT, POINT_MARKER_RADIUS_REGULAR_PT,
-    point_marker_label_candidates,
+    point_marker_label_candidates, point_marker_obstacle_aabb, point_marker_radius_f64,
 };
 pub(crate) use self::reference_line::{
     REF_LINE_AVOID_PAD_PT, REF_LINE_WIDTH_REGULAR, count_vertical_ref_line_crossings,
     ref_line_stroke_width_pt,
 };
 use self::render::render_overlay_marks;
+#[cfg(feature = "raster")]
+pub(crate) use self::scoring::label_backdrop_pad_x_pt;
 pub(crate) use self::scoring::{
     LabelSlotScore, compute_hard_overlap_area, compute_series_overlap_score, emit_label_backdrop,
     expand_label_backdrop, label_backdrop_pad_y_pt, score_label_slot,
@@ -218,6 +220,30 @@ pub enum ChartMark {
 }
 
 impl ChartMark {
+    pub(crate) const fn kind(&self) -> ChartMarkKind {
+        match self {
+            Self::ReferenceLine(_) => ChartMarkKind::ReferenceLine,
+            Self::CategoryLine(_) => ChartMarkKind::CategoryLine,
+            Self::Band(_) => ChartMarkKind::Band,
+            Self::PointMarker(_) => ChartMarkKind::PointMarker,
+            Self::Callout(_) => ChartMarkKind::Callout,
+            Self::GrowthArrow(_) => ChartMarkKind::GrowthArrow,
+            Self::LineOverlay(_) => ChartMarkKind::LineOverlay,
+        }
+    }
+
+    pub(crate) fn label(&self) -> Option<&str> {
+        match self {
+            Self::ReferenceLine(m) => m.label.as_deref(),
+            Self::CategoryLine(m) => m.label.as_deref(),
+            Self::Band(m) => m.label.as_deref(),
+            Self::PointMarker(m) => m.label.as_deref(),
+            Self::Callout(m) => Some(m.text.as_str()),
+            Self::GrowthArrow(m) => Some(m.label.as_str()),
+            Self::LineOverlay(m) => m.label.as_deref(),
+        }
+    }
+
     pub(crate) const fn is_growth_arrow(&self) -> bool {
         match self {
             Self::GrowthArrow(_) => true,
@@ -1351,6 +1377,7 @@ mod fixed_obstacle_and_pill_tests {
                     italic: false,
                     tnum: true,
                     color: theme.marker_halo_color,
+                    numeric: None,
                 }),
             ));
 

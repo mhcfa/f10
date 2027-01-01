@@ -11,18 +11,18 @@ use crate::charts::marks::{
     PrimaryBarLabelHost, PrimaryLabelEntry, SeriesObstacles, apply_growth_arrow_frame_pads,
 };
 use crate::charts::scales::{
-    CompensatedSum, LinearScale, normalize_f64_zero, validate_multiline_chart_text,
-    validate_series_name,
+    CompensatedSum, LinearScale, validate_multiline_chart_text, validate_series_name,
 };
 use crate::charts::scene::{
-    ChartAxisBounds, ChartError, ChartPrimitive, ChartTextAnchor, ChartTextBaseline,
-    ChartTextRenderStyle, MeasuredMultilineText, TextBlockMetrics, chart_text_block_aabb,
-    layout_multiline_text, measure_multiline_text, pt_from_f64, pt_non_neg_from_f64, rect_center,
+    ChartAxisBounds, ChartError, ChartNumericText, ChartPrimitive, ChartTextAnchor,
+    ChartTextBaseline, ChartTextRenderStyle, MeasuredMultilineText, ResolvedChartLabelText,
+    TextBlockMetrics, chart_text_block_aabb, layout_multiline_text, measure_resolved_label,
+    pt_from_f64, pt_non_neg_from_f64, rect_center,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, choose_contrasting_color};
-use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect};
+use crate::format::{NumericSignMode, ValueFormatSpec};
+use crate::geometry::{GeometryError, GeometryErrorKind, Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{BarStyle, Rgba, SegmentLabelMode};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -146,17 +146,28 @@ pub(crate) fn has_multiline_override(labels: Option<&[Option<String>]>) -> bool 
     })
 }
 
+/// Formats a bare numeric chart label directly via `ChartNumericText::format()`.
+pub(crate) fn format_bare_numeric_label(
+    value: f64,
+    value_fmt: Option<&ValueFormatSpec>,
+    sign_mode: NumericSignMode,
+) -> Result<ResolvedChartLabelText, ChartError> {
+    Ok(ResolvedChartLabelText::from_numeric(
+        ChartNumericText::bare(value, value_fmt.cloned(), sign_mode)?,
+    )?)
+}
+
 /// Resolves a per-datum label override when present, falling back to `format_fallback`.
 pub(crate) fn resolve_override_or_format(
     overrides: Option<&[Option<String>]>,
     idx: usize,
-    format_fallback: impl FnOnce() -> Result<String, ChartError>,
-) -> Result<String, ChartError> {
+    format_fallback: impl FnOnce() -> Result<ResolvedChartLabelText, ChartError>,
+) -> Result<ResolvedChartLabelText, ChartError> {
     match overrides
         .and_then(|entries| entries.get(idx))
         .and_then(Option::as_deref)
     {
-        Some(text) => Ok(text.to_owned()),
+        Some(text) => Ok(ResolvedChartLabelText::plain(text.to_owned())),
         None => format_fallback(),
     }
 }
@@ -340,7 +351,7 @@ pub(crate) struct PremeasureInsideEntry {
     pub(crate) category_index: usize,
     pub(crate) series_index: Option<usize>,
     pub(crate) span: Option<(f64, f64)>,
-    pub(crate) text: String,
+    pub(crate) label: ResolvedChartLabelText,
     pub(crate) anchor_val: f64,
     pub(crate) side: InsideBarProbeSide,
     pub(crate) weight: u16,
@@ -396,7 +407,7 @@ where
             letter_spacing: Pt::ZERO,
             tnum: true,
         };
-        let measured = measure_multiline_text(&entry.text, &style, fonts, &mut missing_glyphs)?;
+        let measured = measure_resolved_label(entry.label, &style, fonts, &mut missing_glyphs)?;
         probe_entries.push(InsideBarProbeEntry {
             category_index: entry.category_index,
             series_index: entry.series_index,
@@ -784,7 +795,7 @@ pub(crate) fn compute_bar_label_headroom(
 
 /// Pre-measurement input describing one direct bar label's text, anchor value, side, and weight.
 pub(crate) struct PremeasureLabelEntry {
-    pub(crate) text: String,
+    pub(crate) label: ResolvedChartLabelText,
     pub(crate) anchor_val: f64,
     pub(crate) placement: VerticalLabelPlacement,
     pub(crate) weight: u16,
@@ -906,7 +917,7 @@ fn measure_vertical_bar_labels(
             tnum: true,
         };
         let measured =
-            measure_multiline_text(&entry.text, &style, args.fonts, &mut missing_glyphs)?;
+            measure_resolved_label(entry.label, &style, args.fonts, &mut missing_glyphs)?;
         let block = measured.block;
         let total_h = block.total_height_f64();
         let above_h = block.above_baseline_height_pt();
@@ -1161,15 +1172,15 @@ pub(crate) fn apply_vertical_bar_frame_pads(
 /// and records `missing_glyphs` on `ctx`.
 pub(crate) fn resolve_bar_label(
     cached: Option<&PremeasuredLabel>,
-    format_text: impl FnOnce() -> Result<String, ChartError>,
+    format_label: impl FnOnce() -> Result<ResolvedChartLabelText, ChartError>,
     ctx: &mut CartesianPlotContext<'_>,
     style: &TextMeasureStyle<'_>,
 ) -> Result<MeasuredMultilineText, ChartError> {
     match cached {
         Some(entry) => Ok(entry.clone()),
         None => {
-            let text = format_text()?;
-            measure_multiline_text(&text, style, ctx.fonts, &mut ctx.missing_glyphs)
+            let resolved = format_label()?;
+            measure_resolved_label(resolved, style, ctx.fonts, &mut ctx.missing_glyphs)
         }
     }
 }
@@ -1374,7 +1385,7 @@ pub(crate) fn emit_vertical_bar_label(
 /// Pre-measurement input describing one horizontal direct bar label's text, anchor value, side,
 /// and weight.
 pub(crate) struct PremeasureHorizontalLabelEntry {
-    pub(crate) text: String,
+    pub(crate) label: ResolvedChartLabelText,
     pub(crate) anchor_val: f64,
     pub(crate) placement: HorizontalLabelPlacement,
     pub(crate) weight: u16,
@@ -1473,7 +1484,7 @@ where
             letter_spacing: Pt::ZERO,
             tnum: true,
         };
-        let measured = measure_multiline_text(&entry.text, &style, fonts, &mut missing_glyphs)?;
+        let measured = measure_resolved_label(entry.label, &style, fonts, &mut missing_glyphs)?;
         let w = f64::from(measured.block.width.get());
         let dot_pad = match valid_x_lim {
             Some((x_min, x_max)) if entry.anchor_val < x_min || entry.anchor_val > x_max => 0.0,
@@ -1896,10 +1907,10 @@ pub(crate) fn premeasure_segment_labels(
                 entries.push(None);
                 continue;
             }
-            let text = resolve_override_or_format(s.value_labels.as_deref(), c_idx, || {
-                Ok(format_number(val, value_fmt)?)
+            let label = resolve_override_or_format(s.value_labels.as_deref(), c_idx, || {
+                format_bare_numeric_label(val, value_fmt, NumericSignMode::Standard)
             })?;
-            let measured = measure_multiline_text(&text, &style, fonts, &mut missing_glyphs)?;
+            let measured = measure_resolved_label(label, &style, fonts, &mut missing_glyphs)?;
             entries.push(Some(measured));
         }
     }
@@ -2408,13 +2419,13 @@ mod tests {
             |_| {
                 [
                     Ok(PremeasureLabelEntry {
-                        text: "100".to_owned(),
+                        label: ResolvedChartLabelText::plain("100".to_owned()),
                         anchor_val: 100.0,
                         placement: VerticalLabelPlacement::Above,
                         weight: VALUE_LABEL_WEIGHT,
                     }),
                     Ok(PremeasureLabelEntry {
-                        text: "-20".to_owned(),
+                        label: ResolvedChartLabelText::plain("-20".to_owned()),
                         anchor_val: -20.0,
                         placement: VerticalLabelPlacement::Below,
                         weight: VALUE_LABEL_WEIGHT,
@@ -2490,13 +2501,13 @@ mod tests {
                 |_| {
                     [
                         Ok(PremeasureLabelEntry {
-                            text: "100".to_owned(),
+                            label: ResolvedChartLabelText::plain("100".to_owned()),
                             anchor_val: 100.0,
                             placement: VerticalLabelPlacement::Above,
                             weight: VALUE_LABEL_WEIGHT,
                         }),
                         Ok(PremeasureLabelEntry {
-                            text: "-10".to_owned(),
+                            label: ResolvedChartLabelText::plain("-10".to_owned()),
                             anchor_val: -10.0,
                             placement: VerticalLabelPlacement::Below,
                             weight: VALUE_LABEL_WEIGHT,

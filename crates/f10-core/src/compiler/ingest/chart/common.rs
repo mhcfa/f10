@@ -12,13 +12,13 @@ use crate::charts::{
     solve_axis_domain,
 };
 use crate::compiler::ingest::validate::{
-    ActiveTheme, NewlinePolicy, check_control_chars, validate_color_spec,
+    ActiveTheme, NewlinePolicy, check_control_chars, validate_optional_color_spec,
 };
 use crate::error::F10Error;
 use crate::format::{FormatError, ValueFormatSpec};
 use crate::spec::{
-    AreaSeriesSpec, AxisLimitsSpec, BarSeriesSpec, BarStyle, ChartVisibility, ColorSpec,
-    EndLabelMode, MarkerPlacement, NumericScaleKind, SegmentLabelMode, SeriesMarker, TickUnitMode,
+    AreaSeriesSpec, AxisLimitsSpec, BarSeriesSpec, BarStyle, ChartVisibility, EndLabelMode,
+    MarkerPlacement, NumericScaleKind, SegmentLabelMode, SeriesMarker, TickUnitMode,
     ValueLabelPlacement, XAxisPosition, XyTickMarksMode,
 };
 
@@ -818,23 +818,6 @@ pub(super) fn validate_auto_domain_with_mark_attribution(
         ast_path: format!("{}.marks", inputs.spec_path),
         reason: combined_reason,
     })
-}
-
-pub(super) fn validate_optional_color_spec(
-    raw: Option<&str>,
-    active_theme: ActiveTheme<'_>,
-    parent_path: &str,
-    field: &str,
-) -> Result<Option<ColorSpec>, F10Error> {
-    match raw {
-        Some(color) => Ok(Some(validate_color_spec(
-            color,
-            active_theme.id,
-            &active_theme.theme.colors,
-            &format!("{parent_path}.{field}"),
-        )?)),
-        None => Ok(None),
-    }
 }
 
 pub(super) fn check_auto_domain_and_ticks(

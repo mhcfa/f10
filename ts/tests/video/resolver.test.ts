@@ -2,6 +2,38 @@ import { describe, expect, it } from "vitest";
 
 import type { DocumentTargets, NodeTargetInfo, PageTargets } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
+import {
+  barSeries,
+  box,
+  bridgeDelta,
+  bridgeTotal,
+  callout,
+  chart,
+  document,
+  donut,
+  footballField,
+  footballFieldRange,
+  fr,
+  grid,
+  gridItem,
+  groupedBars,
+  page as docPage,
+  pie,
+  pieSlice,
+  sankey,
+  sankeyLink,
+  sankeyNode,
+  sankeyStage,
+  scatter,
+  scatterSeries,
+  stackedTimelineBars,
+  theme,
+  timelineBars,
+  treemap,
+  treemapItem,
+  varianceBridge,
+} from "../../src/index.js";
+import { compile, initNode } from "../../src/node/index.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import { scene, storyboard, target } from "../../src/video/builders.js";
 import {
@@ -3914,5 +3946,2051 @@ describe("action-target compatibility, unified draw, duplicate entrances & confl
       VIDEO_PRESETS["1080p"],
     );
     expect(rawResolved.diagnostics.some((d) => d.code === "INVALID_BEAT_TIMING")).toBe(true);
+  });
+
+  it("validates raw morph transitions and emits MORPH_NO_MATCHED_TARGETS across unmatched, repeated-page, EMPTY_SCENE, and skip boundaries (Scenarios 1 & 3)", () => {
+    const morphDocTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "empty-a",
+          size: { width: 960, height: 540 },
+          nodes: [],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "named-a",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "only-a", kind: "box", astPath: "pages[1].root", rect: RECT }],
+          spans: [],
+        },
+        {
+          page: 3,
+          pageId: "named-b",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "only-b", kind: "box", astPath: "pages[2].root", rect: RECT }],
+          spans: [],
+        },
+      ],
+    };
+
+    // Raw unbuilt StoryboardSpec with invalid morph keys/durations fails fast in resolveStoryboard
+    for (const tc of [
+      {
+        sb: {
+          scenes: [
+            {
+              pageId: "named-a",
+              transition: { type: "morph", direction: "left" },
+              beats: [{ durationSec: 1 }],
+            },
+          ],
+        },
+        expectedPath: "scenes[0].transition.direction",
+      },
+      {
+        sb: {
+          scenes: [
+            {
+              pageId: "named-a",
+              transition: { type: "morph", durationSec: -0.2 },
+              beats: [{ durationSec: 1 }],
+            },
+          ],
+        },
+        expectedPath: "scenes[0].transition.durationSec",
+      },
+      {
+        sb: {
+          defaults: { morphDurationSec: 0.6 },
+          scenes: [{ pageId: "named-a", beats: [{ durationSec: 1 }] }],
+        },
+        expectedPath: "defaults.morphDurationSec",
+      },
+    ]) {
+      let caught: unknown;
+      try {
+        Reflect.apply(resolveStoryboard, undefined, [
+          tc.sb,
+          morphDocTargets,
+          VIDEO_PRESETS["1080p"],
+        ]);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+        expect(caught.astPath).toBe(tc.expectedPath);
+      }
+    }
+
+    // 1. Disjoint named nodes -> MORPH_NO_MATCHED_TARGETS (severity: "warning", sceneIndex: 0, pageId: "named-a")
+    //    Fires even when beat durations are omitted and when timing fails!
+    const disjointAudit = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "named-a",
+            transition: "morph",
+            beats: [{ id: "cap-no-dur", caption: "Missing duration", pauseAfter: 0.1 }],
+          }),
+          scene({
+            pageId: "named-b",
+            transition: "morph", // final scene -> ignored, must NOT emit MORPH_NO_MATCHED_TARGETS
+            beats: [{ id: "b-end", durationSec: 1.0 }],
+          }),
+        ],
+      }),
+      targets: morphDocTargets,
+      video: VIDEO_PRESETS["1080p"],
+    });
+    const noMatchDisjoint = disjointAudit.diagnostics.filter(
+      (d) => d.code === "MORPH_NO_MATCHED_TARGETS",
+    );
+    expect(noMatchDisjoint).toHaveLength(1);
+    expect(noMatchDisjoint[0]).toMatchObject({
+      code: "MORPH_NO_MATCHED_TARGETS",
+      severity: "warning",
+      sceneIndex: 0,
+      pageId: "named-a",
+    });
+    expect(disjointAudit.diagnostics.some((d) => d.code === "MISSING_BEAT_DURATION")).toBe(true);
+
+    // 2. Repeated-page morph on page with ZERO named nodes + EMPTY_SCENE -> emits MORPH_NO_MATCHED_TARGETS
+    const repeatedEmpty = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "empty-a", transition: "morph", beats: [] }),
+          scene({ pageId: "empty-a", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      morphDocTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(repeatedEmpty.diagnostics.some((d) => d.code === "EMPTY_SCENE")).toBe(true);
+    expect(repeatedEmpty.diagnostics.filter((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toEqual([
+      expect.objectContaining({
+        code: "MORPH_NO_MATCHED_TARGETS",
+        severity: "warning",
+        sceneIndex: 0,
+        pageId: "empty-a",
+      }),
+    ]);
+
+    // 3. Repeated-page morph on page WITH named nodes -> NO MORPH_NO_MATCHED_TARGETS
+    const repeatedNamed = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "named-a", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "named-a", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      morphDocTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(repeatedNamed.diagnostics.filter((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toEqual(
+      [],
+    );
+
+    // 4. UNKNOWN_PAGE_ID on either endpoint skips MORPH_NO_MATCHED_TARGETS
+    const unknownFrom = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "missing-from", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "named-a", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      morphDocTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(unknownFrom.diagnostics.some((d) => d.code === "UNKNOWN_PAGE_ID")).toBe(true);
+    expect(unknownFrom.diagnostics.some((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toBe(false);
+
+    const unknownTo = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "named-a", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "missing-to", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      morphDocTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(unknownTo.diagnostics.some((d) => d.code === "UNKNOWN_PAGE_ID")).toBe(true);
+    expect(unknownTo.diagnostics.some((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toBe(false);
+  });
+
+  it("emits MORPH_TARGET_HIDDEN_ON_ENTRY across all entrance ownership paths, respects AST pre-order & earliest beat, and ignores attention-only or unmatched-child entrances (Scenario 4)", () => {
+    // Rich 2-page fixture exercising every FrameTarget ownership path, AST prefix guard,
+    // unnamed connector labels (edge + bus branch), unnamed diagramAnchor parentAnchor chain + cycle,
+    // composite chart/sankey/table/list/diagram/svg sub-targets, attention-only actions, and unmatched children.
+    const makePageNodes = (pageIdx: number): NodeTargetInfo[] => {
+      const p = `pages[${pageIdx}].root`;
+      return [
+        // Direct entrance targets
+        { id: "direct-b0", kind: "box", astPath: `${p}.children[0].node`, rect: RECT },
+        { id: "direct-b1", kind: "rule", astPath: `${p}.children[1].node`, rect: RECT },
+
+        // Ancestor container + matched child + unmatched child + numeric sibling prefix trap (children[2] vs children[20])
+        { id: "outer-container", kind: "box", astPath: `${p}.children[2].node`, rect: RECT },
+        {
+          id: "child-in-outer",
+          kind: "text",
+          astPath: `${p}.children[2].node.children[0].node`,
+          rect: RECT,
+        },
+        {
+          id: "sibling-20",
+          kind: "box",
+          astPath: `${p}.children[20].node`,
+          rect: RECT,
+        },
+        // Matched container holding an unmatched child that has an entrance -> MUST NOT warn on matched-parent!
+        { id: "matched-parent", kind: "box", astPath: `${p}.children[3].node`, rect: RECT },
+        ...(pageIdx === 1
+          ? [
+              {
+                id: "unmatched-child",
+                kind: "text" as const,
+                astPath: `${p}.children[3].node.child`,
+                rect: RECT,
+              },
+            ]
+          : []),
+
+        // Attention-only matched node -> MUST NOT warn!
+        { id: "attention-only", kind: "box", astPath: `${p}.children[4].node`, rect: RECT },
+
+        // Diagram with named anchor, unnamed anchor hierarchy (+ cycle guard), named edge label,
+        // auto-named edge label, explicit-override named label, unnamed edge label subtree, unnamed bus branch label subtree
+        {
+          id: "diag-direct",
+          kind: "diagram",
+          astPath: `${p}.children[5].node`,
+          rect: RECT,
+          detail: {
+            type: "diagram",
+            anchors: [
+              { name: "named-anc", rect: RECT, elementId: "anchor-alias-box" },
+              { name: "unnamed-outer", rect: RECT },
+              { name: "unnamed-mid", rect: RECT, parentAnchor: "unnamed-outer" },
+              {
+                name: "nested-named-anc",
+                rect: RECT,
+                elementId: "desc-anchor-node",
+                parentAnchor: "unnamed-mid",
+              },
+              // Synthetic cycle between two anchors to verify cycle guard terminates cleanly
+              { name: "cyc-a", rect: RECT, parentAnchor: "cyc-b" },
+              { name: "cyc-b", rect: RECT, parentAnchor: "cyc-a", elementId: "cyc-node" },
+              { name: "dst", rect: RECT },
+            ],
+            connectors: [
+              {
+                kind: "edge",
+                index: 0,
+                fromAnchor: "named-anc",
+                toAnchor: "dst",
+                labels: [
+                  { index: 0, elementId: "lbl-named-explicit", rect: RECT },
+                  { index: 1, elementId: "lbl-auto-named", rect: RECT },
+                  { index: 2, rect: RECT },
+                ],
+              },
+              {
+                kind: "bus",
+                index: 1,
+                fromAnchor: "named-anc",
+                labels: [],
+                branches: [
+                  {
+                    index: 0,
+                    toAnchor: "dst",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          id: "anchor-alias-box",
+          kind: "box",
+          astPath: `${p}.children[5].node.child.children[0].node`,
+          rect: RECT,
+        },
+        {
+          id: "child-in-anchor-alias",
+          kind: "text",
+          astPath: `${p}.children[5].node.child.children[0].node.child`,
+          rect: RECT,
+        },
+        {
+          id: "desc-anchor-node",
+          kind: "box",
+          astPath: `${p}.children[5].node.child.children[1].node`,
+          rect: RECT,
+        },
+        {
+          id: "desc-anchor-grandchild",
+          kind: "text",
+          astPath: `${p}.children[5].node.child.children[1].node.child`,
+          rect: RECT,
+        },
+        {
+          id: "cyc-node",
+          kind: "box",
+          astPath: `${p}.children[5].node.child.children[2].node`,
+          rect: RECT,
+        },
+        {
+          id: "lbl-named-explicit",
+          kind: "box",
+          astPath: `${p}.children[5].node.connectors[0].labels[0].node`,
+          rect: RECT,
+        },
+        {
+          id: "lbl-auto-named",
+          kind: "box",
+          astPath: `${p}.children[5].node.connectors[0].labels[1].node`,
+          rect: RECT,
+        },
+        {
+          id: "inner-of-unnamed-edge-lbl",
+          kind: "text",
+          astPath: `${p}.children[5].node.connectors[0].labels[2].node.child`,
+          rect: RECT,
+        },
+        {
+          id: "inner-of-unnamed-bus-lbl",
+          kind: "text",
+          astPath: `${p}.children[5].node.connectors[1].branches[0].labels[0].node.child`,
+          rect: RECT,
+        },
+
+        // Composite nodes: bar chart, sankey chart, table, list, SVG image
+        {
+          id: "comp-bars",
+          kind: "chart",
+          astPath: `${p}.children[6].node`,
+          rect: RECT,
+          detail: {
+            type: "chart",
+            preset: "timelineBars",
+            categories: ["Q1", "Q2"],
+            series: [],
+            marks: [],
+            targets: [
+              {
+                target: { kind: "bar", categoryIndex: 0 },
+                label: "Q1",
+                hasShape: true,
+                hasLabel: true,
+                rect: RECT,
+              },
+              {
+                target: { kind: "bar", categoryIndex: 1 },
+                label: "Q2",
+                hasShape: true,
+                hasLabel: true,
+                rect: RECT,
+              },
+            ],
+          },
+        },
+        {
+          id: "comp-sankey",
+          kind: "chart",
+          astPath: `${p}.children[7].node`,
+          rect: RECT,
+          detail: {
+            type: "chart",
+            preset: "sankey",
+            categories: [],
+            series: [],
+            marks: [],
+            sankeyStages: [
+              { stageIndex: 0, nodeIds: ["a"] },
+              { stageIndex: 1, nodeIds: ["b"] },
+            ],
+            targets: [
+              {
+                target: { kind: "sankeyNode", nodeId: "a" },
+                label: "A",
+                hasShape: true,
+                hasLabel: true,
+                rect: RECT,
+              },
+              {
+                target: { kind: "sankeyNode", nodeId: "b" },
+                label: "B",
+                hasShape: true,
+                hasLabel: true,
+                rect: RECT,
+              },
+              {
+                target: { kind: "sankeyLink", sourceId: "a", targetId: "b" },
+                hasShape: true,
+                hasLabel: false,
+                rect: RECT,
+              },
+            ],
+          },
+        },
+        {
+          id: "comp-table",
+          kind: "table",
+          astPath: `${p}.children[8].node`,
+          rect: RECT,
+          detail: {
+            type: "table",
+            headerRows: [
+              {
+                index: 0,
+                firstCellText: "Col",
+                rect: RECT,
+                cells: [{ colStart: 0, colSpan: 1, rect: RECT }],
+              },
+            ],
+            bodyRows: [
+              {
+                index: 0,
+                kind: "data",
+                firstCellText: "Row0",
+                rect: RECT,
+                cells: [{ colStart: 0, colSpan: 1, rect: RECT }],
+              },
+            ],
+            columns: [{ index: 0, headerText: "Col", rect: RECT }],
+          },
+        },
+        {
+          id: "comp-list",
+          kind: "list",
+          astPath: `${p}.children[9].node`,
+          rect: RECT,
+          detail: {
+            type: "list",
+            items: [{ index: 0, depth: 0, text: "Item 0", rect: RECT }],
+          },
+        },
+        {
+          id: "comp-svg",
+          kind: "image",
+          astPath: `${p}.children[10].node`,
+          rect: RECT,
+          detail: {
+            type: "image",
+            format: "svg",
+            svgElements: [{ id: "ring", kind: "path", rect: RECT }],
+          },
+        },
+      ];
+    };
+
+    const twoPageTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "from-p",
+          size: { width: 960, height: 540 },
+          nodes: makePageNodes(0),
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "to-p",
+          size: { width: 960, height: 540 },
+          nodes: makePageNodes(1),
+          spans: [],
+        },
+      ],
+    };
+
+    // Omit beat durations (caption-only beats) to verify static morph audit fires before timing!
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "from-p",
+            transition: "morph",
+            beats: [{ id: "from-b0", caption: "Outgoing" }],
+          }),
+          scene({
+            pageId: "to-p",
+            beats: [
+              {
+                id: "to-b0",
+                caption: "Beat 0 entrances",
+                actions: [
+                  // (a) Direct reveal in beat 0
+                  { effect: "reveal", target: target.node("direct-b0") },
+                  // (d) Direct container ancestor reveal (hides outer-container + child-in-outer, NOT sibling-20)
+                  { effect: "reveal", target: target.node("outer-container") },
+                  // Unmatched child inside matched-parent -> must NOT warn on matched-parent
+                  { effect: "reveal", target: target.node("unmatched-child") },
+                  // Attention-only on attention-only -> must NOT warn
+                  { effect: "highlight", target: target.node("attention-only") },
+                  { effect: "emphasisBox", target: target.node("attention-only") },
+                  { effect: "zoom", target: target.node("attention-only") },
+                  // (b) aliasNode from named diagramAnchor -> hides anchor-alias-box + child-in-anchor-alias
+                  { effect: "reveal", target: target.diagramAnchor("diag-direct", "named-anc") },
+                  // (d) unnamed diagramAnchor -> hides desc-anchor-node + desc-anchor-grandchild + composite diag-direct
+                  {
+                    effect: "reveal",
+                    target: target.diagramAnchor("diag-direct", "unnamed-outer"),
+                  },
+                  // (c) draw on edge 0 -> autoConnectorLabels hides lbl-auto-named & inner-of-unnamed-edge-lbl
+                  //     while lbl-named-explicit is explicitly owned in beat 1 so beat 1 wins for it!
+                  { effect: "draw", target: target.diagramConnector("diag-direct", 0) },
+                  // (c) explicit reveal on unnamed bus branch label -> hides inner-of-unnamed-bus-lbl
+                  {
+                    effect: "reveal",
+                    target: target.diagramConnectorLabel("diag-direct", {
+                      connector: 1,
+                      branch: 0,
+                      label: 0,
+                    }),
+                  },
+                  // (e) composite sub-target entrances
+                  { effect: "revealChart", target: target.node("comp-bars") },
+                  { effect: "revealChart", target: target.sankeyPath("comp-sankey", ["a", "b"]) },
+                  { effect: "revealRows", target: target.node("comp-table") },
+                  { effect: "reveal", target: target.listItem("comp-list", 0) },
+                  { effect: "draw", target: target.svgElement("comp-svg", "ring") },
+                ],
+              },
+              {
+                id: "to-b1",
+                caption: "Beat 1 later entrances",
+                actions: [
+                  // (a) Direct draw on beat 1
+                  { effect: "draw", target: target.node("direct-b1") },
+                  // (b) Explicit aliasNode entrance on named connector label in beat 1 (overrides beat 0 autoConnectorLabel)
+                  {
+                    effect: "reveal",
+                    target: target.diagramConnectorLabel("diag-direct", {
+                      connector: 0,
+                      label: { elementId: "lbl-named-explicit" },
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: twoPageTargets,
+      video: VIDEO_PRESETS["1080p"],
+    });
+
+    const hiddenDiags = report.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY");
+
+    // Must preserve exact `to_page` AST pre-order and emit at most ONE warning per matched node
+    expect(hiddenDiags.map((d) => ({ target: d.target, beatIndex: d.beatIndex }))).toEqual([
+      { target: "direct-b0", beatIndex: 0 },
+      { target: "direct-b1", beatIndex: 1 },
+      { target: "outer-container", beatIndex: 0 },
+      { target: "child-in-outer", beatIndex: 0 },
+      { target: "diag-direct", beatIndex: 0 },
+      { target: "anchor-alias-box", beatIndex: 0 },
+      { target: "child-in-anchor-alias", beatIndex: 0 },
+      { target: "desc-anchor-node", beatIndex: 0 },
+      { target: "desc-anchor-grandchild", beatIndex: 0 },
+      { target: "lbl-named-explicit", beatIndex: 1 },
+      { target: "lbl-auto-named", beatIndex: 0 },
+      { target: "inner-of-unnamed-edge-lbl", beatIndex: 0 },
+      { target: "inner-of-unnamed-bus-lbl", beatIndex: 0 },
+      { target: "comp-bars", beatIndex: 0 },
+      { target: "comp-sankey", beatIndex: 0 },
+      { target: "comp-table", beatIndex: 0 },
+      { target: "comp-list", beatIndex: 0 },
+      { target: "comp-svg", beatIndex: 0 },
+    ]);
+
+    for (const d of hiddenDiags) {
+      expect(d.severity).toBe("warning");
+      expect(d.sceneIndex).toBe(1);
+      expect(d.pageId).toBe("to-p");
+      expect(d.message).toContain('scene 0 (pageId "from-p")');
+      expect(d.message).toContain('scene 1 (pageId "to-p")');
+    }
+
+    // Verify specific cause wording (direct, ancestor/subtree, composite sub-targets)
+    expect(hiddenDiags.find((d) => d.target === "direct-b0")?.message).toContain("direct");
+    expect(hiddenDiags.find((d) => d.target === "child-in-outer")?.message).toContain("ancestor");
+    expect(hiddenDiags.find((d) => d.target === "inner-of-unnamed-edge-lbl")?.message).toContain(
+      "ancestor subtree",
+    );
+    expect(hiddenDiags.find((d) => d.target === "comp-bars")?.message).toContain(
+      "composite sub-targets",
+    );
+
+    // Negative assertions: sibling-20 (numeric prefix trap), matched-parent (unmatched child entrance),
+    // attention-only (highlight/emphasisBox/zoom), and cyc-node (not under unnamed-outer) MUST NOT warn!
+    const warnedTargets = new Set(hiddenDiags.map((d) => d.target));
+    expect(warnedTargets.has("sibling-20")).toBe(false);
+    expect(warnedTargets.has("matched-parent")).toBe(false);
+    expect(warnedTargets.has("attention-only")).toBe(false);
+    expect(warnedTargets.has("cyc-node")).toBe(false);
+
+    // Repeated-page morph (`from_page === to_page`) with entrance on destination scene warns too
+    const repeatedHidden = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "from-p", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({
+            pageId: "from-p",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("direct-b0") }],
+              },
+            ],
+          }),
+        ],
+      }),
+      twoPageTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      repeatedHidden.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY"),
+    ).toEqual([
+      expect.objectContaining({
+        code: "MORPH_TARGET_HIDDEN_ON_ENTRY",
+        severity: "warning",
+        sceneIndex: 1,
+        beatIndex: 0,
+        pageId: "from-p",
+        target: "direct-b0",
+      }),
+    ]);
+
+    // Earliest-beat tie-breaking when two ancestor containers hide a matched leaf across beats 0 and 1
+    const tieTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "t1",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "leaf", kind: "text", astPath: "pages[0].root.child", rect: RECT }],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "t2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "outer", kind: "box", astPath: "pages[1].root", rect: RECT },
+            { id: "inner", kind: "box", astPath: "pages[1].root.child", rect: RECT },
+            { id: "leaf", kind: "text", astPath: "pages[1].root.child.child", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+    const tieResolved = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({ pageId: "t1", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({
+            pageId: "t2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("inner") }],
+              },
+              {
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("outer") }],
+              },
+            ],
+          }),
+        ],
+      }),
+      tieTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    const leafWarn = tieResolved.diagnostics.filter(
+      (d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY",
+    );
+    expect(leafWarn).toHaveLength(1);
+    expect(leafWarn[0]).toMatchObject({
+      sceneIndex: 1,
+      beatIndex: 0,
+      target: "leaf",
+    });
+  });
+
+  it("counts non-final morph-matched NodeSpec.ids as referenced on both pages while keeping unmatched and final-scene nodes unreferenced (Scenario 5)", () => {
+    const refTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "m1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "shared-1", kind: "box", astPath: "pages[0].root.children[0].node", rect: RECT },
+            { id: "shared-2", kind: "text", astPath: "pages[0].root.children[1].node", rect: RECT },
+            { id: "only-m1", kind: "box", astPath: "pages[0].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "m2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "shared-1", kind: "box", astPath: "pages[1].root.children[0].node", rect: RECT },
+            { id: "shared-2", kind: "text", astPath: "pages[1].root.children[1].node", rect: RECT },
+            { id: "only-m2", kind: "box", astPath: "pages[1].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    // 1. Non-final morph marks `shared-1` and `shared-2` as referenced on BOTH `m1` and `m2`
+    //    even with ZERO beat actions; `only-m1` and `only-m2` remain unreferenced!
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({ pageId: "m1", transition: "morph", beats: [{ durationSec: 1.0 }] }),
+          scene({ pageId: "m2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      targets: refTargets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(report.hasErrors).toBe(false);
+    expect(report.unreferencedTargets).toEqual([
+      { pageId: "m1", nodeId: "only-m1" },
+      { pageId: "m2", nodeId: "only-m2" },
+    ]);
+    expect(
+      report.diagnostics
+        .filter((d) => d.code === "UNREFERENCED_TARGET")
+        .map((d) => `${d.pageId}#${d.target}`),
+    ).toEqual(["m1#only-m1", "m2#only-m2"]);
+
+    // 2. Final-scene morph resolves to cut and does NOT suppress UNREFERENCED_TARGET
+    const finalMorphReport = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [scene({ pageId: "m1", transition: "morph", beats: [{ durationSec: 1.0 }] })],
+      }),
+      targets: refTargets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(finalMorphReport.unreferencedTargets).toEqual([
+      { pageId: "m1", nodeId: "shared-1" },
+      { pageId: "m1", nodeId: "shared-2" },
+      { pageId: "m1", nodeId: "only-m1" },
+    ]);
+    expect(
+      finalMorphReport.diagnostics.filter((d) => d.code === "UNREFERENCED_TARGET"),
+    ).toHaveLength(3);
+  });
+
+  it("validates morph exclude/pairs existence, reference accounting, half-invalid claiming, and hidden-on-entry formatting (Scenario 9)", () => {
+    const poTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "shared-a", kind: "box", astPath: "pages[0].root.children[0].node", rect: RECT },
+            { id: "shared-b", kind: "box", astPath: "pages[0].root.children[1].node", rect: RECT },
+            { id: "only-p1", kind: "box", astPath: "pages[0].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "only-p2", kind: "box", astPath: "pages[1].root.children[0].node", rect: RECT },
+            { id: "shared-b", kind: "box", astPath: "pages[1].root.children[1].node", rect: RECT },
+            { id: "shared-a", kind: "box", astPath: "pages[1].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 3,
+          pageId: "p3",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "disjoint-3", kind: "box", astPath: "pages[2].root", rect: RECT }],
+          spans: [],
+        },
+      ],
+    };
+
+    // 1. Missing pair.from, missing pair.to, both missing, and missing exclude emit UNKNOWN_TARGET;
+    //    half-invalid pair `{ from: "typo", to: "shared-b" }` claims `shared-b` so it never auto-matches,
+    //    and suppresses cascading MORPH_NO_MATCHED_TARGETS.
+    const halfInvalidRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              exclude: ["shared-a"],
+              pairs: [{ from: "typo-from", to: "shared-b" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(halfInvalidRes.diagnostics.map((d) => d.code)).toEqual(["UNKNOWN_TARGET"]);
+    expect(halfInvalidRes.diagnostics[0]).toMatchObject({
+      code: "UNKNOWN_TARGET",
+      severity: "error",
+      sceneIndex: 0,
+      pageId: "p1",
+      target: "typo-from",
+    });
+    expect(halfInvalidRes.diagnostics[0]?.message).toContain("from");
+    expect(halfInvalidRes.diagnostics[0]?.message).toContain("p1");
+
+    const bothMissingRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              exclude: ["shared-a", "shared-b"],
+              pairs: [{ from: "bad-from", to: "bad-to" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(bothMissingRes.diagnostics.map((d) => [d.code, d.target])).toEqual([
+      ["UNKNOWN_TARGET", "bad-from"],
+      ["UNKNOWN_TARGET", "bad-to"],
+    ]);
+    expect(bothMissingRes.diagnostics[0]?.message).toContain("p1");
+    expect(bothMissingRes.diagnostics[1]?.message).toContain("p2");
+    expect(bothMissingRes.diagnostics.some((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toBe(
+      false,
+    );
+
+    // 2. Only an exclude typo on pages with zero shared matches emits BOTH UNKNOWN_TARGET and MORPH_NO_MATCHED_TARGETS.
+    const excludeTypoDisjointRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: ["no-such-id"] },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p3", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(excludeTypoDisjointRes.diagnostics.map((d) => d.code)).toEqual([
+      "UNKNOWN_TARGET",
+      "MORPH_NO_MATCHED_TARGETS",
+    ]);
+    expect(excludeTypoDisjointRes.diagnostics[0]).toMatchObject({
+      sceneIndex: 0,
+      pageId: "p1",
+      target: "no-such-id",
+    });
+
+    // 3. Excluding all shared matches emits MORPH_NO_MATCHED_TARGETS while still counting excluded IDs as referenced!
+    const allExcludedReport = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: ["shared-a", "shared-b", "only-p1"] },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      targets: poTargets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(allExcludedReport.hasErrors).toBe(false);
+    expect(allExcludedReport.diagnostics.some((d) => d.code === "MORPH_NO_MATCHED_TARGETS")).toBe(
+      true,
+    );
+    // `shared-a`, `shared-b`, and one-sided `only-p1` are counted as referenced; only `only-p2` remains unreferenced.
+    expect(allExcludedReport.unreferencedTargets).toEqual([{ pageId: "p2", nodeId: "only-p2" }]);
+
+    // 4. Cross-ID pair `shared-a -> shared-b` marks `shared-a` referenced on p1 ONLY and `shared-b` on p2 ONLY
+    //    (preempted `shared-b` on p1 and preempted `shared-a` on p2 are NOT falsely marked referenced!).
+    const preemptRefReport = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              pairs: [{ from: "shared-a", to: "shared-b" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "p2", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      targets: poTargets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(preemptRefReport.hasErrors).toBe(false);
+    expect(preemptRefReport.unreferencedTargets).toEqual([
+      { pageId: "p1", nodeId: "shared-b" },
+      { pageId: "p1", nodeId: "only-p1" },
+      { pageId: "p2", nodeId: "only-p2" },
+      { pageId: "p2", nodeId: "shared-a" },
+    ]);
+
+    // 5. MORPH_TARGET_HIDDEN_ON_ENTRY:
+    //    - Entrance on excluded or preempted shared ID suppresses warning.
+    //    - Entrances on cross-ID pair targets emit in deterministic `to_page` AST pre-order (`only-p2` before `shared-b`)
+    //      with `target: toNode.id` and `"fromId" -> "toId"` in message.
+    const hiddenRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              pairs: [
+                { from: "shared-a", to: "shared-b" },
+                { from: "only-p1", to: "only-p2" },
+              ],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({
+            pageId: "p2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [
+                  // Preempted `shared-a` on p2 must NOT warn!
+                  { effect: "reveal", target: target.node("shared-a") },
+                  // Cross-ID pair targets (authored in reverse AST order to verify `to_page` AST pre-order)
+                  { effect: "reveal", target: target.node("shared-b") },
+                  { effect: "reveal", target: target.node("only-p2") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    const hiddenWarns = hiddenRes.diagnostics.filter(
+      (d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY",
+    );
+    expect(hiddenWarns.map((d) => d.target)).toEqual(["only-p2", "shared-b"]);
+    expect(hiddenWarns[0]?.message).toContain('"only-p1" -> "only-p2"');
+    expect(hiddenWarns[1]?.message).toContain('"shared-a" -> "shared-b"');
+
+    // Excluded shared ID with entrance on destination also suppresses MORPH_TARGET_HIDDEN_ON_ENTRY.
+    const excludedEntranceRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: { type: "morph", exclude: ["shared-a"] },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({
+            pageId: "p2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [{ effect: "reveal", target: target.node("shared-a") }],
+              },
+            ],
+          }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(
+      excludedEntranceRes.diagnostics.some((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY"),
+    ).toBe(false);
+
+    // 6. Final-scene morph with unknown exclude/pairs and UNKNOWN_PAGE_ID endpoints skip existence checks cleanly.
+    const finalSkippedRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              exclude: ["ghost-ex"],
+              pairs: [{ from: "ghost-from", to: "ghost-to" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(finalSkippedRes.diagnostics).toEqual([]);
+    expect(finalSkippedRes.unreferencedTargets).toEqual([
+      { pageId: "p1", nodeId: "shared-a" },
+      { pageId: "p1", nodeId: "shared-b" },
+      { pageId: "p1", nodeId: "only-p1" },
+    ]);
+
+    const unknownPageRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: {
+              type: "morph",
+              exclude: ["ghost-ex"],
+              pairs: [{ from: "ghost-from", to: "ghost-to" }],
+            },
+            beats: [{ durationSec: 1.0 }],
+          }),
+          scene({ pageId: "missing-page", beats: [{ durationSec: 1.0 }] }),
+        ],
+      }),
+      poTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(unknownPageRes.diagnostics.map((d) => d.code)).toEqual(["UNKNOWN_PAGE_ID"]);
+  });
+
+  it("mirrors Rust Step 3 diagram-scoped morph pairing (lexical anchors, unique edge/bus/branch labels, one-sided named/unnamed, preemption, sameNode, AST order, and page-size guard)", () => {
+    const step3Targets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "d1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "pages[0].root.children[0].node",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "same-id", rect: RECT, elementId: "shared-anc" },
+                  { name: "hub", rect: RECT, elementId: "hub-p1" },
+                  { name: "one-side-to", rect: RECT },
+                  { name: "one-side-from", rect: RECT, elementId: "named-from-only" },
+                  { name: "swap-a", rect: RECT, elementId: "swap-a" },
+                  { name: "swap-b", rect: RECT, elementId: "swap-b" },
+                  { name: "stolen", rect: RECT, elementId: "stolen-id" },
+                  { name: "ex-from", rect: RECT, elementId: "ex-from-anc" },
+                  { name: "ex-to", rect: RECT, elementId: "ex-to-anc-from" },
+                  { name: "ex-one-side", rect: RECT },
+                  { name: "a->b", rect: RECT },
+                  { name: "c", rect: RECT },
+                  { name: "a", rect: RECT },
+                  { name: "b->c", rect: RECT },
+                  { name: "br-uniq", rect: RECT },
+                  { name: "br-dup", rect: RECT },
+                ],
+                connectors: [
+                  // Unique edge with 2 labels (tests positional zipping: 2 vs 3, plus named-from -> unnamed-to)
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "a->b",
+                    toAnchor: "c",
+                    labels: [
+                      { index: 0, elementId: "e-lbl-p1", rect: RECT },
+                      { index: 1, elementId: "e-lbl-from-only", rect: RECT },
+                    ],
+                  },
+                  // Collision-trap distinct edge ("a" -> "b->c") with unnamed-from -> named-to label
+                  {
+                    kind: "edge",
+                    index: 1,
+                    fromAnchor: "a",
+                    toAnchor: "b->c",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                  // Reversed edge ("c" -> "a->b") that must NOT match ("a->b" -> "c")
+                  {
+                    kind: "edge",
+                    index: 2,
+                    fromAnchor: "c",
+                    toAnchor: "a->b",
+                    labels: [{ index: 0, elementId: "rev-p1", rect: RECT }],
+                  },
+                  // Duplicate edges ("hub" -> "c") -> must be skipped
+                  {
+                    kind: "edge",
+                    index: 3,
+                    fromAnchor: "hub",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "dup-e1-p1", rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 4,
+                    fromAnchor: "hub",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "dup-e2-p1", rect: RECT }],
+                  },
+                  // Unique bus sharing fromAnchor "a->b" with edge 0 (disjoint namespace!),
+                  // with 1 unique branch + 2 duplicate branches
+                  {
+                    kind: "bus",
+                    index: 5,
+                    fromAnchor: "a->b",
+                    labels: [{ index: 0, elementId: "bus-trunk-p1", rect: RECT }],
+                    branches: [
+                      {
+                        index: 0,
+                        toAnchor: "br-uniq",
+                        labels: [{ index: 0, elementId: "br-uniq-p1", rect: RECT }],
+                      },
+                      {
+                        index: 1,
+                        toAnchor: "br-dup",
+                        labels: [{ index: 0, elementId: "br-dup1-p1", rect: RECT }],
+                      },
+                      {
+                        index: 2,
+                        toAnchor: "br-dup",
+                        labels: [{ index: 0, elementId: "br-dup2-p1", rect: RECT }],
+                      },
+                    ],
+                  },
+                  // Duplicate buses on fromAnchor "hub" -> skipped completely
+                  {
+                    kind: "bus",
+                    index: 6,
+                    fromAnchor: "hub",
+                    labels: [{ index: 0, elementId: "dup-bus1-p1", rect: RECT }],
+                    branches: [
+                      {
+                        index: 0,
+                        toAnchor: "br-uniq",
+                        labels: [{ index: 0, elementId: "dup-bus1-br-p1", rect: RECT }],
+                      },
+                    ],
+                  },
+                  {
+                    kind: "bus",
+                    index: 7,
+                    fromAnchor: "hub",
+                    labels: [{ index: 0, elementId: "dup-bus2-p1", rect: RECT }],
+                    branches: [],
+                  },
+                ],
+              },
+            },
+            { id: "shared-anc", kind: "box", astPath: "pages[0].root.c1", rect: RECT },
+            { id: "hub-p1", kind: "box", astPath: "pages[0].root.c2", rect: RECT },
+            { id: "named-from-only", kind: "box", astPath: "pages[0].root.c3", rect: RECT },
+            { id: "swap-a", kind: "box", astPath: "pages[0].root.c4", rect: RECT },
+            { id: "swap-b", kind: "box", astPath: "pages[0].root.c5", rect: RECT },
+            { id: "stolen-id", kind: "box", astPath: "pages[0].root.c6", rect: RECT },
+            { id: "ex-from-anc", kind: "box", astPath: "pages[0].root.c7", rect: RECT },
+            { id: "ex-to-anc-from", kind: "box", astPath: "pages[0].root.c8", rect: RECT },
+            { id: "e-lbl-p1", kind: "text", astPath: "pages[0].root.c9", rect: RECT },
+            { id: "e-lbl-from-only", kind: "text", astPath: "pages[0].root.c10", rect: RECT },
+            { id: "rev-p1", kind: "text", astPath: "pages[0].root.c11", rect: RECT },
+            { id: "dup-e1-p1", kind: "text", astPath: "pages[0].root.c12", rect: RECT },
+            { id: "dup-e2-p1", kind: "text", astPath: "pages[0].root.c13", rect: RECT },
+            { id: "bus-trunk-p1", kind: "text", astPath: "pages[0].root.c14", rect: RECT },
+            { id: "br-uniq-p1", kind: "text", astPath: "pages[0].root.c15", rect: RECT },
+            { id: "br-dup1-p1", kind: "text", astPath: "pages[0].root.c16", rect: RECT },
+            { id: "br-dup2-p1", kind: "text", astPath: "pages[0].root.c17", rect: RECT },
+            { id: "dup-bus1-p1", kind: "text", astPath: "pages[0].root.c18", rect: RECT },
+            { id: "dup-bus1-br-p1", kind: "text", astPath: "pages[0].root.c19", rect: RECT },
+            { id: "dup-bus2-p1", kind: "text", astPath: "pages[0].root.c20", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "d2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            // Outside node that steals `stolen-id` in Step 2 before Step 3 runs!
+            { id: "stolen-id", kind: "box", astPath: "pages[1].root.c0", rect: RECT },
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "pages[1].root.c1",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "same-id", rect: RECT, elementId: "shared-anc" },
+                  { name: "hub", rect: RECT, elementId: "hub-p2" },
+                  { name: "one-side-to", rect: RECT, elementId: "named-to-only" },
+                  { name: "one-side-from", rect: RECT },
+                  { name: "swap-a", rect: RECT, elementId: "swap-a" },
+                  { name: "swap-b", rect: RECT, elementId: "swap-b" },
+                  { name: "stolen", rect: RECT, elementId: "victim-id" },
+                  { name: "ex-from", rect: RECT, elementId: "ex-from-anc-to" },
+                  { name: "ex-to", rect: RECT, elementId: "ex-to-anc" },
+                  { name: "ex-one-side", rect: RECT, elementId: "ex-one-side-to" },
+                  { name: "a->b", rect: RECT },
+                  { name: "c", rect: RECT },
+                  { name: "a", rect: RECT },
+                  { name: "b->c", rect: RECT },
+                  { name: "br-uniq", rect: RECT },
+                  { name: "br-dup", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "a->b",
+                    toAnchor: "c",
+                    labels: [
+                      { index: 0, elementId: "e-lbl-p2", rect: RECT },
+                      { index: 1, rect: RECT },
+                      { index: 2, elementId: "e-lbl-extra-p2", rect: RECT },
+                    ],
+                  },
+                  {
+                    kind: "edge",
+                    index: 1,
+                    fromAnchor: "a",
+                    toAnchor: "b->c",
+                    labels: [{ index: 0, elementId: "e-lbl-to-only", rect: RECT }],
+                  },
+                  // Duplicate edges ("hub" -> "c")
+                  {
+                    kind: "edge",
+                    index: 2,
+                    fromAnchor: "hub",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "dup-e1-p2", rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 3,
+                    fromAnchor: "hub",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "dup-e2-p2", rect: RECT }],
+                  },
+                  // Unique bus on "a->b"
+                  {
+                    kind: "bus",
+                    index: 4,
+                    fromAnchor: "a->b",
+                    labels: [{ index: 0, elementId: "bus-trunk-p2", rect: RECT }],
+                    branches: [
+                      {
+                        index: 0,
+                        toAnchor: "br-uniq",
+                        labels: [{ index: 0, elementId: "br-uniq-p2", rect: RECT }],
+                      },
+                      {
+                        index: 1,
+                        toAnchor: "br-dup",
+                        labels: [{ index: 0, elementId: "br-dup1-p2", rect: RECT }],
+                      },
+                      {
+                        index: 2,
+                        toAnchor: "br-dup",
+                        labels: [{ index: 0, elementId: "br-dup2-p2", rect: RECT }],
+                      },
+                    ],
+                  },
+                  // Duplicate buses on "hub"
+                  {
+                    kind: "bus",
+                    index: 5,
+                    fromAnchor: "hub",
+                    labels: [{ index: 0, elementId: "dup-bus1-p2", rect: RECT }],
+                    branches: [
+                      {
+                        index: 0,
+                        toAnchor: "br-uniq",
+                        labels: [{ index: 0, elementId: "dup-bus1-br-p2", rect: RECT }],
+                      },
+                    ],
+                  },
+                  {
+                    kind: "bus",
+                    index: 6,
+                    fromAnchor: "hub",
+                    labels: [{ index: 0, elementId: "dup-bus2-p2", rect: RECT }],
+                    branches: [],
+                  },
+                ],
+              },
+            },
+            // Intentionally interleave Step 3 and Step 1/2 nodes in `to_page` AST order to verify sorting!
+            { id: "br-uniq-p2", kind: "text", astPath: "pages[1].root.c2", rect: RECT },
+            { id: "shared-anc", kind: "box", astPath: "pages[1].root.c3", rect: RECT },
+            { id: "hub-p2", kind: "box", astPath: "pages[1].root.c4", rect: RECT },
+            { id: "named-to-only", kind: "box", astPath: "pages[1].root.c5", rect: RECT },
+            { id: "swap-a", kind: "box", astPath: "pages[1].root.c6", rect: RECT },
+            { id: "swap-b", kind: "box", astPath: "pages[1].root.c7", rect: RECT },
+            { id: "victim-id", kind: "box", astPath: "pages[1].root.c8", rect: RECT },
+            { id: "ex-from-anc-to", kind: "box", astPath: "pages[1].root.c9", rect: RECT },
+            { id: "ex-to-anc", kind: "box", astPath: "pages[1].root.c10", rect: RECT },
+            { id: "ex-one-side-to", kind: "box", astPath: "pages[1].root.c11", rect: RECT },
+            { id: "e-lbl-p2", kind: "text", astPath: "pages[1].root.c12", rect: RECT },
+            { id: "e-lbl-extra-p2", kind: "text", astPath: "pages[1].root.c13", rect: RECT },
+            { id: "e-lbl-to-only", kind: "text", astPath: "pages[1].root.c14", rect: RECT },
+            { id: "dup-e1-p2", kind: "text", astPath: "pages[1].root.c15", rect: RECT },
+            { id: "dup-e2-p2", kind: "text", astPath: "pages[1].root.c16", rect: RECT },
+            { id: "bus-trunk-p2", kind: "text", astPath: "pages[1].root.c17", rect: RECT },
+            { id: "br-dup1-p2", kind: "text", astPath: "pages[1].root.c18", rect: RECT },
+            { id: "br-dup2-p2", kind: "text", astPath: "pages[1].root.c19", rect: RECT },
+            { id: "dup-bus1-p2", kind: "text", astPath: "pages[1].root.c20", rect: RECT },
+            { id: "dup-bus1-br-p2", kind: "text", astPath: "pages[1].root.c21", rect: RECT },
+            { id: "dup-bus2-p2", kind: "text", astPath: "pages[1].root.c22", rect: RECT },
+          ],
+          spans: [],
+        },
+        // Page 3: different size -> Step 3 MUST be skipped entirely!
+        {
+          page: 3,
+          pageId: "d-diff-size",
+          size: { width: 800, height: 600 },
+          nodes: [
+            {
+              id: "diag",
+              kind: "diagram",
+              astPath: "pages[2].root.c0",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "hub", rect: RECT, elementId: "hub-diff" },
+                  { name: "a->b", rect: RECT },
+                  { name: "c", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "a->b",
+                    toAnchor: "c",
+                    labels: [{ index: 0, elementId: "e-lbl-diff", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "hub-diff", kind: "box", astPath: "pages[2].root.c1", rect: RECT },
+            { id: "e-lbl-diff", kind: "text", astPath: "pages[2].root.c2", rect: RECT },
+          ],
+          spans: [],
+        },
+        // Pages 4 & 5: distinct diagram IDs paired explicitly via Step 1 `pairs` across two pages
+        {
+          page: 4,
+          pageId: "d-cross-1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "diag-1",
+              kind: "diagram",
+              astPath: "pages[3].root.c0",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "core", rect: RECT, elementId: "core-1" },
+                  { name: "out", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "core",
+                    toAnchor: "out",
+                    labels: [{ index: 0, elementId: "cross-lbl-1", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "core-1", kind: "box", astPath: "pages[3].root.c1", rect: RECT },
+            { id: "cross-lbl-1", kind: "text", astPath: "pages[3].root.c2", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 5,
+          pageId: "d-cross-2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "diag-2",
+              kind: "diagram",
+              astPath: "pages[4].root.c0",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "core", rect: RECT, elementId: "core-2" },
+                  { name: "out", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "core",
+                    toAnchor: "out",
+                    labels: [{ index: 0, elementId: "cross-lbl-2", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "core-2", kind: "box", astPath: "pages[4].root.c1", rect: RECT },
+            { id: "cross-lbl-2", kind: "text", astPath: "pages[4].root.c2", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    // 1. Main d1 -> d2 Step 3 parity test
+    const d2RevealTargets = [
+      "br-uniq-p2",
+      "shared-anc",
+      "hub-p2",
+      "named-to-only",
+      "swap-a",
+      "swap-b",
+      "victim-id",
+      "ex-from-anc-to",
+      "ex-to-anc",
+      "ex-one-side-to",
+      "e-lbl-p2",
+      "e-lbl-extra-p2",
+      "e-lbl-to-only",
+      "dup-e1-p2",
+      "dup-e2-p2",
+      "bus-trunk-p2",
+      "br-dup1-p2",
+      "br-dup2-p2",
+      "dup-bus1-p2",
+      "dup-bus1-br-p2",
+      "dup-bus2-p2",
+    ];
+    const res12 = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "d1",
+            transition: {
+              type: "morph",
+              exclude: ["ex-from-anc", "ex-to-anc", "ex-one-side-to"],
+              pairs: [{ from: "swap-a", to: "swap-b" }],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "d2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: d2RevealTargets.map((id) => ({
+                  effect: "reveal" as const,
+                  target: target.node(id),
+                })),
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: step3Targets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+
+    expect(res12.hasErrors).toBe(false);
+
+    // Exact MORPH_TARGET_HIDDEN_ON_ENTRY order MUST match `d2` AST pre-order, with no duplicates
+    // and exact pairLabel formatting!
+    const hidden12 = res12.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY");
+    expect(hidden12.map((d) => d.target)).toEqual([
+      "br-uniq-p2",
+      "shared-anc",
+      "hub-p2",
+      "named-to-only",
+      "swap-b",
+      "e-lbl-p2",
+      "e-lbl-to-only",
+      "bus-trunk-p2",
+    ]);
+    expect(hidden12.find((d) => d.target === "br-uniq-p2")?.message).toContain(
+      '"br-uniq-p1" -> "br-uniq-p2"',
+    );
+    expect(hidden12.find((d) => d.target === "shared-anc")?.message).toContain(
+      'morph target "shared-anc" from',
+    );
+    expect(hidden12.find((d) => d.target === "hub-p2")?.message).toContain('"hub-p1" -> "hub-p2"');
+    expect(hidden12.find((d) => d.target === "named-to-only")?.message).toContain(
+      'morph target "named-to-only" from',
+    );
+    expect(hidden12.find((d) => d.target === "swap-b")?.message).toContain('"swap-a" -> "swap-b"');
+    expect(hidden12.find((d) => d.target === "e-lbl-p2")?.message).toContain(
+      '"e-lbl-p1" -> "e-lbl-p2"',
+    );
+    expect(hidden12.find((d) => d.target === "e-lbl-to-only")?.message).toContain(
+      'morph target "e-lbl-to-only" from',
+    );
+    expect(hidden12.find((d) => d.target === "bus-trunk-p2")?.message).toContain(
+      '"bus-trunk-p1" -> "bus-trunk-p2"',
+    );
+
+    // Reference accounting on d1: matched Step 3 endpoints (including one-sided named-from -> unnamed-to
+    // `named-from-only` and `e-lbl-from-only`) MUST be marked referenced; unmatched / excluded-partner /
+    // duplicate-connector nodes MUST remain unreferenced!
+    const d1Unref = new Set(
+      res12.unreferencedTargets.filter((u) => u.pageId === "d1").map((u) => u.nodeId),
+    );
+    for (const refId of [
+      "diag",
+      "shared-anc",
+      "hub-p1",
+      "named-from-only",
+      "swap-a",
+      "stolen-id",
+      "ex-from-anc",
+      "e-lbl-p1",
+      "e-lbl-from-only",
+      "bus-trunk-p1",
+      "br-uniq-p1",
+    ]) {
+      expect(d1Unref.has(refId), `expected ${refId} on d1 to be referenced`).toBe(false);
+    }
+    for (const unrefId of [
+      "swap-b",
+      "ex-to-anc-from",
+      "rev-p1",
+      "dup-e1-p1",
+      "dup-e2-p1",
+      "br-dup1-p1",
+      "br-dup2-p1",
+      "dup-bus1-p1",
+      "dup-bus1-br-p1",
+      "dup-bus2-p1",
+    ]) {
+      expect(d1Unref.has(unrefId), `expected ${unrefId} on d1 to remain unreferenced`).toBe(true);
+    }
+
+    // 2. Different page sizes (d1 960x540 -> d-diff-size 800x600): Step 3 MUST be skipped completely!
+    const diffSizeAudit = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "d1",
+            transition: "morph",
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "d-diff-size",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [
+                  { effect: "reveal", target: target.node("hub-diff") },
+                  { effect: "reveal", target: target.node("e-lbl-diff") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: step3Targets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(diffSizeAudit.hasErrors).toBe(false);
+    expect(
+      diffSizeAudit.diagnostics.filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY"),
+    ).toEqual([]);
+    // `hub-p1` and `e-lbl-p1` remain unreferenced on d1 because Step 3 did not run
+    expect(
+      diffSizeAudit.unreferencedTargets.some((u) => u.pageId === "d1" && u.nodeId === "hub-p1"),
+    ).toBe(true);
+    expect(
+      diffSizeAudit.unreferencedTargets.some((u) => u.pageId === "d1" && u.nodeId === "e-lbl-p1"),
+    ).toBe(true);
+
+    // 3. Explicit cross-ID diagram pair across two same-size pages (`diag-1 -> diag-2`):
+    //    Step 1 paired diagrams also trigger Step 3 lexical anchor & connector-label pairing!
+    const crossDiagAudit = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "d-cross-1",
+            transition: { type: "morph", pairs: [{ from: "diag-1", to: "diag-2" }] },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "d-cross-2",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [
+                  { effect: "reveal", target: target.node("core-2") },
+                  { effect: "reveal", target: target.node("cross-lbl-2") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: step3Targets,
+      video: VIDEO_PRESETS["1080p"],
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(crossDiagAudit.hasErrors).toBe(false);
+    expect(crossDiagAudit.unreferencedTargets).toEqual([]);
+    const crossHidden = crossDiagAudit.diagnostics.filter(
+      (d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY",
+    );
+    expect(crossHidden.map((d) => d.target)).toEqual(["core-2", "cross-lbl-2"]);
+    expect(crossHidden[0]?.message).toContain('"core-1" -> "core-2"');
+    expect(crossHidden[1]?.message).toContain('"cross-lbl-1" -> "cross-lbl-2"');
+
+    // 4. Same-page distinct diagrams paired via `pairs` (`sameNode === false` skips duplicate edges
+    //    while pairing unique edge) and same-page self-morph (`sameNode === true`)!
+    const samePageUniqueVsDupTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "sp",
+          size: { width: 960, height: 540 },
+          nodes: [
+            {
+              id: "diag-a",
+              kind: "diagram",
+              astPath: "pages[0].root.c0",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "x", rect: RECT },
+                  { name: "y", rect: RECT },
+                  { name: "z", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "x",
+                    toAnchor: "y",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 1,
+                    fromAnchor: "x",
+                    toAnchor: "y",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 2,
+                    fromAnchor: "x",
+                    toAnchor: "z",
+                    labels: [{ index: 0, rect: RECT }],
+                  },
+                ],
+              },
+            },
+            {
+              id: "diag-b",
+              kind: "diagram",
+              astPath: "pages[0].root.c1",
+              rect: RECT,
+              detail: {
+                type: "diagram",
+                anchors: [
+                  { name: "x", rect: RECT },
+                  { name: "y", rect: RECT },
+                  { name: "z", rect: RECT },
+                ],
+                connectors: [
+                  {
+                    kind: "edge",
+                    index: 0,
+                    fromAnchor: "x",
+                    toAnchor: "y",
+                    labels: [{ index: 0, elementId: "b-dup-1", rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 1,
+                    fromAnchor: "x",
+                    toAnchor: "y",
+                    labels: [{ index: 0, elementId: "b-dup-2", rect: RECT }],
+                  },
+                  {
+                    kind: "edge",
+                    index: 2,
+                    fromAnchor: "x",
+                    toAnchor: "z",
+                    labels: [{ index: 0, elementId: "b-uniq", rect: RECT }],
+                  },
+                ],
+              },
+            },
+            { id: "b-dup-1", kind: "text", astPath: "pages[0].root.c2", rect: RECT },
+            { id: "b-dup-2", kind: "text", astPath: "pages[0].root.c3", rect: RECT },
+            { id: "b-uniq", kind: "text", astPath: "pages[0].root.c4", rect: RECT },
+            { id: "dummy-from-1", kind: "box", astPath: "pages[0].root.c5", rect: RECT },
+            { id: "dummy-from-2", kind: "box", astPath: "pages[0].root.c6", rect: RECT },
+            { id: "dummy-from-3", kind: "box", astPath: "pages[0].root.c7", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+    // Preempt Step 2 self-matches of `b-dup-1`, `b-dup-2`, `b-uniq` on `from` side only by pairing them
+    // away from `from` -> `dummy-from-*`, so on `to` side `b-dup-1`, `b-dup-2`, `b-uniq` are free for Step 3!
+    const samePageCrossRes = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "sp",
+            transition: {
+              type: "morph",
+              pairs: [
+                { from: "diag-a", to: "diag-b" },
+                { from: "b-dup-1", to: "dummy-from-1" },
+                { from: "b-dup-2", to: "dummy-from-2" },
+                { from: "b-uniq", to: "dummy-from-3" },
+              ],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "sp",
+            beats: [
+              {
+                durationSec: 1.0,
+                actions: [
+                  { effect: "reveal", target: target.node("b-dup-1") },
+                  { effect: "reveal", target: target.node("b-dup-2") },
+                  { effect: "reveal", target: target.node("b-uniq") },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: samePageUniqueVsDupTargets,
+      video: VIDEO_PRESETS["1080p"],
+    });
+    // Because `sameNode === false` for `diag-a -> diag-b`, duplicate edges `(x -> y)` MUST NOT pair
+    // `b-dup-1` or `b-dup-2`, while unique edge `(x -> z)` DOES pair `b-uniq`!
+    expect(
+      samePageCrossRes.diagnostics
+        .filter((d) => d.code === "MORPH_TARGET_HIDDEN_ON_ENTRY")
+        .map((d) => d.target),
+    ).toEqual(["b-uniq"]);
+  });
+
+  it("resolves multiline \\n selectors against real compiled Rust targets() and defers blank-multiline strings to UNKNOWN_TARGET", () => {
+    initNode();
+    const chartTheme = theme({
+      colors: {
+        bg: "#FFFFFF",
+        ink: "#111827",
+        muted: "#6B7280",
+        border: "#D1D5DB",
+        accent: "#0F766E",
+        accent2: "#2563EB",
+        neg: "#DC2626",
+      },
+      fonts: { sans: ["Instrument Sans"] },
+      textStyles: {
+        body: { fontRole: "sans", size: 9, weight: 400, leading: 12, color: "ink" },
+      },
+      chart: {
+        fontRole: "sans",
+        series: ["accent", "accent2", "neg"],
+        actualColor: "accent",
+        forecastColor: "accent2",
+        positiveColor: "accent",
+        negativeColor: "neg",
+        mutedBarColor: "muted",
+        axisColor: "ink",
+        gridColor: "border",
+        labelColor: "ink",
+        mutedLabelColor: "muted",
+        forecastZoneFill: "bg",
+        legendCardFill: "bg",
+        legendCardBorder: "border",
+        calloutFill: "bg",
+        referenceLineColor: "muted",
+        markerHaloColor: "bg",
+        compactThresholds: { narrowWidth: 160, shortHeight: 100 },
+        minPlotSize: { width: 60, height: 40 },
+        typography: {
+          regular: { tickSize: 7.5, axisLabelSize: 8, valueSize: 7.5, legendSize: 7.5 },
+          compact: { tickSize: 6.5, axisLabelSize: 7, valueSize: 6.5, legendSize: 6.5 },
+        },
+      },
+    });
+
+    const spec = document({
+      defaultPageSize: { width: 960, height: 540 },
+      themes: { light: chartTheme },
+      defaultTheme: "light",
+      pages: [
+        docPage(
+          { id: "ml-1", fill: "bg" },
+          box(
+            { padding: 12 },
+            grid({ columns: [fr(1), fr(1), fr(1)], rows: [fr(1), fr(1)], gap: 10 }, [
+              gridItem(
+                { col: 0, row: 0 },
+                chart(
+                  timelineBars({
+                    categories: ["Q1\n2026", "Q2\n2026"],
+                    values: [100, 140],
+                    marks: [callout({ categoryIndex: 1, value: 140, text: "Peak\nQuarter" })],
+                  }),
+                  { id: "c-bar" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 0 },
+                chart(
+                  groupedBars({
+                    categories: ["FY\n25", "FY\n26"],
+                    series: [barSeries("Core", [50, 70]), barSeries("Edge", [30, 40])],
+                  }),
+                  { id: "c-grp" },
+                ),
+              ),
+              gridItem(
+                { col: 2, row: 0 },
+                chart(
+                  stackedTimelineBars({
+                    categories: ["H1\n26", "H2\n26"],
+                    series: [barSeries("Base", [40, 50]), barSeries("Growth", [20, 35])],
+                  }),
+                  { id: "c-stk" },
+                ),
+              ),
+              gridItem(
+                { col: 0, row: 1 },
+                chart(
+                  pie({
+                    slices: [pieSlice("Cloud\nCore", 60), pieSlice("Edge\nAI", 40)],
+                  }),
+                  { id: "c-pie" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 1 },
+                chart(
+                  donut({
+                    slices: [pieSlice("SaaS\nARR", 70), pieSlice("Services\nRev", 30)],
+                  }),
+                  { id: "c-donut" },
+                ),
+              ),
+              gridItem(
+                { col: 2, row: 1 },
+                chart(
+                  varianceBridge({
+                    steps: [
+                      bridgeTotal("FY25\nBase", 100),
+                      bridgeDelta("Vol\nMix", 25),
+                      bridgeTotal("FY26\nEnd", 125),
+                    ],
+                  }),
+                  { id: "c-bridge" },
+                ),
+              ),
+            ]),
+          ),
+        ),
+        docPage(
+          { id: "ml-2", fill: "bg" },
+          box(
+            { padding: 12 },
+            grid({ columns: [fr(1), fr(1)], rows: [fr(1), fr(1)], gap: 10 }, [
+              gridItem(
+                { col: 0, row: 0 },
+                chart(
+                  footballField({
+                    ranges: [
+                      footballFieldRange("DCF\nRange", 40, 65),
+                      footballFieldRange("Comps\nRange", 45, 70),
+                    ],
+                  }),
+                  { id: "c-ff" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 0 },
+                chart(
+                  scatter({
+                    series: [
+                      scatterSeries("Peers", [
+                        { x: 10, y: 20, label: "Alpha\nCorp" },
+                        { x: 30, y: 45, label: "Beta\nInc" },
+                      ]),
+                    ],
+                  }),
+                  { id: "c-xy" },
+                ),
+              ),
+              gridItem(
+                { col: 0, row: 1 },
+                chart(
+                  treemap({
+                    items: [treemapItem("North\nAmerica", 65), treemapItem("EMEA\nCore", 35)],
+                  }),
+                  { id: "c-tm" },
+                ),
+              ),
+              gridItem(
+                { col: 1, row: 1 },
+                chart(
+                  sankey({
+                    stages: [
+                      sankeyStage([sankeyNode("rev", "Total\nRevenue")], {
+                        label: "Stage 1\nTop",
+                      }),
+                      sankeyStage([sankeyNode("gp", "Gross\nProfit")], {
+                        label: "Stage 2\nMargin",
+                      }),
+                    ],
+                    links: [sankeyLink("rev", "gp", 100)],
+                  }),
+                  { id: "c-sk" },
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ],
+    });
+
+    using compiled = compile(spec);
+    expect(compiled.hasErrors()).toBe(false);
+    const compiledTargets = compiled.targets();
+
+    const okRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "ml-1",
+            beats: [
+              {
+                durationSec: 1,
+                actions: [
+                  { effect: "highlight", target: target.bar("c-bar", "Q1\n2026") },
+                  { effect: "highlight", target: target.mark("c-bar", { label: "Peak\nQuarter" }) },
+                  {
+                    effect: "highlight",
+                    target: target.groupedBar("c-grp", { category: "FY\n25", series: "Core" }),
+                  },
+                  {
+                    effect: "highlight",
+                    target: target.stackedSegment("c-stk", {
+                      category: "H1\n26",
+                      series: "Growth",
+                    }),
+                  },
+                  { effect: "highlight", target: target.stackCategory("c-stk", "H2\n26") },
+                  { effect: "highlight", target: target.slice("c-pie", "Cloud\nCore") },
+                  { effect: "highlight", target: target.slice("c-donut", "SaaS\nARR") },
+                  { effect: "highlight", target: target.bridgeStep("c-bridge", "Vol\nMix") },
+                ],
+              },
+            ],
+          }),
+          scene({
+            pageId: "ml-2",
+            beats: [
+              {
+                durationSec: 1,
+                actions: [
+                  { effect: "highlight", target: target.range("c-ff", "DCF\nRange") },
+                  {
+                    effect: "highlight",
+                    target: target.xyPoint("c-xy", { series: "Peers", point: "Alpha\nCorp" }),
+                  },
+                  { effect: "highlight", target: target.tile("c-tm", "North\nAmerica") },
+                  { effect: "highlight", target: target.sankeyStage("c-sk", "Stage 1\nTop") },
+                  {
+                    effect: "highlight",
+                    target: target.sankeyNode("c-sk", { label: "Gross\nProfit" }),
+                  },
+                ],
+              },
+              {
+                durationSec: 1,
+                actions: [
+                  {
+                    effect: "highlight",
+                    target: target.sankeyPath("c-sk", [
+                      { label: "Total\nRevenue" },
+                      { label: "Gross\nProfit" },
+                    ]),
+                  },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      compiledTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(okRes.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+    // Blank-multiline strings pass builder validation and resolve cleanly to UNKNOWN_TARGET
+    const blankRes = resolveStoryboard(
+      storyboard({
+        scenes: [
+          scene({
+            pageId: "ml-1",
+            beats: [
+              {
+                durationSec: 1,
+                actions: [
+                  { effect: "highlight", target: target.bar("c-bar", "\n") },
+                  { effect: "highlight", target: target.mark("c-bar", { label: "  \n  " }) },
+                ],
+              },
+            ],
+          }),
+        ],
+      }),
+      compiledTargets,
+      VIDEO_PRESETS["1080p"],
+    );
+    expect(blankRes.diagnostics.map((d) => d.code)).toEqual(["UNKNOWN_TARGET", "UNKNOWN_TARGET"]);
   });
 });

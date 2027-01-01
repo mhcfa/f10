@@ -340,6 +340,17 @@ pub enum PortSide {
     Left,
 }
 
+impl PortSide {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Right => "right",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+        }
+    }
+}
+
 /// Endpoint port referencing a lexically scoped `box.anchor`, side, and optional `[0, 1]` ratio.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

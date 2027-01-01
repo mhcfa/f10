@@ -6,14 +6,13 @@ use std::cmp::{Ordering, Reverse};
 use crate::charts::legend::{FrameSpacing, ViewportDensity};
 use crate::charts::marks::{Aabb, scale_rgba_alpha};
 use crate::charts::multi_scenario_lines::{PavLabelInput, solve_pav_1d};
-use crate::charts::scales::normalize_f64_zero;
 use crate::charts::scene::{
     ChartError, ChartPrimitive, PathCommand, point_from_f64, pt_from_f64, pt_non_neg_from_f64,
     rect_center,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::ChartTheme;
-use crate::geometry::{Pt, Rect};
+use crate::geometry::{Pt, Rect, normalize_f64_zero};
 use crate::spec::{Rgba, SankeyLinkColorMode};
 
 use super::SankeyLinkInput;

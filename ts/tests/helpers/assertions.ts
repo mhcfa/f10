@@ -3,6 +3,59 @@ import { expect } from "vitest";
 import { F10Error, isF10Error } from "../../src/errors.js";
 import type { ErrorCode } from "../../src/errors.js";
 import type { DocumentSpec, NodeSpec } from "../../src/spec.js";
+import type { RenderUnit } from "../../src/video/timeline/types.js";
+
+export type FrameRenderUnit = Extract<RenderUnit, { readonly type: "frame" }>;
+
+export function assertFrameUnit(unit: RenderUnit | undefined, label?: string): FrameRenderUnit {
+  expect(unit?.type, label).toBe("frame");
+  if (unit?.type !== "frame") {
+    throw new Error(
+      label !== undefined
+        ? `expected frame render unit for ${label}, got ${String(unit?.type)}`
+        : `expected frame render unit, got ${String(unit?.type)}`,
+    );
+  }
+  return unit;
+}
+
+export function assertDefined<T>(value: T | undefined, label?: string): T {
+  expect(value, label).toBeDefined();
+  if (value === undefined) {
+    throw new Error(
+      label !== undefined ? `expected ${label} to be defined` : "expected value to be defined",
+    );
+  }
+  return value;
+}
+
+export function assertNonNullObject(value: unknown, label?: string): object {
+  expect(typeof value, label).toBe("object");
+  expect(value, label).not.toBeNull();
+  if (typeof value !== "object" || value === null) {
+    throw new Error(
+      label !== undefined
+        ? `expected non-null object for ${label}, got ${String(value)}`
+        : `expected non-null object, got ${String(value)}`,
+    );
+  }
+  return value;
+}
+
+export function assertChartNode(
+  node: NodeSpec | undefined,
+  label?: string,
+): Extract<NodeSpec, { readonly type: "chart" }> {
+  expect(node?.type, label).toBe("chart");
+  if (node?.type !== "chart") {
+    throw new Error(
+      label !== undefined
+        ? `expected chart node for ${label}, got ${String(node?.type)}`
+        : `expected chart node, got ${String(node?.type)}`,
+    );
+  }
+  return node;
+}
 
 export function baseDoc(root?: NodeSpec): DocumentSpec {
   return {

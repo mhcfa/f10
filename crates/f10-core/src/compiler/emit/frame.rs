@@ -2,9 +2,7 @@
 //! single-pass `FrameState` validation & lowering into dense lookup tables.
 
 #[cfg(any(feature = "raster", test))]
-use indexmap::IndexMap;
-#[cfg(all(any(feature = "raster", test), feature = "svg"))]
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 
 #[cfg(any(feature = "raster", test))]
@@ -18,6 +16,8 @@ use crate::compiler::bind::{BoundConnector, BoundDocument, BoundListItem, BoundN
 use crate::compiler::inspect::chart::sankey_node_stage_map;
 #[cfg(any(feature = "raster", test))]
 use crate::error::F10Error;
+#[cfg(any(feature = "raster", test))]
+use crate::geometry::Size;
 #[cfg(any(feature = "raster", test))]
 use crate::id::NodeId;
 #[cfg(all(any(feature = "raster", test), feature = "svg"))]
@@ -401,12 +401,28 @@ pub enum SlideDirection {
     Down,
 }
 
+/// Explicit 1:1 node pairing between `from_page` and `to_page` inside `TransitionKind::Morph`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MorphPair {
+    pub from: String,
+    pub to: String,
+}
+
 /// Cross-page transition mode supported by `RasterSession::render_transition`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum TransitionKind {
     Fade {},
-    Slide { direction: SlideDirection },
+    Slide {
+        direction: SlideDirection,
+    },
+    Morph {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pairs: Vec<MorphPair>,
+    },
 }
 
 /// Cross-page transition specification passed to `RasterSession::render_transition` / `render_transition_png`.
@@ -427,13 +443,15 @@ pub struct TransitionSpec {
 
 #[cfg(all(feature = "raster", feature = "svg"))]
 pub(crate) use validated::ValidatedSvgOverrides;
-#[cfg(any(feature = "raster", test))]
-pub(crate) use validated::validate_frame_state;
 #[cfg(feature = "raster")]
 pub(crate) use validated::{
-    ResolvedTarget, ValidatedChartOverrides, ValidatedDiagramOverrides, ValidatedEmphasisBox,
-    ValidatedEmphasisRegion, ValidatedFrameState, ValidatedSpotlight, ValidatedTableOverrides,
-    ValidatedTargetOverride,
+    CameraViewportMetrics, ResolvedTarget, ValidatedCamera, ValidatedChartOverrides,
+    ValidatedDiagramOverrides, ValidatedEmphasisBox, ValidatedEmphasisRegion, ValidatedFrameState,
+    ValidatedSpotlight, ValidatedTableOverrides, ValidatedTargetOverride,
+};
+#[cfg(any(feature = "raster", test))]
+pub(crate) use validated::{
+    ValidatedMorphOverrides, validate_frame_state, validate_morph_overrides,
 };
 
 #[cfg(any(feature = "raster", test))]
@@ -442,12 +460,182 @@ mod validated {
         BoundConnector, BoundDocument, BoundListItem, BoundNode, BoundTableRowKind,
         CAMERA_BOUNDS_EPS_PT, CAMERA_ZOOM_EPS, CameraSpec, ChartPart, ChartRenderSpec, ChartRole,
         ChartTarget, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle, F10Error,
-        FrameState, FrameTarget, IndexMap, MAX_CAMERA_ZOOM, NodeId, Rgba, SpotlightCutout,
-        SpotlightSpec, StrokeReveal, TableSection, TargetOverride, Transform2D, WipeReveal,
-        parse_hex_rgba, sankey_node_stage_map,
+        FrameState, FrameTarget, IndexMap, IndexSet, MAX_CAMERA_ZOOM, MorphPair, NodeId, Rgba,
+        Size, SpotlightCutout, SpotlightSpec, StrokeReveal, TableSection, TargetOverride,
+        Transform2D, WipeReveal, parse_hex_rgba, sankey_node_stage_map,
     };
     #[cfg(feature = "svg")]
-    use super::{DecodedImagePayload, IndexSet, index_svg_elements};
+    use super::{DecodedImagePayload, index_svg_elements};
+    use crate::geometry::{normalize_f32_zero, normalize_f64_zero};
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+    pub(crate) struct ValidatedMorphOverrides {
+        pub excluded_from: Vec<NodeId>,
+        pub excluded_to: Vec<NodeId>,
+        pub explicit_pairs: Vec<(NodeId, NodeId)>,
+    }
+
+    impl ValidatedMorphOverrides {
+        pub(crate) fn is_excluded_from(&self, node_id: NodeId) -> bool {
+            self.excluded_from.binary_search(&node_id).is_ok()
+        }
+
+        pub(crate) fn is_excluded_to(&self, node_id: NodeId) -> bool {
+            self.excluded_to.binary_search(&node_id).is_ok()
+        }
+    }
+
+    fn validate_morph_id(raw: &str, field_path: &str) -> Result<(), F10Error> {
+        if raw.is_empty() {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("{field_path} must not be empty"),
+            });
+        }
+        if raw.trim().is_empty() {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("{field_path} must not be whitespace-only"),
+            });
+        }
+        if raw.chars().any(char::is_control) {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("{field_path} contains forbidden control character"),
+            });
+        }
+        Ok(())
+    }
+
+    /// Validates and canonicalizes `TransitionKind::Morph` `exclude` / `pairs` overrides upfront.
+    pub(crate) fn validate_morph_overrides(
+        doc: &BoundDocument,
+        from_idx: usize,
+        to_idx: usize,
+        exclude: &[String],
+        pairs: &[MorphPair],
+    ) -> Result<ValidatedMorphOverrides, F10Error> {
+        // 1. Empty fast path: zero heap allocations on plain morph.
+        if exclude.is_empty() && pairs.is_empty() {
+            return Ok(ValidatedMorphOverrides::default());
+        }
+
+        // 2. Stage A (structural invariants).
+        let mut exclude_seen: IndexSet<&str> = IndexSet::with_capacity(exclude.len());
+        for (idx, raw) in exclude.iter().enumerate() {
+            validate_morph_id(raw, &format!("transition.kind.exclude[{idx}]"))?;
+            if !exclude_seen.insert(raw.as_str()) {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "duplicate morph exclude id `{raw}` at transition.kind.exclude[{idx}]"
+                    ),
+                });
+            }
+        }
+
+        let mut from_seen: IndexSet<&str> = IndexSet::with_capacity(pairs.len());
+        let mut to_seen: IndexSet<&str> = IndexSet::with_capacity(pairs.len());
+        for (idx, pair) in pairs.iter().enumerate() {
+            validate_morph_id(&pair.from, &format!("transition.kind.pairs[{idx}].from"))?;
+            validate_morph_id(&pair.to, &format!("transition.kind.pairs[{idx}].to"))?;
+            if exclude_seen.contains(pair.from.as_str()) {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "morph pair `from` id `{}` at transition.kind.pairs[{idx}].from cannot also appear in `exclude`",
+                        pair.from
+                    ),
+                });
+            }
+            if exclude_seen.contains(pair.to.as_str()) {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "morph pair `to` id `{}` at transition.kind.pairs[{idx}].to cannot also appear in `exclude`",
+                        pair.to
+                    ),
+                });
+            }
+            if !from_seen.insert(pair.from.as_str()) {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "duplicate morph pair `from` id `{}` at transition.kind.pairs[{idx}].from",
+                        pair.from
+                    ),
+                });
+            }
+            if !to_seen.insert(pair.to.as_str()) {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "duplicate morph pair `to` id `{}` at transition.kind.pairs[{idx}].to",
+                        pair.to
+                    ),
+                });
+            }
+        }
+
+        // 3. Stage B (page resolution & canonical `NodeId` sorting).
+        let Some(from_page) = doc.pages.get(from_idx) else {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("from page index {from_idx} out of bounds"),
+            });
+        };
+        let Some(to_page) = doc.pages.get(to_idx) else {
+            return Err(F10Error::InvalidFrameState {
+                reason: format!("to page index {to_idx} out of bounds"),
+            });
+        };
+
+        let mut excluded_from = Vec::new();
+        let mut excluded_to = Vec::new();
+        for (idx, raw) in exclude.iter().enumerate() {
+            let from_node = from_page.node_by_element_id.get(raw.as_str()).copied();
+            let to_node = to_page.node_by_element_id.get(raw.as_str()).copied();
+            if from_node.is_none() && to_node.is_none() {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "unknown morph exclude id `{raw}` at transition.kind.exclude[{idx}]: not found on page {} or page {}",
+                        from_idx + 1,
+                        to_idx + 1
+                    ),
+                });
+            }
+            if let Some(nid) = from_node {
+                excluded_from.push(nid);
+            }
+            if let Some(nid) = to_node {
+                excluded_to.push(nid);
+            }
+        }
+
+        let mut explicit_pairs = Vec::with_capacity(pairs.len());
+        for (idx, pair) in pairs.iter().enumerate() {
+            let Some(&from_node) = from_page.node_by_element_id.get(pair.from.as_str()) else {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "unknown morph pair `from` id `{}` on page {} at transition.kind.pairs[{idx}].from",
+                        pair.from,
+                        from_idx + 1
+                    ),
+                });
+            };
+            let Some(&to_node) = to_page.node_by_element_id.get(pair.to.as_str()) else {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "unknown morph pair `to` id `{}` on page {} at transition.kind.pairs[{idx}].to",
+                        pair.to,
+                        to_idx + 1
+                    ),
+                });
+            };
+            explicit_pairs.push((from_node, to_node));
+        }
+
+        excluded_from.sort_unstable();
+        excluded_to.sort_unstable();
+        explicit_pairs.sort_unstable();
+
+        Ok(ValidatedMorphOverrides {
+            excluded_from,
+            excluded_to,
+            explicit_pairs,
+        })
+    }
 
     #[derive(Debug, Clone, Default, PartialEq)]
     pub(crate) struct ValidatedTargetOverride {
@@ -593,6 +781,98 @@ mod validated {
     impl ValidatedSpotlight {
         pub(crate) fn is_resting_identity(&self) -> bool {
             self.opacity == 0.0 || self.dim_opacity == 1.0
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub(crate) struct CameraViewportMetrics {
+        pub page_w: f64,
+        pub page_h: f64,
+        pub vp_w: f64,
+        pub vp_h: f64,
+        pub rest_scale: f64,
+        pub vw_rest: f64,
+        pub vh_rest: f64,
+        pub rest_x0: f64,
+        pub rest_y0: f64,
+        pub rest_x1: f64,
+        pub rest_y1: f64,
+    }
+
+    impl CameraViewportMetrics {
+        pub(crate) fn from_page_and_viewport(
+            page_size: Size,
+            viewport_px: (f64, f64),
+        ) -> Result<Self, F10Error> {
+            let page_w = f64::from(page_size.width().get());
+            let page_h = f64::from(page_size.height().get());
+            if !page_w.is_finite() || !page_h.is_finite() || page_w <= 0.0 || page_h <= 0.0 {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!("invalid page dimensions ({page_w}pt x {page_h}pt) for camera"),
+                });
+            }
+
+            let (vp_w, vp_h) = viewport_px;
+            if !vp_w.is_finite() || !vp_h.is_finite() || vp_w <= 0.0 || vp_h <= 0.0 {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!("invalid camera viewport dimensions ({vp_w}px x {vp_h}px)"),
+                });
+            }
+
+            let scale_x = vp_w / page_w;
+            let scale_y = vp_h / page_h;
+            let rest_scale = scale_x.min(scale_y);
+            if !rest_scale.is_finite() || rest_scale <= 0.0 {
+                return Err(F10Error::InvalidFrameState {
+                    reason: format!(
+                        "invalid camera scale derived from page ({page_w}pt x {page_h}pt) and viewport ({vp_w}px x {vp_h}px)"
+                    ),
+                });
+            }
+            let vw_rest = if scale_x <= scale_y {
+                page_w
+            } else {
+                vp_w / rest_scale
+            };
+            let vh_rest = if scale_y <= scale_x {
+                page_h
+            } else {
+                vp_h / rest_scale
+            };
+            let rest_x0 = if scale_x <= scale_y {
+                0.0
+            } else {
+                normalize_f64_zero((page_w - vw_rest).min(0.0) * 0.5)
+            };
+            let rest_y0 = if scale_y <= scale_x {
+                0.0
+            } else {
+                normalize_f64_zero((page_h - vh_rest).min(0.0) * 0.5)
+            };
+            let rest_x1 = if scale_x <= scale_y {
+                page_w
+            } else {
+                page_w - rest_x0
+            };
+            let rest_y1 = if scale_y <= scale_x {
+                page_h
+            } else {
+                page_h - rest_y0
+            };
+
+            Ok(Self {
+                page_w,
+                page_h,
+                vp_w,
+                vp_h,
+                rest_scale,
+                vw_rest,
+                vh_rest,
+                rest_x0,
+                rest_y0,
+                rest_x1,
+                rest_y1,
+            })
         }
     }
 
@@ -895,20 +1175,7 @@ mod validated {
             });
         };
 
-        let page_w = f64::from(bound_page.size.width().get());
-        let page_h = f64::from(bound_page.size.height().get());
-        if !page_w.is_finite() || !page_h.is_finite() || page_w <= 0.0 || page_h <= 0.0 {
-            return Err(F10Error::InvalidFrameState {
-                reason: format!("invalid page dimensions ({page_w}pt x {page_h}pt) for camera"),
-            });
-        }
-
-        let (vp_w, vp_h) = viewport_px;
-        if !vp_w.is_finite() || !vp_h.is_finite() || vp_w <= 0.0 || vp_h <= 0.0 {
-            return Err(F10Error::InvalidFrameState {
-                reason: format!("invalid camera viewport dimensions ({vp_w}px x {vp_h}px)"),
-            });
-        }
+        let metrics = CameraViewportMetrics::from_page_and_viewport(bound_page.size, viewport_px)?;
 
         let rect = camera.rect;
         if !rect.x.is_finite()
@@ -929,62 +1196,34 @@ mod validated {
         let raw_w = f64::from(normalize_f32_zero(rect.width));
         let raw_h = f64::from(normalize_f32_zero(rect.height));
 
-        let scale_x = vp_w / page_w;
-        let scale_y = vp_h / page_h;
-        let rest_scale = scale_x.min(scale_y);
-        let vw_rest = if scale_x <= scale_y {
-            page_w
-        } else {
-            vp_w / rest_scale
-        };
-        let vh_rest = if scale_y <= scale_x {
-            page_h
-        } else {
-            vp_h / rest_scale
-        };
-        let rest_x0 = if scale_x <= scale_y {
-            0.0
-        } else {
-            normalize_f64_zero((page_w - vw_rest).min(0.0) * 0.5)
-        };
-        let rest_y0 = if scale_y <= scale_x {
-            0.0
-        } else {
-            normalize_f64_zero((page_h - vh_rest).min(0.0) * 0.5)
-        };
-        let rest_x1 = if scale_x <= scale_y {
-            page_w
-        } else {
-            page_w - rest_x0
-        };
-        let rest_y1 = if scale_y <= scale_x {
-            page_h
-        } else {
-            page_h - rest_y0
-        };
-
         if raw_w <= 0.0
             || raw_h <= 0.0
-            || rx < rest_x0 - CAMERA_BOUNDS_EPS_PT
-            || ry < rest_y0 - CAMERA_BOUNDS_EPS_PT
-            || rx + raw_w > rest_x1 + CAMERA_BOUNDS_EPS_PT
-            || ry + raw_h > rest_y1 + CAMERA_BOUNDS_EPS_PT
-            || rx >= page_w
+            || rx < metrics.rest_x0 - CAMERA_BOUNDS_EPS_PT
+            || ry < metrics.rest_y0 - CAMERA_BOUNDS_EPS_PT
+            || rx + raw_w > metrics.rest_x1 + CAMERA_BOUNDS_EPS_PT
+            || ry + raw_h > metrics.rest_y1 + CAMERA_BOUNDS_EPS_PT
+            || rx >= metrics.page_w
             || rx + raw_w <= 0.0
-            || ry >= page_h
+            || ry >= metrics.page_h
             || ry + raw_h <= 0.0
         {
             return Err(F10Error::InvalidFrameState {
                 reason: format!(
-                    "camera.rect ({rx}, {ry}, {raw_w}x{raw_h}) out of camera bounds ([{rest_x0}, {rest_x1}] x [{rest_y0}, {rest_y1}]) or disjoint from page ({page_w}x{page_h})"
+                    "camera.rect ({rx}, {ry}, {raw_w}x{raw_h}) out of camera bounds ([{}, {}] x [{}, {}]) or disjoint from page ({}x{})",
+                    metrics.rest_x0,
+                    metrics.rest_x1,
+                    metrics.rest_y0,
+                    metrics.rest_y1,
+                    metrics.page_w,
+                    metrics.page_h
                 ),
             });
         }
 
-        let rw = raw_w.min(vw_rest);
-        let rh = raw_h.min(vh_rest);
-        let eff_scale_raw = (vp_w / rw).min(vp_h / rh);
-        let zoom_raw = eff_scale_raw / rest_scale;
+        let rw = raw_w.min(metrics.vw_rest);
+        let rh = raw_h.min(metrics.vh_rest);
+        let eff_scale_raw = (metrics.vp_w / rw).min(metrics.vp_h / rh);
+        let zoom_raw = eff_scale_raw / metrics.rest_scale;
         if !zoom_raw.is_finite() || zoom_raw > MAX_CAMERA_ZOOM + CAMERA_ZOOM_EPS {
             return Err(F10Error::InvalidFrameState {
                 reason: format!("camera zoom ({zoom_raw}) must be finite and <= {MAX_CAMERA_ZOOM}"),
@@ -992,19 +1231,19 @@ mod validated {
         }
 
         let zoom = zoom_raw.clamp(1.0, MAX_CAMERA_ZOOM);
-        let eff_scale = rest_scale * zoom;
+        let eff_scale = metrics.rest_scale * zoom;
         let is_identity_view = zoom == 1.0;
-        let vw = vp_w / eff_scale;
-        let vh = vp_h / eff_scale;
+        let vw = metrics.vp_w / eff_scale;
+        let vh = metrics.vp_h / eff_scale;
         let cx = rx + raw_w * 0.5;
         let cy = ry + raw_h * 0.5;
         let (view_x, view_y) = if is_identity_view {
-            (rest_x0, rest_y0)
+            (metrics.rest_x0, metrics.rest_y0)
         } else {
-            let max_vx = (rest_x1 - vw).max(rest_x0);
-            let max_vy = (rest_y1 - vh).max(rest_y0);
-            let vx = normalize_f64_zero((cx - vw * 0.5).clamp(rest_x0, max_vx));
-            let vy = normalize_f64_zero((cy - vh * 0.5).clamp(rest_y0, max_vy));
+            let max_vx = (metrics.rest_x1 - vw).max(metrics.rest_x0);
+            let max_vy = (metrics.rest_y1 - vh).max(metrics.rest_y0);
+            let vx = normalize_f64_zero((cx - vw * 0.5).clamp(metrics.rest_x0, max_vx));
+            let vy = normalize_f64_zero((cy - vh * 0.5).clamp(metrics.rest_y0, max_vy));
             (vx, vy)
         };
 
@@ -2612,14 +2851,6 @@ mod validated {
         }
         count
     }
-
-    fn normalize_f32_zero(v: f32) -> f32 {
-        if v == 0.0 { 0.0 } else { v }
-    }
-
-    fn normalize_f64_zero(v: f64) -> f64 {
-        if v == 0.0 { 0.0 } else { v }
-    }
 }
 
 #[cfg(test)]
@@ -2631,9 +2862,10 @@ mod tests {
     use crate::compile;
     use crate::compiler::emit::frame::{
         CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
-        FrameState, FrameTarget, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal,
-        SvgDrawFillMode, SvgDrawOrder, TableSection, TargetOverride, Transform2D, TransformAnchor,
-        TransitionKind, TransitionSpec, WipeBounds, WipeReveal, validate_frame_state,
+        FrameState, FrameTarget, MorphPair, SlideDirection, SpotlightCutout, SpotlightSpec,
+        StrokeReveal, SvgDrawFillMode, SvgDrawOrder, TableSection, TargetOverride, Transform2D,
+        TransformAnchor, TransitionKind, TransitionSpec, ValidatedMorphOverrides, WipeBounds,
+        WipeReveal, validate_frame_state, validate_morph_overrides,
     };
     use crate::error::ErrorCode;
     use crate::fonts::FontSet;
@@ -2871,6 +3103,70 @@ mod tests {
         let tr_rt: TransitionSpec = serde_json::from_str(&tr_json).unwrap();
         assert_eq!(tr_rt, tr);
 
+        let morph_tr = TransitionSpec {
+            kind: TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: Vec::new(),
+            },
+            progress: 0.5,
+            from_state: Some(FrameState::default()),
+            to_state: None,
+        };
+        let morph_json = serde_json::to_string(&morph_tr).unwrap();
+        assert!(morph_json.contains(r#""kind":{"type":"morph"}"#));
+        let morph_rt: TransitionSpec = serde_json::from_str(&morph_json).unwrap();
+        assert_eq!(morph_rt, morph_tr);
+
+        // Empty exclude/pairs JSON arrays deserialize cleanly to empty vecs and re-serialize compactly.
+        let morph_empty_arrays: TransitionKind =
+            serde_json::from_str(r#"{"type":"morph","exclude":[],"pairs":[]}"#).unwrap();
+        assert_eq!(
+            morph_empty_arrays,
+            TransitionKind::Morph {
+                exclude: Vec::new(),
+                pairs: Vec::new(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&morph_empty_arrays).unwrap(),
+            r#"{"type":"morph"}"#
+        );
+
+        // Non-empty exclude and pairs round-trip cleanly in camelCase.
+        let morph_with_overrides = TransitionKind::Morph {
+            exclude: vec!["hdr".to_owned()],
+            pairs: vec![
+                MorphPair {
+                    from: "card-a".to_owned(),
+                    to: "card-b".to_owned(),
+                },
+                MorphPair {
+                    from: "rev-2024".to_owned(),
+                    to: "rev-2030".to_owned(),
+                },
+            ],
+        };
+        let overrides_json = serde_json::to_string(&morph_with_overrides).unwrap();
+        assert_eq!(
+            overrides_json,
+            r#"{"type":"morph","exclude":["hdr"],"pairs":[{"from":"card-a","to":"card-b"},{"from":"rev-2024","to":"rev-2030"}]}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<TransitionKind>(&overrides_json).unwrap(),
+            morph_with_overrides
+        );
+        assert!(
+            serde_json::from_value::<MorphPair>(json!({ "from": "a", "to": "b", "extra": 1 }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<TransitionKind>(json!({
+                "type": "morph",
+                "pairs": [{ "from": "a", "to": "b", "extra": true }]
+            }))
+            .is_err()
+        );
+
         // `deny_unknown_fields` on empty struct `{}` variants and removed fields (Scenario 1).
         assert!(
             serde_json::from_value::<ChartTarget>(json!({ "kind": "donutCenter", "extra": 1 }))
@@ -2886,6 +3182,10 @@ mod tests {
         );
         assert!(
             serde_json::from_value::<TransitionKind>(json!({ "type": "fade", "extra": 1 }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<TransitionKind>(json!({ "type": "morph", "extra": 1 }))
                 .is_err()
         );
         assert!(serde_json::from_value::<FrameState>(json!({ "extra": 1 })).is_err());
@@ -5425,5 +5725,299 @@ mod tests {
             .expect("resting parent strokeReveal (progress=1.0) + active child must be accepted");
             assert!(valid_resting_parent.has_active_overrides);
         }
+    }
+
+    #[test]
+    fn validate_morph_overrides_enforces_structural_resolution_and_canonical_order() {
+        let fonts = bundled_fonts();
+        let images = ImageAssets::new();
+        let spec = json!({
+            "defaultPageSize": { "width": 300.0, "height": 200.0 },
+            "themes": {
+                "light": {
+                    "colors": { "ink": "#111827" },
+                    "fonts": { "sans": ["Instrument Sans"] },
+                    "textStyles": {
+                        "body": {
+                            "fontRole": "sans",
+                            "size": 10.0,
+                            "weight": 400,
+                            "leading": 14.0,
+                            "color": "ink"
+                        }
+                    },
+                    "tableStyles": {}
+                }
+            },
+            "defaultTheme": "light",
+            "pages": [
+                {
+                    "type": "page",
+                    "id": "p1",
+                    "root": {
+                        "type": "stack",
+                        "children": [
+                            { "node": { "type": "box", "id": "hdr", "width": 40.0, "height": 20.0 } },
+                            { "node": { "type": "box", "id": "a", "width": 40.0, "height": 20.0 } },
+                            { "node": { "type": "box", "id": "b", "width": 40.0, "height": 20.0 } },
+                            { "node": { "type": "box", "id": "only-from", "width": 40.0, "height": 20.0 } }
+                        ]
+                    }
+                },
+                {
+                    "type": "page",
+                    "id": "p2",
+                    "root": {
+                        "type": "stack",
+                        "children": [
+                            { "node": { "type": "box", "id": "hdr", "width": 40.0, "height": 20.0 } },
+                            { "node": { "type": "box", "id": "b", "width": 40.0, "height": 20.0 } },
+                            { "node": { "type": "box", "id": "a", "width": 40.0, "height": 20.0 } },
+                            { "node": { "type": "box", "id": "only-to", "width": 40.0, "height": 20.0 } }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+        let doc = compiled.doc();
+
+        // 1. Empty fast path returns zero-capacity default.
+        let empty = validate_morph_overrides(doc, 0, 1, &[], &[]).unwrap();
+        assert_eq!(empty, ValidatedMorphOverrides::default());
+        assert_eq!(empty.excluded_from.capacity(), 0);
+        assert_eq!(empty.excluded_to.capacity(), 0);
+        assert_eq!(empty.explicit_pairs.capacity(), 0);
+
+        // 2. Valid one-sided and two-sided excludes + cross-ID / swap / self pairs canonicalize cleanly.
+        let valid_a = validate_morph_overrides(
+            doc,
+            0,
+            1,
+            &[
+                "only-to".to_owned(),
+                "hdr".to_owned(),
+                "only-from".to_owned(),
+            ],
+            &[
+                MorphPair {
+                    from: "b".to_owned(),
+                    to: "a".to_owned(),
+                },
+                MorphPair {
+                    from: "a".to_owned(),
+                    to: "b".to_owned(),
+                },
+            ],
+        )
+        .unwrap();
+        let valid_b = validate_morph_overrides(
+            doc,
+            0,
+            1,
+            &[
+                "hdr".to_owned(),
+                "only-from".to_owned(),
+                "only-to".to_owned(),
+            ],
+            &[
+                MorphPair {
+                    from: "a".to_owned(),
+                    to: "b".to_owned(),
+                },
+                MorphPair {
+                    from: "b".to_owned(),
+                    to: "a".to_owned(),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(valid_a, valid_b);
+        assert_eq!(valid_a.excluded_from.len(), 2);
+        assert_eq!(valid_a.excluded_to.len(), 2);
+        assert_eq!(valid_a.explicit_pairs.len(), 2);
+
+        let hdr_from = doc.pages[0].node_by_element_id["hdr"];
+        let only_from = doc.pages[0].node_by_element_id["only-from"];
+        let a_from = doc.pages[0].node_by_element_id["a"];
+        let hdr_to = doc.pages[1].node_by_element_id["hdr"];
+        let only_to = doc.pages[1].node_by_element_id["only-to"];
+        let b_to = doc.pages[1].node_by_element_id["b"];
+        assert!(valid_a.is_excluded_from(hdr_from));
+        assert!(valid_a.is_excluded_from(only_from));
+        assert!(!valid_a.is_excluded_from(a_from));
+        assert!(valid_a.is_excluded_to(hdr_to));
+        assert!(valid_a.is_excluded_to(only_to));
+        assert!(!valid_a.is_excluded_to(b_to));
+
+        // Idempotent self-pair and chain are valid.
+        let self_pair = validate_morph_overrides(
+            doc,
+            0,
+            1,
+            &[],
+            &[MorphPair {
+                from: "a".to_owned(),
+                to: "a".to_owned(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(self_pair.explicit_pairs.len(), 1);
+
+        let chain = validate_morph_overrides(
+            doc,
+            0,
+            1,
+            &[],
+            &[
+                MorphPair {
+                    from: "a".to_owned(),
+                    to: "b".to_owned(),
+                },
+                MorphPair {
+                    from: "b".to_owned(),
+                    to: "only-to".to_owned(),
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(chain.explicit_pairs.len(), 2);
+
+        // 3. Stage A & Stage B rejections all fail with InvalidFrameState.
+        let assert_invalid = |label: &str, f: usize, t: usize, ex: &[String], pr: &[MorphPair]| {
+            let err = validate_morph_overrides(doc, f, t, ex, pr)
+                .expect_err(&format!("expected InvalidFrameState for {label}"));
+            assert_eq!(err.code(), ErrorCode::InvalidFrameState, "{label}: {err}");
+        };
+
+        assert_invalid("empty exclude", 0, 1, &[String::new()], &[]);
+        assert_invalid("whitespace exclude", 0, 1, &["  \t ".to_owned()], &[]);
+        assert_invalid("control char exclude", 0, 1, &["a\nb".to_owned()], &[]);
+        assert_invalid(
+            "C1 control char exclude",
+            0,
+            1,
+            &["a\u{0085}b".to_owned()],
+            &[],
+        );
+        assert_invalid(
+            "duplicate exclude",
+            0,
+            1,
+            &["hdr".to_owned(), "hdr".to_owned()],
+            &[],
+        );
+        assert_invalid(
+            "empty pair.from",
+            0,
+            1,
+            &[],
+            &[MorphPair {
+                from: String::new(),
+                to: "a".to_owned(),
+            }],
+        );
+        assert_invalid(
+            "whitespace pair.to",
+            0,
+            1,
+            &[],
+            &[MorphPair {
+                from: "a".to_owned(),
+                to: "   ".to_owned(),
+            }],
+        );
+        assert_invalid(
+            "control char pair.from",
+            0,
+            1,
+            &[],
+            &[MorphPair {
+                from: "a\0".to_owned(),
+                to: "b".to_owned(),
+            }],
+        );
+        assert_invalid(
+            "exclude intersects pair.from",
+            0,
+            1,
+            &["a".to_owned()],
+            &[MorphPair {
+                from: "a".to_owned(),
+                to: "b".to_owned(),
+            }],
+        );
+        assert_invalid(
+            "exclude intersects pair.to",
+            0,
+            1,
+            &["b".to_owned()],
+            &[MorphPair {
+                from: "a".to_owned(),
+                to: "b".to_owned(),
+            }],
+        );
+        assert_invalid(
+            "duplicate pair.from",
+            0,
+            1,
+            &[],
+            &[
+                MorphPair {
+                    from: "a".to_owned(),
+                    to: "b".to_owned(),
+                },
+                MorphPair {
+                    from: "a".to_owned(),
+                    to: "only-to".to_owned(),
+                },
+            ],
+        );
+        assert_invalid(
+            "duplicate pair.to",
+            0,
+            1,
+            &[],
+            &[
+                MorphPair {
+                    from: "a".to_owned(),
+                    to: "b".to_owned(),
+                },
+                MorphPair {
+                    from: "only-from".to_owned(),
+                    to: "b".to_owned(),
+                },
+            ],
+        );
+        assert_invalid(
+            "exclude missing on both pages",
+            0,
+            1,
+            &["missing".to_owned()],
+            &[],
+        );
+        assert_invalid(
+            "pair.from missing on from_page",
+            0,
+            1,
+            &[],
+            &[MorphPair {
+                from: "only-to".to_owned(),
+                to: "b".to_owned(),
+            }],
+        );
+        assert_invalid(
+            "pair.to missing on to_page",
+            0,
+            1,
+            &[],
+            &[MorphPair {
+                from: "a".to_owned(),
+                to: "only-from".to_owned(),
+            }],
+        );
+        assert_invalid("from_idx out of bounds", 9, 1, &["hdr".to_owned()], &[]);
+        assert_invalid("to_idx out of bounds", 0, 9, &["hdr".to_owned()], &[]);
     }
 }

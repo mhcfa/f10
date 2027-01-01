@@ -9,9 +9,7 @@
 
 import { resolve } from "node:path";
 
-import type { DocumentSummary } from "../../audit.js";
 import type { DocumentInput } from "../../built.js";
-import type { Diagnostic } from "../../diagnostics.js";
 import { F10Error } from "../../errors.js";
 import { CompiledDocument, FontSet, ImageAssets, compileWithFileResolver } from "../../runtime.js";
 import type { CompileOptions } from "../../runtime.js";
@@ -19,38 +17,23 @@ import { assertPlainOptions, getOwnProperty, keysOf } from "../../validate.js";
 import { auditResolvedVideoTimeline } from "../../video/audit.js";
 import { normalizeStoryboardSpec } from "../../video/builders.js";
 import { resolveNormalizedStoryboard } from "../../video/resolver/index.js";
-import type {
-  CaptionCue,
-  StoryboardSpec,
-  VideoAuditReport,
-  VideoAuditThresholds,
-} from "../../video/spec.js";
+import type { StoryboardSpec, VideoAuditThresholds } from "../../video/spec.js";
 import { createNodeFontSourceResolver } from "../fonts.js";
 import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
 import { resolveNormalizedStoryboardBeatAudio } from "./beat-audio.js";
-import type { ResolvedStoryboardAudio } from "./beat-audio.js";
 import { materializeMusicConfig, resolveDerivedVideoConfig } from "./config.js";
 import { VideoError, isSignalAborted } from "./errors.js";
 import { assertMusicFileReadable } from "./music.js";
 import { assembleVideoCheckResult, validateSharedCheckRenderOptions } from "./preflight.js";
+import type { AbortSignalLike, VideoCheckResult } from "./types.js";
 
 export interface CheckVideoOptions {
   readonly fonts?: FontSet;
   readonly images?: ImageAssets;
   readonly baseDir?: string;
   readonly thresholds?: VideoAuditThresholds;
-  readonly signal?: AbortSignal;
-}
-
-export interface VideoCheckResult {
-  readonly hasErrors: boolean;
-  readonly spatialSummary: DocumentSummary;
-  readonly spatialDiagnostics: readonly Diagnostic[];
-  readonly captionCues?: readonly CaptionCue[];
-  readonly videoReport: VideoAuditReport;
-  readonly audio?: ResolvedStoryboardAudio;
-  readonly musicPath?: string;
+  readonly signal?: AbortSignalLike;
 }
 
 const CHECK_VIDEO_OPTION_KEYS = keysOf<CheckVideoOptions>({

@@ -35,6 +35,7 @@ const EXAMPLE_ZH_DIR = resolve(REPO_ROOT, "examples/meridian-grid-zh");
 const EXAMPLE_ZH_FONTS_DIR = resolve(EXAMPLE_ZH_DIR, "fonts");
 const EXAMPLE_ORBITAL_DIR = resolve(REPO_ROOT, "examples/orbital-keynote");
 const EXAMPLE_MOTION_DIR = resolve(REPO_ROOT, "examples/motion-showcase");
+const EXAMPLE_MORPH_DIR = resolve(REPO_ROOT, "examples/morph-showcase");
 const EXAMPLE_RPG_DIR = resolve(REPO_ROOT, "examples/rpg-character-sheet");
 const EXAMPLE_BOARDING_DIR = resolve(REPO_ROOT, "examples/boarding-pass");
 const EXAMPLE_MENUS_DIR = resolve(REPO_ROOT, "examples/restaurant-menus");
@@ -1908,7 +1909,7 @@ describe("examples/orbital-keynote E2E showcase", () => {
       return;
     }
 
-    expect(storyboard.scenes).toHaveLength(7);
+    expect(storyboard.scenes).toHaveLength(9);
 
     using compiled = compile(doc, { baseDir });
     expect(compiled.hasErrors()).toBe(false);
@@ -1941,9 +1942,13 @@ describe("examples/orbital-keynote E2E showcase", () => {
     const scene0 = tl.scenes[0];
     const scene3 = tl.scenes[3];
     const scene5 = tl.scenes[5];
+    const scene7 = tl.scenes[7];
+    const scene8 = tl.scenes[8];
     expect(scene0).toBeDefined();
     expect(scene3).toBeDefined();
     expect(scene5).toBeDefined();
+    expect(scene7).toBeDefined();
+    expect(scene8).toBeDefined();
     using session = openRasterSession(compiled, {
       size: { type: "canvas", width: 320, height: 180 },
     });
@@ -1991,6 +1996,30 @@ describe("examples/orbital-keynote E2E showcase", () => {
           expect(u.state.camera?.rect.y).toBeGreaterThan(150);
           session.renderFrame(u.page, u.state);
         }
+      }
+    }
+
+    if (scene7 !== undefined && scene8 !== undefined) {
+      expect(scene7.pageId).toBe("morph-overview");
+      expect(scene8.pageId).toBe("morph-detail");
+      expect(scene7.transition).toEqual({ type: "morph", durationSec: 0.7 });
+      expect(scene7.transitionFrames).toBe(Math.round(0.7 * 30));
+      const midFrameIdx = scene7.transitionStartFrame + Math.floor(scene7.transitionFrames / 2);
+      const midUnit = tl.stateAt(midFrameIdx);
+      expect(midUnit.type).toBe("transition");
+      if (midUnit.type === "transition") {
+        expect(midUnit.transition.kind).toEqual({ type: "morph" });
+        expect(midUnit.transition.progress).toBeGreaterThan(0);
+        expect(midUnit.transition.progress).toBeLessThan(1);
+        const fromRest = session.renderFrame(midUnit.fromPage);
+        const toRest = session.renderFrame(midUnit.toPage);
+        const midMorph = session.renderTransition(
+          midUnit.fromPage,
+          midUnit.toPage,
+          midUnit.transition,
+        );
+        expect(Buffer.from(midMorph.data).equals(Buffer.from(fromRest.data))).toBe(false);
+        expect(Buffer.from(midMorph.data).equals(Buffer.from(toRest.data))).toBe(false);
       }
     }
 
@@ -2135,4 +2164,194 @@ describe("examples/year-in-charts editorial chartbook", () => {
     expect(countMatches(slidesXml, /<p:grpSp>/g)).toBe(10);
     expect(slidesXml).toContain("<a:cubicBezTo>");
   }, 30_000);
+});
+
+describe("examples/morph-showcase E2E showcase", () => {
+  it("keeps all examples/morph-showcase/*.ts files self-contained on raw f10-engine", () => {
+    assertSelfContainedRawExampleDir(EXAMPLE_MORPH_DIR);
+  });
+
+  it("compiles, audits FFmpeg-free, verifies marquee morph transitions via WASM, and renders draft MP4 + sidecars cleanly", async () => {
+    const slidesPath = resolve(EXAMPLE_MORPH_DIR, "slides.ts");
+    const storyboardPath = resolve(EXAMPLE_MORPH_DIR, "storyboard.ts");
+    const { document: doc, baseDir } = await loadDocumentInput(slidesPath, {
+      cwd: REPO_ROOT,
+      readStdin: () => Promise.resolve(""),
+    });
+    const { storyboard } = await loadStoryboardInput(storyboardPath, {
+      cwd: REPO_ROOT,
+      readStdin: () => Promise.resolve(""),
+    });
+
+    expect(isBuiltDocument(doc)).toBe(true);
+    if (!isBuiltDocument(doc)) {
+      return;
+    }
+
+    expect(storyboard.scenes).toHaveLength(12);
+
+    using compiled = compile(doc, { baseDir });
+    expect(compiled.hasErrors()).toBe(false);
+    expect(compiled.diagnostics()).toEqual([]);
+
+    const checkResult = await checkVideo(compiled, storyboard, {
+      thresholds: { warnUnreferencedTargets: true },
+    });
+    expect(checkResult.hasErrors).toBe(false);
+    expect(checkResult.spatialDiagnostics).toEqual([]);
+    expect(checkResult.videoReport.errorCount).toBe(0);
+    expect(checkResult.videoReport.warningCount).toBe(0);
+    expect(checkResult.videoReport.unreferencedTargets).toEqual([]);
+    expect(checkResult.videoReport.video).toEqual({ widthPx: 1920, heightPx: 1080, fps: 30 });
+    expect(checkResult.captionCues).toHaveLength(13);
+
+    // Verify marquee morph midpoints across Specs 1–9 (theme/vector, live numeric ticking,
+    // closed-contour 1:1, explicit exclude/pairs, 1-to-N rect split + DualStyleLive total ticking,
+    // optical dolly camera + N-to-1 polar contour merge, 1-to-N polar contour split, cross-ID
+    // container pairing, and semantic diagram topology) render distinctly via WASM.
+    const tl = solveVideoTimeline({
+      storyboard,
+      targets: compiled.targets(),
+      video: checkResult.videoReport.video,
+    });
+    using session = openRasterSession(compiled, {
+      size: { type: "canvas", width: 320, height: 180 },
+    });
+
+    const marqueeMorphScenes: readonly {
+      readonly sceneIdx: number;
+      readonly fromPageId: string;
+      readonly expectFromCamera?: boolean;
+      readonly expectExclude?: readonly string[];
+      readonly expectPairs?: readonly { readonly from: string; readonly to: string }[];
+    }[] = [
+      { sceneIdx: 0, fromPageId: "cover" },
+      { sceneIdx: 1, fromPageId: "ranking-2024" },
+      { sceneIdx: 2, fromPageId: "ranking-2030" },
+      { sceneIdx: 3, fromPageId: "share-donut" },
+      { sceneIdx: 4, fromPageId: "cost-growth-bubble", expectExclude: ["slide-headline"] },
+      {
+        sceneIdx: 5,
+        fromPageId: "capex-totals",
+        expectPairs: [{ from: "capex-totals-chart", to: "capex-stacked-chart" }],
+      },
+      {
+        sceneIdx: 6,
+        fromPageId: "capex-stacked",
+        expectFromCamera: true,
+        expectPairs: [{ from: "capex-stacked-chart", to: "capex-donut-chart" }],
+      },
+      {
+        sceneIdx: 7,
+        fromPageId: "capex-region-donut",
+        expectPairs: [{ from: "capex-donut-chart", to: "capex-grouped-chart" }],
+      },
+      {
+        sceneIdx: 9,
+        fromPageId: "capex-treemap",
+        expectExclude: ["slide-headline"],
+      },
+      { sceneIdx: 10, fromPageId: "grid-legacy" },
+    ];
+
+    for (const check of marqueeMorphScenes) {
+      const solved = tl.scenes[check.sceneIdx];
+      expect(solved).toBeDefined();
+      if (solved === undefined) {
+        continue;
+      }
+      expect(solved.pageId).toBe(check.fromPageId);
+      expect(solved.transition.type).toBe("morph");
+      expect(solved.transitionFrames).toBeGreaterThan(0);
+
+      const midIdx = solved.transitionStartFrame + Math.floor(solved.transitionFrames / 2);
+      const midUnit = tl.stateAt(midIdx);
+      expect(midUnit.type).toBe("transition");
+      if (midUnit.type === "transition") {
+        expect(midUnit.transition.kind).toEqual({
+          type: "morph",
+          ...(check.expectExclude !== undefined ? { exclude: check.expectExclude } : {}),
+          ...(check.expectPairs !== undefined ? { pairs: check.expectPairs } : {}),
+        });
+        expect(midUnit.transition.progress).toBeGreaterThan(0);
+        expect(midUnit.transition.progress).toBeLessThan(1);
+        if (check.expectFromCamera === true) {
+          expect(midUnit.transition.fromState?.camera).toBeDefined();
+        }
+        const fromImg = session.renderFrame(midUnit.fromPage, midUnit.transition.fromState);
+        const toImg = session.renderFrame(midUnit.toPage, midUnit.transition.toState);
+        const midImg = session.renderTransition(
+          midUnit.fromPage,
+          midUnit.toPage,
+          midUnit.transition,
+        );
+        expect(Buffer.from(midImg.data).equals(Buffer.from(fromImg.data))).toBe(false);
+        expect(Buffer.from(midImg.data).equals(Buffer.from(toImg.data))).toBe(false);
+      }
+    }
+
+    // FFmpeg-free CLI `video check` passes with 0 errors and 0 warnings.
+    const cliCheck = runCli(["video", "check", slidesPath, storyboardPath, "-f", "json"], {
+      PATH: "",
+    });
+    expect(cliCheck.status, cliCheck.stderr).toBe(0);
+    expect(cliCheck.stderr).toBe("");
+    const cliCheckJson = expectRecord(JSON.parse(cliCheck.stdout), "morph video check JSON");
+    const cliVideo = expectRecord(cliCheckJson.video, "morph video check report");
+    expect(cliCheckJson.hasErrors).toBe(false);
+    expect(cliVideo.errorCount).toBe(0);
+    expect(cliVideo.warningCount).toBe(0);
+
+    // Static PDF & PPTX determinism from the exact same slides.
+    const outDir = makeTempDir();
+    const pdfPath = join(outDir, "morph-showcase.pdf");
+    const pptxPath = join(outDir, "morph-showcase.pptx");
+    const pdfRender = runCli(["render", slidesPath, "-o", pdfPath]);
+    const pptxRender = runCli(["render", slidesPath, "-o", pptxPath]);
+    expect(pdfRender.status, pdfRender.stderr).toBe(0);
+    expect(pptxRender.status, pptxRender.stderr).toBe(0);
+    expect(readFileSync(pdfPath).subarray(0, 8).toString("ascii")).toBe("%PDF-1.7");
+    assertValidPptxArchive(readFileSync(pptxPath), 12, { width: 960, height: 540 });
+
+    // CLI draft MP4 + .srt/.vtt render emits 1280x720 @ 15fps BT.709 H.264/AAC CFR +faststart.
+    const mp4Path = join(outDir, "morph-showcase.mp4");
+    const srtPath = join(outDir, "morph-showcase.srt");
+    const vttPath = join(outDir, "morph-showcase.vtt");
+    const cliRender = runCli([
+      "video",
+      "render",
+      slidesPath,
+      storyboardPath,
+      "--draft",
+      "-o",
+      mp4Path,
+      "--srt",
+      srtPath,
+      "--vtt",
+      vttPath,
+    ]);
+    expect(cliRender.status, cliRender.stderr).toBe(0);
+    expect(cliRender.stdout).toContain(`Rendered ${mp4Path}`);
+    expect(cliRender.stdout).toContain("1280x720 @ 15fps, draft");
+    expect(cliRender.stdout).toContain("warnings=0");
+    expect(cliRender.stdout).toContain(`SRT: ${srtPath} (13 cues)`);
+    expect(cliRender.stdout).toContain(`VTT: ${vttPath} (13 cues)`);
+
+    assertFaststartMoovBeforeMdat(mp4Path);
+    const probe = await probeMp4(mp4Path);
+    expect(probe.video.codecName).toBe("h264");
+    expect(probe.video.pixFmt).toBe("yuv420p");
+    expect(probe.video.width).toBe(1280);
+    expect(probe.video.height).toBe(720);
+    expect(probe.video.rFrameRate).toBe("15/1");
+    expect(probe.video.colorPrimaries).toBe("bt709");
+    expect(probe.video.colorTransfer).toBe("bt709");
+    expect(probe.video.colorSpace).toBe("bt709");
+    expect(probe.audio.codecName).toBe("aac");
+    expect(probe.audio.sampleRate).toBe(48_000);
+    expect(probe.audio.channels).toBe(2);
+
+    expect(readFileSync(srtPath, "utf8")).toContain("Clean electricity crosses");
+    expect(readFileSync(vttPath, "utf8")).toContain("WEBVTT");
+  }, 60_000);
 });

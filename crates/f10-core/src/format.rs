@@ -52,6 +52,21 @@ pub enum FormatError {
     PercentageOverflow,
 }
 
+/// Sign formatting mode shared between `format.rs` and Pass 3 `ChartNumericText`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum NumericSignMode {
+    Standard,
+    SignedDelta,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DecimalPrecision {
+    Unbounded,
+    Fixed(usize),
+    #[cfg(any(feature = "raster", test))]
+    MaxStripped(usize),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SignMode {
     MinusOnly,
@@ -250,6 +265,20 @@ impl ValueFormatSpec {
         positive_sign: PositiveSignPolicy,
         affix_mode: AffixMode,
     ) -> Result<String, FormatError> {
+        let precision = match self.decimals {
+            Some(prec) => DecimalPrecision::Fixed(prec),
+            None => DecimalPrecision::Unbounded,
+        };
+        self.format_with_precision(value, precision, positive_sign, affix_mode)
+    }
+
+    fn format_with_precision(
+        &self,
+        value: f64,
+        precision: DecimalPrecision,
+        positive_sign: PositiveSignPolicy,
+        affix_mode: AffixMode,
+    ) -> Result<String, FormatError> {
         if !value.is_finite() {
             return Err(FormatError::NonFiniteValue);
         }
@@ -265,7 +294,7 @@ impl ValueFormatSpec {
         };
         let (digits, is_zero) = format_abs_decimal(
             value.abs(),
-            self.decimals,
+            precision,
             exp_shift,
             self.grouping,
             SigFigNormalization::Excel15,
@@ -376,7 +405,7 @@ pub fn format_number(value: f64, spec: Option<&ValueFormatSpec>) -> Result<Strin
     }
     format_default(
         value,
-        None,
+        DecimalPrecision::Unbounded,
         GroupingMode::Thousands,
         PositiveSignPolicy::SpecDefault,
         SigFigNormalization::Excel15,
@@ -393,7 +422,7 @@ pub fn format_signed_delta(
     }
     format_default(
         value,
-        None,
+        DecimalPrecision::Unbounded,
         GroupingMode::Thousands,
         PositiveSignPolicy::ForcePlus,
         SigFigNormalization::Excel15,
@@ -407,16 +436,167 @@ pub(crate) fn format_fixed_grouped(value: f64, decimals: usize) -> Result<String
     }
     format_default(
         value,
-        Some(decimals),
+        DecimalPrecision::Fixed(decimals),
         GroupingMode::Thousands,
         PositiveSignPolicy::SpecDefault,
         SigFigNormalization::Exact,
     )
 }
 
+/// Shared crate-internal compact scientific formatter rounding half-away-from-zero at
+/// `10^-decimals` without clamping precision at `MAX_FORMAT_DECIMALS`.
+pub(crate) fn format_scientific_at_decimals(
+    value: f64,
+    decimals: usize,
+) -> Result<String, FormatError> {
+    if !value.is_finite() {
+        return Err(FormatError::NonFiniteValue);
+    }
+    let abs_val = value.abs();
+    if abs_val == 0.0 {
+        return Ok("0".to_owned());
+    }
+    let Some((mut digits, mut exp10)) = extract_scientific_digits(abs_val) else {
+        return Ok("0".to_owned());
+    };
+
+    let dec_i64 = i64::try_from(decimals).unwrap_or(i64::MAX);
+    let keep_signed = i64::from(exp10).saturating_add(dec_i64).saturating_add(1);
+    if keep_signed < 0 {
+        return Ok("0".to_owned());
+    }
+    if keep_signed == 0 {
+        if digits.first().copied().is_some_and(|d| d >= b'5') {
+            digits.clear();
+            digits.push(b'1');
+            exp10 = exp10.saturating_add(1);
+        } else {
+            return Ok("0".to_owned());
+        }
+    } else {
+        let keep = usize::try_from(keep_signed).unwrap_or(usize::MAX);
+        round_sig_figs_half_away(&mut digits, &mut exp10, keep);
+    }
+
+    let Some((&first, rest)) = digits.split_first() else {
+        return Ok("0".to_owned());
+    };
+    let mut out = String::with_capacity(digits.len() + 8);
+    if value < 0.0 {
+        out.push('-');
+    }
+    out.push(char::from(first));
+    if !rest.is_empty() {
+        out.push('.');
+        for &b in rest {
+            out.push(char::from(b));
+        }
+    }
+    out.push('e');
+    out.push_str(&exp10.to_string());
+    Ok(out)
+}
+
+/// Overflow-safe, endpoint-exact, `-0.0`-normalized `f64` linear interpolation for `p in [0, 1]`.
+#[cfg(any(feature = "raster", test))]
+pub(crate) fn lerp_numeric_f64(a: f64, b: f64, p: f64) -> f64 {
+    let norm = |v: f64| if v == 0.0 { 0.0 } else { v };
+    if p.is_nan() || p <= 0.0 || a == b {
+        return norm(a);
+    }
+    if p >= 1.0 {
+        return norm(b);
+    }
+    let lo = a.min(b);
+    let hi = a.max(b);
+    let raw = if (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0) {
+        a + (b - a) * p
+    } else {
+        a * (1.0 - p) + b * p
+    };
+    norm(raw.clamp(lo, hi))
+}
+
+/// Returns the displayed fractional decimal count of `value` under `spec` after validating
+/// finiteness and `FormatKind::Percent` `x100` overflow (`PercentageOverflow`):
+/// - `Some(spec)` with `spec.decimals == Some(prec)` -> `Ok(prec)`.
+/// - `None` or `decimals: None` -> exact decimal places after Excel15 normalization and `%` shift (`exp_shift = 2`).
+#[cfg(any(feature = "raster", test))]
+pub(crate) fn displayed_decimal_places(
+    value: f64,
+    spec: Option<&ValueFormatSpec>,
+) -> Result<usize, FormatError> {
+    if !value.is_finite() {
+        return Err(FormatError::NonFiniteValue);
+    }
+    let exp_shift = match spec {
+        Some(s) => match s.kind {
+            FormatKind::Percent => {
+                if !(value * 100.0).is_finite() {
+                    return Err(FormatError::PercentageOverflow);
+                }
+                2_i32
+            }
+            FormatKind::Default | FormatKind::Fixed | FormatKind::Integer => 0_i32,
+        },
+        None => 0_i32,
+    };
+    if let Some(prec) = spec.and_then(|s| s.decimals) {
+        return Ok(prec);
+    }
+    let abs_val = value.abs();
+    if abs_val == 0.0 {
+        return Ok(0);
+    }
+    let Some((mut digits, mut exp10)) = extract_scientific_digits(abs_val) else {
+        return Ok(0);
+    };
+    round_sig_figs_half_away(&mut digits, &mut exp10, EXCEL_SIG_FIGS);
+    exp10 = exp10.saturating_add(exp_shift);
+    if exp10 >= 0 {
+        let int_len = (exp10.unsigned_abs() as usize).saturating_add(1);
+        Ok(digits.len().saturating_sub(int_len))
+    } else {
+        let leading_frac_zeros = (exp10.unsigned_abs() as usize).saturating_sub(1);
+        Ok(leading_frac_zeros.saturating_add(digits.len()))
+    }
+}
+
+/// Formats `value` under `spec` and `sign_mode`:
+/// - When `spec` declares fixed precision (`decimals: Some(prec)`), preserves fixed `prec` decimals.
+/// - When `spec` is `None` or has `decimals: None`, rounds half-away-from-zero to at most
+///   `max_decimals` places (using saturating `i64`/`i32` conversions safe up to subnormal `5e-324`)
+///   with trailing zeros stripped, `"0"` zero digits, and unsigned post-rounding zero (`is_zero == true`).
+#[cfg(any(feature = "raster", test))]
+pub(crate) fn format_number_max_decimals(
+    value: f64,
+    spec: Option<&ValueFormatSpec>,
+    max_decimals: usize,
+    sign_mode: NumericSignMode,
+) -> Result<String, FormatError> {
+    let positive_sign = match sign_mode {
+        NumericSignMode::Standard => PositiveSignPolicy::SpecDefault,
+        NumericSignMode::SignedDelta => PositiveSignPolicy::ForcePlus,
+    };
+    if let Some(spec) = spec {
+        let precision = match spec.decimals {
+            Some(prec) => DecimalPrecision::Fixed(prec),
+            None => DecimalPrecision::MaxStripped(max_decimals),
+        };
+        return spec.format_with_precision(value, precision, positive_sign, AffixMode::Full);
+    }
+    format_default(
+        value,
+        DecimalPrecision::MaxStripped(max_decimals),
+        GroupingMode::Thousands,
+        positive_sign,
+        SigFigNormalization::Excel15,
+    )
+}
+
 fn format_default(
     value: f64,
-    decimals: Option<usize>,
+    precision: DecimalPrecision,
     grouping: GroupingMode,
     positive_sign: PositiveSignPolicy,
     normalization: SigFigNormalization,
@@ -424,7 +604,7 @@ fn format_default(
     if !value.is_finite() {
         return Err(FormatError::NonFiniteValue);
     }
-    let (digits, is_zero) = format_abs_decimal(value.abs(), decimals, 0, grouping, normalization);
+    let (digits, is_zero) = format_abs_decimal(value.abs(), precision, 0, grouping, normalization);
     if is_zero {
         return Ok(digits);
     }
@@ -448,17 +628,17 @@ fn format_default(
 
 fn format_abs_decimal(
     abs_val: f64,
-    decimals: Option<usize>,
+    precision: DecimalPrecision,
     exp_shift: i32,
     grouping: GroupingMode,
     normalization: SigFigNormalization,
 ) -> (String, bool) {
     if abs_val == 0.0 {
-        return (format_zero_digits(decimals), true);
+        return (format_zero_digits(precision), true);
     }
 
     let Some((mut digits, mut exp10)) = extract_scientific_digits(abs_val) else {
-        return (format_zero_digits(decimals), true);
+        return (format_zero_digits(precision), true);
     };
 
     match normalization {
@@ -470,18 +650,29 @@ fn format_abs_decimal(
 
     exp10 = exp10.saturating_add(exp_shift);
 
-    if let Some(prec) = decimals {
-        let keep_signed = i64::from(exp10) + (prec as i64) + 1;
+    let round_prec = match precision {
+        DecimalPrecision::Unbounded => None,
+        DecimalPrecision::Fixed(prec) => Some(prec),
+        #[cfg(any(feature = "raster", test))]
+        DecimalPrecision::MaxStripped(prec) => Some(prec),
+    };
+
+    if let Some(prec) = round_prec {
+        let prec_i64 = i64::try_from(prec).unwrap_or(i64::MAX);
+        let keep_signed = i64::from(exp10).saturating_add(prec_i64).saturating_add(1);
         if keep_signed < 0 {
-            return (format_zero_digits(Some(prec)), true);
+            return (format_zero_digits(precision), true);
         }
         if keep_signed == 0 {
             if digits.first().copied().is_some_and(|d| d >= b'5') {
                 digits.clear();
                 digits.push(b'1');
-                exp10 = -(prec as i32);
+                exp10 = i32::try_from(prec)
+                    .ok()
+                    .and_then(i32::checked_neg)
+                    .unwrap_or(i32::MIN);
             } else {
-                return (format_zero_digits(Some(prec)), true);
+                return (format_zero_digits(precision), true);
             }
         } else {
             let keep = usize::try_from(keep_signed).unwrap_or(usize::MAX);
@@ -489,13 +680,15 @@ fn format_abs_decimal(
         }
     }
 
-    (render_decimal(&digits, exp10, decimals, grouping), false)
+    (render_decimal(&digits, exp10, precision, grouping), false)
 }
 
-fn format_zero_digits(decimals: Option<usize>) -> String {
-    match decimals {
-        None | Some(0) => "0".to_owned(),
-        Some(prec) => {
+fn format_zero_digits(precision: DecimalPrecision) -> String {
+    match precision {
+        DecimalPrecision::Unbounded | DecimalPrecision::Fixed(0) => "0".to_owned(),
+        #[cfg(any(feature = "raster", test))]
+        DecimalPrecision::MaxStripped(_) => "0".to_owned(),
+        DecimalPrecision::Fixed(prec) => {
             let mut out = String::with_capacity(2 + prec);
             out.push_str("0.");
             for _ in 0..prec {
@@ -559,9 +752,15 @@ fn round_sig_figs_half_away(digits: &mut Vec<u8>, exp10: &mut i32, keep: usize) 
 fn render_decimal(
     digits: &[u8],
     exp10: i32,
-    decimals: Option<usize>,
+    precision: DecimalPrecision,
     grouping: GroupingMode,
 ) -> String {
+    let fixed_decimals = match precision {
+        DecimalPrecision::Fixed(prec) => Some(prec),
+        DecimalPrecision::Unbounded => None,
+        #[cfg(any(feature = "raster", test))]
+        DecimalPrecision::MaxStripped(_) => None,
+    };
     if exp10 >= 0 {
         let int_len = (exp10.unsigned_abs() as usize) + 1;
         let comma_count = match grouping {
@@ -569,7 +768,7 @@ fn render_decimal(
             GroupingMode::Thousands => int_len.saturating_sub(1) / 3,
         };
         if let Some((int_bytes, frac_bytes)) = digits.split_at_checked(int_len) {
-            let frac_len = match decimals {
+            let frac_len = match fixed_decimals {
                 None => frac_bytes.len(),
                 Some(prec) => prec,
             };
@@ -588,7 +787,7 @@ fn render_decimal(
             out
         } else {
             let trailing_int_zeros = int_len.saturating_sub(digits.len());
-            let frac_zeros = decimals.unwrap_or(0);
+            let frac_zeros = fixed_decimals.unwrap_or(0);
             let cap = int_len + comma_count + if frac_zeros > 0 { 1 + frac_zeros } else { 0 };
             let mut out = String::with_capacity(cap);
             push_integer_digits(&mut out, digits, trailing_int_zeros, grouping);
@@ -603,7 +802,7 @@ fn render_decimal(
     } else {
         let leading_frac_zeros = (exp10.unsigned_abs() as usize).saturating_sub(1);
         let written_frac = leading_frac_zeros + digits.len();
-        let target_frac = decimals.unwrap_or(written_frac);
+        let target_frac = fixed_decimals.unwrap_or(written_frac);
         if target_frac == 0 {
             return "0".to_owned();
         }
@@ -705,8 +904,9 @@ fn split_currency_prefix(prefix: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use crate::format::{
-        FormatError, MAX_FORMAT_DECIMALS, UNICODE_SC_RANGES, ValueFormatSpec, format_fixed_grouped,
-        format_number, format_signed_delta, is_currency_symbol,
+        FormatError, MAX_FORMAT_DECIMALS, NumericSignMode, UNICODE_SC_RANGES, ValueFormatSpec,
+        displayed_decimal_places, format_fixed_grouped, format_number, format_number_max_decimals,
+        format_signed_delta, is_currency_symbol, lerp_numeric_f64,
     };
 
     #[test]
@@ -1204,6 +1404,381 @@ mod tests {
             );
             assert_eq!(
                 pct_1.format_bare(non_finite).unwrap_err(),
+                FormatError::NonFiniteValue
+            );
+        }
+    }
+
+    #[test]
+    fn lerp_numeric_f64_is_endpoint_exact_monotonic_zero_normalized_and_overflow_safe() {
+        // Endpoint and boundary exactness (including p <= 0, p >= 1, NaN, a == b, -0.0).
+        assert_eq!(lerp_numeric_f64(10.0, 20.0, 0.0), 10.0);
+        assert_eq!(lerp_numeric_f64(10.0, 20.0, -0.5), 10.0);
+        assert_eq!(lerp_numeric_f64(10.0, 20.0, f64::NAN), 10.0);
+        assert_eq!(lerp_numeric_f64(10.0, 20.0, 1.0), 20.0);
+        assert_eq!(lerp_numeric_f64(10.0, 20.0, 1.5), 20.0);
+        assert_eq!(lerp_numeric_f64(42.5, 42.5, 0.37), 42.5);
+        assert_eq!(
+            lerp_numeric_f64(-0.0, 10.0, 0.0).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            lerp_numeric_f64(10.0, -0.0, 1.0).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            lerp_numeric_f64(-0.0, 0.0, 0.5).to_bits(),
+            0.0_f64.to_bits()
+        );
+
+        // Opposite-sign extreme values never overflow `b - a`.
+        let mid_extreme = lerp_numeric_f64(-1e308, 1e308, 0.5);
+        assert!(mid_extreme.is_finite());
+        assert_eq!(mid_extreme.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(lerp_numeric_f64(-1e308, 1e308, 0.25), -5e307);
+        assert_eq!(lerp_numeric_f64(-1e308, 1e308, 0.75), 5e307);
+        assert_eq!(
+            lerp_numeric_f64(-f64::MAX, f64::MAX, 0.5).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(lerp_numeric_f64(0.0, 1e308, 0.5), 5e307);
+        assert_eq!(lerp_numeric_f64(-1e308, 0.0, 0.5), -5e307);
+
+        // Monotonicity across fine steps for both same-sign and opposite-sign intervals.
+        for (a, b) in [
+            (10.0, 25.0),
+            (-40.0, 60.0),
+            (200.0, 50.0),
+            (-1e308, 1e308),
+            (1e307, f64::MAX),
+        ] {
+            let mut prev = lerp_numeric_f64(a, b, 0.0);
+            for step in 1..=100 {
+                let p = f64::from(step) / 100.0;
+                let cur = lerp_numeric_f64(a, b, p);
+                assert!(cur.is_finite());
+                if a <= b {
+                    assert!(
+                        cur >= prev,
+                        "non-monotonic ascending at p={p}: {prev} -> {cur}"
+                    );
+                } else {
+                    assert!(
+                        cur <= prev,
+                        "non-monotonic descending at p={p}: {prev} -> {cur}"
+                    );
+                }
+                prev = cur;
+            }
+            assert_eq!(prev, b);
+        }
+    }
+
+    #[test]
+    fn displayed_decimal_places_handles_fixed_unbounded_percent_excel15_subnormal_and_errors() {
+        let fixed_2 = ValueFormatSpec::parse("${:,.2f}M").unwrap();
+        let int_spec = ValueFormatSpec::parse("{:,d}").unwrap();
+        let pct_fixed = ValueFormatSpec::parse("{:.1%}").unwrap();
+        let pct_unbounded = ValueFormatSpec::parse("{:%}").unwrap();
+        let bare = ValueFormatSpec::parse("{:}").unwrap();
+
+        // Explicit precision returns prec after validating finiteness and percent overflow.
+        assert_eq!(displayed_decimal_places(10.0, Some(&fixed_2)).unwrap(), 2);
+        assert_eq!(displayed_decimal_places(10.75, Some(&int_spec)).unwrap(), 0);
+        assert_eq!(displayed_decimal_places(0.25, Some(&pct_fixed)).unwrap(), 1);
+        assert_eq!(
+            displayed_decimal_places(1e307, Some(&pct_fixed)).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+        assert_eq!(
+            displayed_decimal_places(1e307, Some(&pct_unbounded)).unwrap_err(),
+            FormatError::PercentageOverflow
+        );
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                displayed_decimal_places(bad, None).unwrap_err(),
+                FormatError::NonFiniteValue
+            );
+            assert_eq!(
+                displayed_decimal_places(bad, Some(&fixed_2)).unwrap_err(),
+                FormatError::NonFiniteValue
+            );
+        }
+
+        // Omitted precision / None.
+        assert_eq!(displayed_decimal_places(0.0, None).unwrap(), 0);
+        assert_eq!(displayed_decimal_places(-0.0, None).unwrap(), 0);
+        assert_eq!(displayed_decimal_places(10.0, None).unwrap(), 0);
+        assert_eq!(displayed_decimal_places(12.5, None).unwrap(), 1);
+        assert_eq!(displayed_decimal_places(12.5, Some(&bare)).unwrap(), 1);
+        assert_eq!(displayed_decimal_places(0.0025, None).unwrap(), 4);
+        // Excel15 normalization before percent exp_shift = 2.
+        assert_eq!(displayed_decimal_places(0.1 + 0.2, None).unwrap(), 1);
+        assert_eq!(
+            displayed_decimal_places(0.1 + 0.2, Some(&pct_unbounded)).unwrap(),
+            0
+        );
+        assert_eq!(
+            displayed_decimal_places(0.14, Some(&pct_unbounded)).unwrap(),
+            0
+        );
+        assert_eq!(
+            displayed_decimal_places(0.145, Some(&pct_unbounded)).unwrap(),
+            1
+        );
+        assert_eq!(
+            displayed_decimal_places(0.0014, Some(&pct_unbounded)).unwrap(),
+            2
+        );
+        // Subnormal 5e-324.
+        assert_eq!(displayed_decimal_places(5e-324, None).unwrap(), 324);
+    }
+
+    #[test]
+    fn format_number_max_decimals_caps_strips_zeros_preserves_fixed_and_normalizes_zero() {
+        // Omitted format (None): 10 -> 25 at p = 0.30548 (raw 14.5822) caps at 0 decimals -> "15".
+        let v_mid = lerp_numeric_f64(10.0, 25.0, 0.30548);
+        assert_eq!(
+            format_number_max_decimals(v_mid, None, 0, NumericSignMode::Standard).unwrap(),
+            "15"
+        );
+        // Mixed precision 10 -> 12.5 caps at 1 decimal and strips trailing zero ("11", not "11.0").
+        assert_eq!(
+            format_number_max_decimals(11.0, None, 1, NumericSignMode::Standard).unwrap(),
+            "11"
+        );
+        assert_eq!(
+            format_number_max_decimals(11.04, None, 1, NumericSignMode::Standard).unwrap(),
+            "11"
+        );
+        assert_eq!(
+            format_number_max_decimals(11.05, None, 1, NumericSignMode::Standard).unwrap(),
+            "11.1"
+        );
+        assert_eq!(
+            format_number_max_decimals(11.96, None, 1, NumericSignMode::Standard).unwrap(),
+            "12"
+        );
+        assert_eq!(
+            format_number_max_decimals(999.96, None, 1, NumericSignMode::Standard).unwrap(),
+            "1,000"
+        );
+
+        // Post-rounding unsigned zero suppresses '-', '+', and accounting parens.
+        assert_eq!(
+            format_number_max_decimals(-0.004, None, 1, NumericSignMode::Standard).unwrap(),
+            "0"
+        );
+        assert_eq!(
+            format_number_max_decimals(-0.04, None, 1, NumericSignMode::SignedDelta).unwrap(),
+            "0"
+        );
+        assert_eq!(
+            format_number_max_decimals(0.04, None, 1, NumericSignMode::SignedDelta).unwrap(),
+            "0"
+        );
+        assert_eq!(
+            format_number_max_decimals(-0.05, None, 1, NumericSignMode::Standard).unwrap(),
+            "-0.1"
+        );
+        assert_eq!(
+            format_number_max_decimals(0.05, None, 1, NumericSignMode::SignedDelta).unwrap(),
+            "+0.1"
+        );
+
+        // Omitted-precision percent `{:%}`: 0.14 -> 0.29 at p = 0.30548 -> "19%".
+        let pct_unbounded = ValueFormatSpec::parse("{:%}").unwrap();
+        let p_mid = lerp_numeric_f64(0.14, 0.29, 0.30548);
+        assert_eq!(
+            format_number_max_decimals(p_mid, Some(&pct_unbounded), 0, NumericSignMode::Standard)
+                .unwrap(),
+            "19%"
+        );
+        assert_eq!(
+            format_number_max_decimals(-0.004, Some(&pct_unbounded), 0, NumericSignMode::Standard)
+                .unwrap(),
+            "0%"
+        );
+
+        // Omitted-precision specs `{:}`, `{:,}`, `{:f}`, `${:,}M`, `${:+,}M`, `${:(,}M`.
+        let bare = ValueFormatSpec::parse("{:}").unwrap();
+        assert_eq!(
+            format_number_max_decimals(1234.56, Some(&bare), 1, NumericSignMode::Standard).unwrap(),
+            "1234.6"
+        );
+        let grouped = ValueFormatSpec::parse("{:,}").unwrap();
+        assert_eq!(
+            format_number_max_decimals(1234.04, Some(&grouped), 1, NumericSignMode::Standard)
+                .unwrap(),
+            "1,234"
+        );
+        let fixed_bare = ValueFormatSpec::parse("{:f}").unwrap();
+        assert_eq!(
+            format_number_max_decimals(12.345, Some(&fixed_bare), 2, NumericSignMode::Standard)
+                .unwrap(),
+            "12.35"
+        );
+        let usd_unbounded = ValueFormatSpec::parse("${:,}M").unwrap();
+        assert_eq!(
+            format_number_max_decimals(-0.4, Some(&usd_unbounded), 0, NumericSignMode::SignedDelta)
+                .unwrap(),
+            "$0M"
+        );
+        assert_eq!(
+            format_number_max_decimals(10.0, Some(&usd_unbounded), 0, NumericSignMode::SignedDelta)
+                .unwrap(),
+            "+$10M"
+        );
+        let usd_plus = ValueFormatSpec::parse("${:+,}M").unwrap();
+        assert_eq!(
+            format_number_max_decimals(0.004, Some(&usd_plus), 1, NumericSignMode::Standard)
+                .unwrap(),
+            "$0M"
+        );
+        let usd_acct = ValueFormatSpec::parse("${:(,}M").unwrap();
+        assert_eq!(
+            format_number_max_decimals(-0.4, Some(&usd_acct), 0, NumericSignMode::SignedDelta)
+                .unwrap(),
+            "$0M"
+        );
+        assert_eq!(
+            format_number_max_decimals(-12.4, Some(&usd_acct), 0, NumericSignMode::SignedDelta)
+                .unwrap(),
+            "($12M)"
+        );
+
+        // Explicit-precision specs preserve fixed trailing zeros regardless of `max_decimals`.
+        let usd_fixed_1 = ValueFormatSpec::parse("${:,.1f}M").unwrap();
+        assert_eq!(
+            format_number_max_decimals(10.0, Some(&usd_fixed_1), 0, NumericSignMode::Standard)
+                .unwrap(),
+            "$10.0M"
+        );
+        assert_eq!(
+            format_number_max_decimals(-0.04, Some(&usd_fixed_1), 0, NumericSignMode::SignedDelta)
+                .unwrap(),
+            "$0.0M"
+        );
+        let int_spec = ValueFormatSpec::parse("{:,d}").unwrap();
+        assert_eq!(
+            format_number_max_decimals(12.6, Some(&int_spec), 4, NumericSignMode::Standard)
+                .unwrap(),
+            "13"
+        );
+
+        // Subnormal 5e-324 and saturating prec conversions never panic or underflow.
+        assert_eq!(
+            format_number_max_decimals(5e-324, None, 324, NumericSignMode::Standard).unwrap(),
+            format!("0.{}5", "0".repeat(323))
+        );
+        assert_eq!(
+            format_number_max_decimals(5e-324, None, 323, NumericSignMode::Standard).unwrap(),
+            format!("0.{}1", "0".repeat(322))
+        );
+        assert_eq!(
+            format_number_max_decimals(5e-324, None, 322, NumericSignMode::Standard).unwrap(),
+            "0"
+        );
+        assert_eq!(
+            format_number_max_decimals(1.25, None, usize::MAX, NumericSignMode::Standard).unwrap(),
+            "1.25"
+        );
+    }
+
+    #[test]
+    fn phase2_format_scientific_at_decimals_handles_zero_rounding_carry_subnormal_and_non_finite() {
+        use super::format_scientific_at_decimals;
+        // Zero and -0.0 format identically as "0".
+        assert_eq!(format_scientific_at_decimals(0.0, 106).unwrap(), "0");
+        assert_eq!(format_scientific_at_decimals(-0.0, 106).unwrap(), "0");
+
+        // Sub-1e-100 compact values with trailing fractional zero stripping.
+        assert_eq!(
+            format_scientific_at_decimals(5e-106, 106).unwrap(),
+            "5e-106"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(1e-105, 106).unwrap(),
+            "1e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(1.5e-105, 106).unwrap(),
+            "1.5e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(-1.5e-105, 106).unwrap(),
+            "-1.5e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(1.0000005e-105, 112).unwrap(),
+            "1.0000005e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(1.0000005e-105, 111).unwrap(),
+            "1.000001e-105"
+        );
+
+        // Half-away-from-zero rounding at `keep_signed == 0` and post-rounding zero normalization.
+        assert_eq!(
+            format_scientific_at_decimals(5e-106, 105).unwrap(),
+            "1e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(-5e-106, 105).unwrap(),
+            "-1e-105"
+        );
+        assert_eq!(format_scientific_at_decimals(4e-106, 105).unwrap(), "0");
+        assert_eq!(format_scientific_at_decimals(-4e-106, 105).unwrap(), "0");
+        assert_eq!(
+            format_scientific_at_decimals(1.25e-105, 106).unwrap(),
+            "1.3e-105"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(-1.25e-105, 106).unwrap(),
+            "-1.3e-105"
+        );
+
+        // All-9 carry increments exponent cleanly.
+        assert_eq!(
+            format_scientific_at_decimals(9.99e-105, 106).unwrap(),
+            "1e-104"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(-9.995e-105, 107).unwrap(),
+            "-1e-104"
+        );
+
+        // Subnormal 5e-324 without 100-decimal clamping.
+        assert_eq!(
+            format_scientific_at_decimals(5e-324, 324).unwrap(),
+            "5e-324"
+        );
+        assert_eq!(
+            format_scientific_at_decimals(5e-324, 323).unwrap(),
+            "1e-323"
+        );
+        assert_eq!(format_scientific_at_decimals(5e-324, 322).unwrap(), "0");
+        assert_eq!(format_scientific_at_decimals(-5e-324, 322).unwrap(), "0");
+
+        // Non-negative exponents (`exp10 >= 0`) include `e0` / `eN` without `+`.
+        assert_eq!(format_scientific_at_decimals(1.9, 18).unwrap(), "1.9e0");
+        assert_eq!(format_scientific_at_decimals(-1.9, 18).unwrap(), "-1.9e0");
+        assert_eq!(format_scientific_at_decimals(100.0, 20).unwrap(), "1e2");
+        assert_eq!(
+            format_scientific_at_decimals(1234.5, 20).unwrap(),
+            "1.2345e3"
+        );
+
+        // Huge decimals budget never panics or overflows.
+        assert_eq!(
+            format_scientific_at_decimals(5e-106, usize::MAX).unwrap(),
+            "5e-106"
+        );
+
+        // Non-finite inputs return `NonFiniteValue`.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                format_scientific_at_decimals(bad, 20).unwrap_err(),
                 FormatError::NonFiniteValue
             );
         }

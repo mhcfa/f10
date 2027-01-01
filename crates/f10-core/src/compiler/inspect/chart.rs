@@ -24,7 +24,6 @@ pub(crate) struct PreShapedChartText {
     pub(crate) shaped: ShapedParagraph,
     pub(crate) local_baseline_y: f64,
     pub(crate) start_x_offset: f64,
-    #[cfg(feature = "raster")]
     pub(crate) first_baseline: f64,
 }
 
@@ -173,7 +172,7 @@ fn collect_preshaped_texts(
     }
 }
 
-fn preshape_single_chart_text(
+pub(crate) fn preshape_single_chart_text(
     shaper: &TextShaper<'_>,
     families: &[&str],
     chart_text: &ChartText,
@@ -223,7 +222,6 @@ fn preshape_single_chart_text(
         ChartTextAnchor::Middle => pos_x - 0.5 * text_w_f64,
         ChartTextAnchor::End => pos_x - text_w_f64,
     };
-    #[cfg(feature = "raster")]
     let first_baseline = shaped
         .first_baseline()
         .map_or(0.0_f64, |b| f64::from(b.get()));
@@ -232,7 +230,6 @@ fn preshape_single_chart_text(
         shaped,
         local_baseline_y,
         start_x_offset,
-        #[cfg(feature = "raster")]
         first_baseline,
     })
 }
@@ -288,8 +285,137 @@ pub(crate) fn container_targets_for(
     }
 }
 
+/// Page-space active clip state propagated across `ChartPrimitive::ClipRect` scopes.
+#[derive(Debug, Clone, Copy)]
+enum ActiveClip {
+    Unclipped,
+    Rect([f32; 4]),
+    Empty,
+}
+
+impl ActiveClip {
+    fn intersect_rect(self, ox: f32, oy: f32, rect: Rect) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Unclipped | Self::Rect(_) => {
+                let w = rect.width().get();
+                let h = rect.height().get();
+                if !ox.is_finite()
+                    || !oy.is_finite()
+                    || !w.is_finite()
+                    || !h.is_finite()
+                    || w <= 0.0
+                    || h <= 0.0
+                {
+                    return Self::Empty;
+                }
+                let cx0 = ox + rect.x().get();
+                let cy0 = oy + rect.y().get();
+                let cx1 = cx0 + w;
+                let cy1 = cy0 + h;
+                if !cx0.is_finite()
+                    || !cy0.is_finite()
+                    || !cx1.is_finite()
+                    || !cy1.is_finite()
+                    || cx1 <= cx0
+                    || cy1 <= cy0
+                {
+                    return Self::Empty;
+                }
+                match self {
+                    Self::Unclipped => Self::Rect([cx0, cy0, cx1, cy1]),
+                    Self::Rect([ax0, ay0, ax1, ay1]) => {
+                        let ix0 = ax0.max(cx0);
+                        let iy0 = ay0.max(cy0);
+                        let ix1 = ax1.min(cx1);
+                        let iy1 = ay1.min(cy1);
+                        if ix1 <= ix0 || iy1 <= iy0 {
+                            Self::Empty
+                        } else {
+                            Self::Rect([ix0, iy0, ix1, iy1])
+                        }
+                    }
+                    Self::Empty => Self::Empty,
+                }
+            }
+        }
+    }
+}
+
+fn clip_and_include_bbox(acc: &mut BboxAccum, active_clip: ActiveClip, bbox: [f32; 4]) {
+    let [x0, y0, x1, y1] = bbox;
+    if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+        return;
+    }
+    let lo_x = x0.min(x1);
+    let lo_y = y0.min(y1);
+    let hi_x = x0.max(x1);
+    let hi_y = y0.max(y1);
+    match active_clip {
+        ActiveClip::Unclipped => acc.include_bbox([lo_x, lo_y, hi_x, hi_y]),
+        ActiveClip::Rect([cx0, cy0, cx1, cy1]) => {
+            let ix0 = lo_x.max(cx0);
+            let iy0 = lo_y.max(cy0);
+            let ix1 = hi_x.min(cx1);
+            let iy1 = hi_y.min(cy1);
+            if ix1 <= ix0 || iy1 <= iy0 {
+                return;
+            }
+            acc.include_bbox([ix0, iy0, ix1, iy1]);
+        }
+        ActiveClip::Empty => {}
+    }
+}
+
+fn clip_and_include_rect(
+    acc: &mut BboxAccum,
+    active_clip: ActiveClip,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+) {
+    match active_clip {
+        ActiveClip::Unclipped => acc.include_rect(x, y, w, h),
+        ActiveClip::Rect(_) => {
+            if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
+                return;
+            }
+            let x2 = x + w.max(0.0);
+            let y2 = y + h.max(0.0);
+            if !x2.is_finite() || !y2.is_finite() {
+                return;
+            }
+            clip_and_include_bbox(acc, active_clip, [x, y, x2, y2]);
+        }
+        ActiveClip::Empty => {}
+    }
+}
+
+fn compute_primitives_bbox_clipped(
+    ox: f32,
+    oy: f32,
+    active_clip: ActiveClip,
+    primitives: &[ChartPrimitive],
+    pre_shaped: &[Option<PreShapedChartText>],
+    text_cursor: &mut usize,
+) -> Option<[f32; 4]> {
+    let mut acc = BboxAccum::new();
+    include_primitives_precise(
+        ox,
+        oy,
+        active_clip,
+        primitives,
+        pre_shaped,
+        text_cursor,
+        &mut acc,
+    );
+    acc.finish()
+}
+
 /// Computes the resting page-space `[min_x, min_y, max_x, max_y]` bounding box of `primitives`,
 /// advancing `text_cursor` in lockstep with `preshape_chart_scene`.
+#[cfg(any(feature = "raster", test))]
 pub(crate) fn compute_primitives_bbox(
     ox: f32,
     oy: f32,
@@ -297,24 +423,39 @@ pub(crate) fn compute_primitives_bbox(
     pre_shaped: &[Option<PreShapedChartText>],
     text_cursor: &mut usize,
 ) -> Option<[f32; 4]> {
-    let mut acc = BboxAccum::new();
-    include_primitives_precise(ox, oy, primitives, pre_shaped, text_cursor, &mut acc);
-    acc.finish()
+    compute_primitives_bbox_clipped(
+        ox,
+        oy,
+        ActiveClip::Unclipped,
+        primitives,
+        pre_shaped,
+        text_cursor,
+    )
 }
 
 fn include_primitives_precise(
     ox: f32,
     oy: f32,
+    active_clip: ActiveClip,
     primitives: &[ChartPrimitive],
     pre_shaped: &[Option<PreShapedChartText>],
     text_cursor: &mut usize,
     acc: &mut BboxAccum,
 ) {
+    match active_clip {
+        ActiveClip::Empty => {
+            *text_cursor += count_chart_texts(primitives);
+            return;
+        }
+        ActiveClip::Unclipped | ActiveClip::Rect(_) => {}
+    }
     for primitive in primitives {
         match primitive {
             ChartPrimitive::Rect { rect, stroke, .. } => {
                 let pad = stroke.map_or(0.0, |s| s.width.get() * 0.5);
-                acc.include_rect(
+                clip_and_include_rect(
+                    acc,
+                    active_clip,
                     ox + rect.x().get() - pad,
                     oy + rect.y().get() - pad,
                     rect.width().get() + pad * 2.0,
@@ -327,16 +468,17 @@ fn include_primitives_precise(
                 let y0 = oy + start.y.get().min(end.y.get()) - pad;
                 let x1 = ox + start.x.get().max(end.x.get()) + pad;
                 let y1 = oy + start.y.get().max(end.y.get()) + pad;
-                acc.include_rect(x0, y0, x1 - x0, y1 - y0);
+                clip_and_include_bbox(acc, active_clip, [x0, y0, x1, y1]);
             }
             ChartPrimitive::Path {
                 commands, stroke, ..
             } => {
                 let pad = stroke.map_or(0.0, |s| s.width.get() * 0.5);
+                let mut prim_acc = BboxAccum::new();
                 for cmd in commands {
                     match *cmd {
                         PathCommand::MoveTo(pt) | PathCommand::LineTo(pt) => {
-                            acc.include_rect(
+                            prim_acc.include_rect(
                                 ox + pt.x.get() - pad,
                                 oy + pt.y.get() - pad,
                                 pad * 2.0,
@@ -345,7 +487,7 @@ fn include_primitives_precise(
                         }
                         PathCommand::CubicTo { ctrl1, ctrl2, to } => {
                             for pt in [ctrl1, ctrl2, to] {
-                                acc.include_rect(
+                                prim_acc.include_rect(
                                     ox + pt.x.get() - pad,
                                     oy + pt.y.get() - pad,
                                     pad * 2.0,
@@ -356,16 +498,23 @@ fn include_primitives_precise(
                         PathCommand::Close => {}
                     }
                 }
+                if let Some(bbox) = prim_acc.finish() {
+                    clip_and_include_bbox(acc, active_clip, bbox);
+                }
             }
             ChartPrimitive::Polygon { points, stroke, .. } => {
                 let pad = stroke.map_or(0.0, |s| s.width.get() * 0.5);
+                let mut prim_acc = BboxAccum::new();
                 for pt in points {
-                    acc.include_rect(
+                    prim_acc.include_rect(
                         ox + pt.x.get() - pad,
                         oy + pt.y.get() - pad,
                         pad * 2.0,
                         pad * 2.0,
                     );
+                }
+                if let Some(bbox) = prim_acc.finish() {
+                    clip_and_include_bbox(acc, active_clip, bbox);
                 }
             }
             ChartPrimitive::Circle {
@@ -375,15 +524,37 @@ fn include_primitives_precise(
                 ..
             } => {
                 let r = radius.get() + stroke.map_or(0.0, |s| s.width.get() * 0.5);
-                acc.include_rect(
+                clip_and_include_rect(
+                    acc,
+                    active_clip,
                     ox + center.x.get() - r,
                     oy + center.y.get() - r,
                     r * 2.0,
                     r * 2.0,
                 );
             }
-            ChartPrimitive::ClipRect { children, .. } | ChartPrimitive::Tagged { children, .. } => {
-                include_primitives_precise(ox, oy, children, pre_shaped, text_cursor, acc);
+            ChartPrimitive::ClipRect { rect, children } => {
+                let next_clip = active_clip.intersect_rect(ox, oy, *rect);
+                include_primitives_precise(
+                    ox,
+                    oy,
+                    next_clip,
+                    children,
+                    pre_shaped,
+                    text_cursor,
+                    acc,
+                );
+            }
+            ChartPrimitive::Tagged { children, .. } => {
+                include_primitives_precise(
+                    ox,
+                    oy,
+                    active_clip,
+                    children,
+                    pre_shaped,
+                    text_cursor,
+                    acc,
+                );
             }
             ChartPrimitive::Text(chart_text) => {
                 let slot_idx = *text_cursor;
@@ -394,7 +565,14 @@ fn include_primitives_precise(
                         let baseline_y = oy + (pre.local_baseline_y as f32);
                         let sz = chart_text.size.get().max(1.0);
                         let w = pre.shaped.width.get().max(0.0);
-                        acc.include_rect(start_x, baseline_y - sz * 0.9, w, sz * 1.2);
+                        clip_and_include_rect(
+                            acc,
+                            active_clip,
+                            start_x,
+                            baseline_y - sz * 0.9,
+                            w,
+                            sz * 1.2,
+                        );
                     }
                     Some(None) => {}
                     None => {
@@ -403,7 +581,7 @@ fn include_primitives_precise(
                             oy,
                             chart_text,
                             &mut |x, y, w, h| {
-                                acc.include_rect(x, y, w, h);
+                                clip_and_include_rect(acc, active_clip, x, y, w, h);
                             },
                         );
                     }
@@ -480,7 +658,13 @@ pub(crate) fn collect_chart_target_bboxes(
         pre_shaped,
         sankey_node_stage,
     };
-    collect_target_bboxes_walk(&walk, &scene.primitives, &mut text_cursor, &mut accs);
+    collect_target_bboxes_walk(
+        &walk,
+        ActiveClip::Unclipped,
+        &scene.primitives,
+        &mut text_cursor,
+        &mut accs,
+    );
     accs.into_iter()
         .filter_map(|(target, acc)| acc.finish().map(|bbox| (target, bbox)))
         .collect()
@@ -488,23 +672,33 @@ pub(crate) fn collect_chart_target_bboxes(
 
 fn collect_target_bboxes_walk(
     walk: &ChartTargetBboxWalk<'_>,
+    active_clip: ActiveClip,
     primitives: &[ChartPrimitive],
     text_cursor: &mut usize,
     accs: &mut IndexMap<ChartTarget, BboxAccum>,
 ) {
+    match active_clip {
+        ActiveClip::Empty => {
+            *text_cursor += count_chart_texts(primitives);
+            return;
+        }
+        ActiveClip::Unclipped | ActiveClip::Rect(_) => {}
+    }
     for prim in primitives {
         match prim {
-            ChartPrimitive::ClipRect { children, .. } => {
-                collect_target_bboxes_walk(walk, children, text_cursor, accs);
+            ChartPrimitive::ClipRect { rect, children } => {
+                let next_clip = active_clip.intersect_rect(walk.ox, walk.oy, *rect);
+                collect_target_bboxes_walk(walk, next_clip, children, text_cursor, accs);
             }
             ChartPrimitive::Tagged { tag, children } => match tag {
                 ChartTag::Chrome(_) => {
-                    collect_target_bboxes_walk(walk, children, text_cursor, accs);
+                    collect_target_bboxes_walk(walk, active_clip, children, text_cursor, accs);
                 }
                 ChartTag::Target { target, .. } => {
-                    if let Some(bbox) = compute_primitives_bbox(
+                    if let Some(bbox) = compute_primitives_bbox_clipped(
                         walk.ox,
                         walk.oy,
+                        active_clip,
                         children,
                         walk.pre_shaped,
                         text_cursor,
@@ -562,7 +756,13 @@ pub(crate) fn resolve_chart_emphasis_bbox(
         sankey_node_stage,
         filter,
     };
-    collect_matching_chart_bbox(&walk, &scene.primitives, &mut text_cursor, &mut acc);
+    collect_matching_chart_bbox(
+        &walk,
+        ActiveClip::Unclipped,
+        &scene.primitives,
+        &mut text_cursor,
+        &mut acc,
+    );
     acc.finish()
 }
 
@@ -604,27 +804,37 @@ fn tag_matches_emphasis(
 #[cfg(any(feature = "raster", test))]
 fn collect_matching_chart_bbox(
     walk: &ChartEmphasisWalk<'_>,
+    active_clip: ActiveClip,
     primitives: &[ChartPrimitive],
     text_cursor: &mut usize,
     acc: &mut BboxAccum,
 ) {
+    match active_clip {
+        ActiveClip::Empty => {
+            *text_cursor += count_chart_texts(primitives);
+            return;
+        }
+        ActiveClip::Unclipped | ActiveClip::Rect(_) => {}
+    }
     for prim in primitives {
         match prim {
-            ChartPrimitive::ClipRect { children, .. } => {
-                collect_matching_chart_bbox(walk, children, text_cursor, acc);
+            ChartPrimitive::ClipRect { rect, children } => {
+                let next_clip = active_clip.intersect_rect(walk.ox, walk.oy, *rect);
+                collect_matching_chart_bbox(walk, next_clip, children, text_cursor, acc);
             }
             ChartPrimitive::Tagged { tag, children } => {
                 if tag_matches_emphasis(tag, walk.sankey_node_stage, walk.filter) {
                     include_primitives_precise(
                         walk.ox,
                         walk.oy,
+                        active_clip,
                         children,
                         walk.pre_shaped,
                         text_cursor,
                         acc,
                     );
                 } else {
-                    collect_matching_chart_bbox(walk, children, text_cursor, acc);
+                    collect_matching_chart_bbox(walk, active_clip, children, text_cursor, acc);
                 }
             }
             ChartPrimitive::Text(_) => {
@@ -646,16 +856,18 @@ mod tests {
 
     use super::{
         BboxAccum, ChartEmphasisFilter, bbox_to_positive_rect, collect_chart_target_bboxes,
-        include_chart_text_fallback_bounds, preshape_chart_scene, resolve_chart_emphasis_bbox,
+        compute_primitives_bbox, include_chart_text_fallback_bounds, preshape_chart_scene,
+        resolve_chart_emphasis_bbox,
     };
     use crate::charts::tag::ChartChromeKind;
     use crate::charts::{
         ChartClipState, ChartCompactMode, ChartPart, ChartPrimitive, ChartRole, ChartScene,
-        ChartTag, ChartTarget, ChartText, ChartTextAnchor, ChartTextBaseline, ChartViewport,
+        ChartStroke, ChartTag, ChartTarget, ChartText, ChartTextAnchor, ChartTextBaseline,
+        ChartViewport, PathCommand,
     };
     use crate::fonts::FontSet;
     use crate::geometry::{Point, Pt, Rect};
-    use crate::spec::Rgba;
+    use crate::spec::{Rgba, StrokeStyle};
 
     fn bundled_fonts() -> FontSet {
         let mut fonts = FontSet::new();
@@ -685,6 +897,7 @@ mod tests {
             },
             anchor,
             baseline: ChartTextBaseline::Alphabetic,
+            numeric: None,
         }
     }
 
@@ -706,6 +919,10 @@ mod tests {
         let mut acc = BboxAccum::new();
         acc.include_bbox([20.0, 30.0, 5.0, 10.0]);
         assert_eq!(acc.finish(), Some([5.0, 10.0, 20.0, 30.0]));
+
+        let mut span_acc = BboxAccum::new();
+        span_acc.include_bbox([-3.0e38, 0.0, 3.0e38, 10.0]);
+        assert_eq!(span_acc.finish(), Some([-3.0e38, 0.0, 3.0e38, 10.0]));
     }
 
     #[test]
@@ -992,5 +1209,456 @@ mod tests {
             &mut |x, y, w, h| direct_acc.include_rect(x, y, w, h),
         );
         assert_eq!(direct_acc.finish(), None);
+    }
+
+    fn stroke(width: f32) -> ChartStroke {
+        ChartStroke {
+            color: Rgba {
+                r: 15,
+                g: 23,
+                b: 42,
+                a: 255,
+            },
+            width: pt(width),
+            style: StrokeStyle::Solid,
+        }
+    }
+
+    fn scene_with_primitives(primitives: Vec<ChartPrimitive>) -> ChartScene {
+        ChartScene {
+            viewport: ChartViewport::new(pt(300.0), pt(200.0)).unwrap(),
+            plot_box: Rect::new(pt(20.0), pt(10.0), pt(260.0), pt(170.0)).unwrap(),
+            font_families: vec!["Instrument Sans".to_owned()],
+            primitives,
+            zero_baseline: None,
+            compact_mode: ChartCompactMode::Regular,
+            clip_state: ChartClipState::Unclipped,
+            domains: None,
+            category_ticks: None,
+            legend: None,
+            value_labels: None,
+            segment_labels: None,
+            end_labels: None,
+            stacked_area: None,
+            polar: None,
+            sankey: None,
+            treemap: None,
+        }
+    }
+
+    #[test]
+    fn clip_rect_intersects_all_primitives_spans_strokes_and_keeps_text_cursor_parity() {
+        let fonts = bundled_fonts();
+        let ox = 10.0_f32;
+        let oy = 20.0_f32;
+        let empty_sankey = IndexMap::new();
+        let clip_box = Rect::new(pt(20.0), pt(20.0), pt(60.0), pt(60.0)).unwrap();
+        // Page-space clip_box = [30, 40, 90, 100].
+
+        let t_partial_circle = ChartTarget::Bar { category_index: 0 };
+        let t_spanning_poly = ChartTarget::Bar { category_index: 1 };
+        let t_spanning_path = ChartTarget::Bar { category_index: 2 };
+        let t_outside = ChartTarget::Bar { category_index: 3 };
+        let t_tangent_unstroked = ChartTarget::Bar { category_index: 4 };
+        let t_flush_stroked = ChartTarget::Bar { category_index: 5 };
+        let t_entering_stroke = ChartTarget::Bar { category_index: 6 };
+        let t_inverted_line = ChartTarget::Bar { category_index: 7 };
+        let t_nested_intersect = ChartTarget::Bar { category_index: 8 };
+        let t_nested_disjoint = ChartTarget::Bar { category_index: 9 };
+        let t_zero_clip = ChartTarget::Bar { category_index: 10 };
+        let t_zero_height_clip = ChartTarget::Bar { category_index: 14 };
+        let t_overflow_clip = ChartTarget::Bar { category_index: 11 };
+        let t_post_empty_text = ChartTarget::Bar { category_index: 12 };
+        let t_tagged_inner_clip = ChartTarget::Bar { category_index: 13 };
+        let t_clipped_text = ChartTarget::Bar { category_index: 15 };
+        let t_span_overflow_line = ChartTarget::Bar { category_index: 16 };
+
+        let tagged_inner_clip_children = vec![ChartPrimitive::ClipRect {
+            rect: Rect::new(pt(25.0), pt(25.0), pt(20.0), pt(20.0)).unwrap(),
+            children: vec![ChartPrimitive::Rect {
+                rect: Rect::new(pt(0.0), pt(0.0), pt(100.0), pt(100.0)).unwrap(),
+                fill: None,
+                stroke: None,
+                radius: Pt::ZERO,
+            }],
+        }];
+
+        let scene = scene_with_primitives(vec![
+            ChartPrimitive::ClipRect {
+                rect: clip_box,
+                children: vec![
+                    // (a) Partially clipped circle overhanging top-left corner of clip_box.
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_partial_circle.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Circle {
+                            center: Point {
+                                x: pt(20.0),
+                                y: pt(20.0),
+                            },
+                            radius: pt(15.0),
+                            fill: None,
+                            stroke: None,
+                        }],
+                    },
+                    // (b1) Spanning polygon: all 4 vertices outside clip_box [20..80, 20..80].
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_spanning_poly.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Polygon {
+                            points: vec![
+                                Point {
+                                    x: pt(0.0),
+                                    y: pt(0.0),
+                                },
+                                Point {
+                                    x: pt(120.0),
+                                    y: pt(0.0),
+                                },
+                                Point {
+                                    x: pt(120.0),
+                                    y: pt(120.0),
+                                },
+                                Point {
+                                    x: pt(0.0),
+                                    y: pt(120.0),
+                                },
+                            ],
+                            fill: None,
+                            stroke: None,
+                        }],
+                    },
+                    // (b2) Spanning path: all control points/endpoints outside clip_box.
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_spanning_path.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Path {
+                            commands: vec![
+                                PathCommand::MoveTo(Point {
+                                    x: pt(5.0),
+                                    y: pt(5.0),
+                                }),
+                                PathCommand::CubicTo {
+                                    ctrl1: Point {
+                                        x: pt(110.0),
+                                        y: pt(5.0),
+                                    },
+                                    ctrl2: Point {
+                                        x: pt(110.0),
+                                        y: pt(110.0),
+                                    },
+                                    to: Point {
+                                        x: pt(5.0),
+                                        y: pt(110.0),
+                                    },
+                                },
+                                PathCommand::Close,
+                            ],
+                            fill: None,
+                            stroke: None,
+                        }],
+                    },
+                    // (c1) Completely outside clip_box.
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_outside.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Rect {
+                            rect: Rect::new(pt(100.0), pt(100.0), pt(20.0), pt(20.0)).unwrap(),
+                            fill: None,
+                            stroke: None,
+                            radius: Pt::ZERO,
+                        }],
+                    },
+                    // (c2) Edge-tangent unstroked rect (right edge == clip left edge 20.0).
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_tangent_unstroked.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Rect {
+                            rect: Rect::new(pt(0.0), pt(30.0), pt(20.0), pt(20.0)).unwrap(),
+                            fill: None,
+                            stroke: None,
+                            radius: Pt::ZERO,
+                        }],
+                    },
+                    // (f1) Flush-to-edge stroked rect: stroke protrudes outside left/top, must clip flush.
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_flush_stroked.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Rect {
+                            rect: Rect::new(pt(20.0), pt(30.0), pt(10.0), pt(20.0)).unwrap(),
+                            fill: None,
+                            stroke: Some(stroke(4.0)),
+                            radius: Pt::ZERO,
+                        }],
+                    },
+                    // (f2) Outside-body rect whose half-stroke (width=6 -> pad=3) enters clip [20..23].
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_entering_stroke.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Rect {
+                            rect: Rect::new(pt(0.0), pt(30.0), pt(20.0), pt(20.0)).unwrap(),
+                            fill: None,
+                            stroke: Some(stroke(6.0)),
+                            radius: Pt::ZERO,
+                        }],
+                    },
+                    // Inverted-endpoint Line extending beyond both clip edges.
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_inverted_line.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Line {
+                            start: Point {
+                                x: pt(95.0),
+                                y: pt(50.0),
+                            },
+                            end: Point {
+                                x: pt(5.0),
+                                y: pt(30.0),
+                            },
+                            stroke: stroke(2.0),
+                        }],
+                    },
+                    // Span-overflowing Line (`x1 - x0` overflows f32) clipped cleanly to clip_box.
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_span_overflow_line.clone(), ChartPart::Shape, None),
+                        children: vec![ChartPrimitive::Line {
+                            start: Point {
+                                x: pt(-3.0e38),
+                                y: pt(35.0),
+                            },
+                            end: Point {
+                                x: pt(3.0e38),
+                                y: pt(45.0),
+                            },
+                            stroke: stroke(2.0),
+                        }],
+                    },
+                    // Partially clipped Text leaf overhanging the right edge of clip_box.
+                    ChartPrimitive::Tagged {
+                        tag: ChartTag::target(t_clipped_text.clone(), ChartPart::Label, None),
+                        children: vec![ChartPrimitive::Text(chart_text(
+                            "Long Clipped Label Text",
+                            65.0,
+                            55.0,
+                            12.0,
+                            ChartTextAnchor::Start,
+                        ))],
+                    },
+                    // (d1) Nested intersecting ClipRect: [40..100, 30..90] ∩ [20..80, 20..80] = [40..80, 30..80].
+                    ChartPrimitive::ClipRect {
+                        rect: Rect::new(pt(40.0), pt(30.0), pt(60.0), pt(60.0)).unwrap(),
+                        children: vec![ChartPrimitive::Tagged {
+                            tag: ChartTag::target(
+                                t_nested_intersect.clone(),
+                                ChartPart::Shape,
+                                None,
+                            ),
+                            children: vec![ChartPrimitive::Rect {
+                                rect: Rect::new(pt(0.0), pt(0.0), pt(150.0), pt(150.0)).unwrap(),
+                                fill: None,
+                                stroke: None,
+                                radius: Pt::ZERO,
+                            }],
+                        }],
+                    },
+                    // (d2) Nested disjoint ClipRect containing Text leaves before a later Target text.
+                    ChartPrimitive::ClipRect {
+                        rect: Rect::new(pt(90.0), pt(20.0), pt(30.0), pt(30.0)).unwrap(),
+                        children: vec![
+                            ChartPrimitive::Tagged {
+                                tag: ChartTag::Chrome(ChartChromeKind::Axis),
+                                children: vec![ChartPrimitive::Text(chart_text(
+                                    "Skipped Disjoint Wide Chrome Label",
+                                    95.0,
+                                    30.0,
+                                    14.0,
+                                    ChartTextAnchor::Start,
+                                ))],
+                            },
+                            ChartPrimitive::Tagged {
+                                tag: ChartTag::target(
+                                    t_nested_disjoint.clone(),
+                                    ChartPart::Label,
+                                    None,
+                                ),
+                                children: vec![ChartPrimitive::Text(chart_text(
+                                    "Disjoint Target Text",
+                                    95.0,
+                                    40.0,
+                                    12.0,
+                                    ChartTextAnchor::Start,
+                                ))],
+                            },
+                        ],
+                    },
+                ],
+            },
+            // (e1) Zero-width ClipRect containing Text.
+            ChartPrimitive::ClipRect {
+                rect: Rect::new(pt(20.0), pt(20.0), Pt::ZERO, pt(40.0)).unwrap(),
+                children: vec![ChartPrimitive::Tagged {
+                    tag: ChartTag::target(t_zero_clip.clone(), ChartPart::Label, None),
+                    children: vec![ChartPrimitive::Text(chart_text(
+                        "Zero Width Clip Text",
+                        20.0,
+                        30.0,
+                        12.0,
+                        ChartTextAnchor::Start,
+                    ))],
+                }],
+            },
+            // (e1b) Zero-height ClipRect containing Text.
+            ChartPrimitive::ClipRect {
+                rect: Rect::new(pt(20.0), pt(20.0), pt(40.0), Pt::ZERO).unwrap(),
+                children: vec![ChartPrimitive::Tagged {
+                    tag: ChartTag::target(t_zero_height_clip.clone(), ChartPart::Label, None),
+                    children: vec![ChartPrimitive::Text(chart_text(
+                        "Zero Height Clip Text",
+                        20.0,
+                        30.0,
+                        12.0,
+                        ChartTextAnchor::Start,
+                    ))],
+                }],
+            },
+            // (e2) Overflowing ClipRect (cx0 + w -> +inf) containing Text.
+            ChartPrimitive::ClipRect {
+                rect: Rect::new(pt(2.0e38), pt(20.0), pt(2.0e38), pt(40.0)).unwrap(),
+                children: vec![ChartPrimitive::Tagged {
+                    tag: ChartTag::target(t_overflow_clip.clone(), ChartPart::Label, None),
+                    children: vec![ChartPrimitive::Text(chart_text(
+                        "Overflow Clip Text",
+                        20.0,
+                        30.0,
+                        12.0,
+                        ChartTextAnchor::Start,
+                    ))],
+                }],
+            },
+            // Post-empty Target text verifying text_cursor stayed strictly synchronized.
+            ChartPrimitive::Tagged {
+                tag: ChartTag::target(t_post_empty_text.clone(), ChartPart::Label, None),
+                children: vec![ChartPrimitive::Text(chart_text(
+                    "I",
+                    50.0,
+                    60.0,
+                    8.0,
+                    ChartTextAnchor::Start,
+                ))],
+            },
+            // ClipRect nested inside Tagged.
+            ChartPrimitive::Tagged {
+                tag: ChartTag::target(t_tagged_inner_clip.clone(), ChartPart::Shape, None),
+                children: tagged_inner_clip_children.clone(),
+            },
+        ]);
+
+        let pre_shaped = preshape_chart_scene(&scene, &fonts);
+        assert_eq!(pre_shaped.len(), 7);
+        let collected = collect_chart_target_bboxes(ox, oy, &scene, &pre_shaped, &empty_sankey);
+
+        // Page-space clip_box = [30, 40, 90, 100].
+        assert_eq!(
+            collected.get(&t_partial_circle).copied(),
+            Some([30.0, 40.0, 45.0, 55.0])
+        );
+        assert_eq!(
+            collected.get(&t_spanning_poly).copied(),
+            Some([30.0, 40.0, 90.0, 100.0])
+        );
+        assert_eq!(
+            collected.get(&t_spanning_path).copied(),
+            Some([30.0, 40.0, 90.0, 100.0])
+        );
+        assert!(!collected.contains_key(&t_outside));
+        assert!(!collected.contains_key(&t_tangent_unstroked));
+        // Flush stroked rect [20-2..30+2, 30-2..50+2] + (10,20) = [28..42, 48..72] clipped to [30..42, 48..72].
+        assert_eq!(
+            collected.get(&t_flush_stroked).copied(),
+            Some([30.0, 48.0, 42.0, 72.0])
+        );
+        // Entering stroke [-3..23, 27..53] + (10,20) = [7..33, 47..73] clipped to [30..33, 47..73].
+        assert_eq!(
+            collected.get(&t_entering_stroke).copied(),
+            Some([30.0, 47.0, 33.0, 73.0])
+        );
+        // Inverted line [5-1..95+1, 30-1..50+1] + (10,20) = [14..106, 49..71] clipped to [30..90, 49..71].
+        assert_eq!(
+            collected.get(&t_inverted_line).copied(),
+            Some([30.0, 49.0, 90.0, 71.0])
+        );
+        // Span-overflowing line [-3e38..3e38, 34..46] + (10,20) clipped to [30..90, 54..66].
+        assert_eq!(
+            collected.get(&t_span_overflow_line).copied(),
+            Some([30.0, 54.0, 90.0, 66.0])
+        );
+        // Partially clipped text overhanging right edge must clip flush to page x=90.0.
+        let clipped_text_bbox = collected[&t_clipped_text];
+        assert!(
+            clipped_text_bbox[0] >= 30.0 && clipped_text_bbox[2] == 90.0,
+            "partially clipped text bbox {clipped_text_bbox:?} must clip flush to right edge 90.0"
+        );
+        // Fallback text path (&[]) must also clip to [30..90, 40..100].
+        let fallback_collected = collect_chart_target_bboxes(ox, oy, &scene, &[], &empty_sankey);
+        let fb_text_bbox = fallback_collected[&t_clipped_text];
+        assert!(
+            fb_text_bbox[0] >= 30.0
+                && fb_text_bbox[1] >= 40.0
+                && fb_text_bbox[2] <= 90.0
+                && fb_text_bbox[3] <= 100.0,
+            "fallback text bbox {fb_text_bbox:?} must clip within [30, 40, 90, 100]"
+        );
+        // Nested intersection [40..80, 30..80] + (10,20) = [50..90, 50..100].
+        assert_eq!(
+            collected.get(&t_nested_intersect).copied(),
+            Some([50.0, 50.0, 90.0, 100.0])
+        );
+        assert!(!collected.contains_key(&t_nested_disjoint));
+        assert!(!collected.contains_key(&t_zero_clip));
+        assert!(!collected.contains_key(&t_zero_height_clip));
+        assert!(!collected.contains_key(&t_overflow_clip));
+        // Post-empty narrow "I" at 8pt must have width < 10pt (proving cursor didn't land on wide skipped texts).
+        let post_bbox = collected[&t_post_empty_text];
+        assert!(
+            post_bbox[2] - post_bbox[0] < 10.0,
+            "post-empty text bbox {post_bbox:?} drifted onto a skipped wide text slot"
+        );
+        // ClipRect nested inside Tagged: [25..45, 25..45] + (10,20) = [35..55, 45..65].
+        assert_eq!(
+            collected.get(&t_tagged_inner_clip).copied(),
+            Some([35.0, 45.0, 55.0, 65.0])
+        );
+        let mut cursor = 0_usize;
+        assert_eq!(
+            compute_primitives_bbox(ox, oy, &tagged_inner_clip_children, &[], &mut cursor),
+            Some([35.0, 45.0, 55.0, 65.0])
+        );
+
+        // Bit-for-bit parity between collect_chart_target_bboxes and resolve_chart_emphasis_bbox.
+        for target in [
+            &t_partial_circle,
+            &t_spanning_poly,
+            &t_spanning_path,
+            &t_outside,
+            &t_tangent_unstroked,
+            &t_flush_stroked,
+            &t_entering_stroke,
+            &t_inverted_line,
+            &t_span_overflow_line,
+            &t_clipped_text,
+            &t_nested_intersect,
+            &t_nested_disjoint,
+            &t_zero_clip,
+            &t_zero_height_clip,
+            &t_overflow_clip,
+            &t_post_empty_text,
+            &t_tagged_inner_clip,
+        ] {
+            let expected = resolve_chart_emphasis_bbox(
+                ox,
+                oy,
+                &scene,
+                &pre_shaped,
+                &empty_sankey,
+                &ChartEmphasisFilter::Target { target, part: None },
+            );
+            assert_eq!(
+                collected.get(target).map(|b| b.map(f32::to_bits)),
+                expected.map(|b| b.map(f32::to_bits)),
+                "target {target:?} parity mismatch"
+            );
+        }
     }
 }

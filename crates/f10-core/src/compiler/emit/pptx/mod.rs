@@ -24,7 +24,9 @@ use indexmap::IndexSet;
 use crate::compiler::bind::{BoundDocument, BoundTheme};
 use crate::compiler::emit::PptxOptions;
 use crate::compiler::emit::common::{SharedTextShaper, validate_document_pages};
-use crate::compiler::emit::pptx::context::{REL_TYPE_SLIDE, REL_TYPE_SLIDE_LAYOUT, XMLNS_RELS};
+use crate::compiler::emit::pptx::context::{
+    REL_TYPE_SLIDE, REL_TYPE_SLIDE_LAYOUT, XMLNS_A, XMLNS_P, XMLNS_R, XMLNS_RELS,
+};
 use crate::compiler::emit::pptx::image::{MaterializedMedia, MediaRegistry};
 use crate::compiler::emit::pptx::slide::{EmittedSlide, SlideEmitArgs, emit_slide};
 use crate::compiler::emit::pptx::style::{format_srgb_hex, resolve_stack_primary_family};
@@ -45,9 +47,6 @@ const XMLNS_CORE_PROPS: &str =
 const XMLNS_DC: &str = "http://purl.org/dc/elements/1.1/";
 const XMLNS_EXT_PROPS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
-const XMLNS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
-const XMLNS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const XMLNS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 
 const REL_TYPE_OFFICE_DOC: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";

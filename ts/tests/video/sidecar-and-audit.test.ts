@@ -1,8 +1,14 @@
+import { spawnSync } from "node:child_process";
+
 import { describe, expect, it } from "vitest";
 
 import type { DocumentTargets } from "../../src/audit.js";
 import { F10Error, isF10Error } from "../../src/errors.js";
-import { auditVideoTimeline } from "../../src/video/audit.js";
+import {
+  auditResolvedVideoTimeline,
+  auditVideoTimeline,
+  validateAuditThresholds,
+} from "../../src/video/audit.js";
 import {
   VIDEO_AUDIT_DIAGNOSTIC_CODES,
   VIDEO_PRESETS,
@@ -15,7 +21,8 @@ import {
   target,
 } from "../../src/video/index.js";
 import type { CaptionCue, VideoAuditReport } from "../../src/video/index.js";
-import { extractCaptionCues } from "../../src/video/sidecar.js";
+import { resolveStoryboard } from "../../src/video/resolver/index.js";
+import { extractCaptionCues, validateSidecarOptions } from "../../src/video/sidecar.js";
 import { solveVideoTimeline } from "../../src/video/timeline/index.js";
 
 const RECT = { x: 0, y: 0, width: 200, height: 100 };
@@ -250,13 +257,126 @@ describe(".srt and .vtt sidecar formatting (Scenario 8)", () => {
       }
     }
   });
+
+  it("omits WebVTT reserved-prefix, NUL, and whitespace-only cue IDs while preserving valid IDs and FFmpeg parseability, and validates options via validateSidecarOptions", () => {
+    const omittedIds = [
+      "NOTE",
+      "NOTE comment",
+      "NOTE\tcomment",
+      "  NOTE  ",
+      "NOTES",
+      "NOTE-1",
+      "STYLE",
+      "STYLE ",
+      "STYLE foo",
+      "STYLE-1",
+      "REGION",
+      "REGION ",
+      "REGION id=1",
+      "REGION-1",
+      "WEBVTT",
+      "WEBVTT foo",
+      "WEBVTT-1",
+      "foo\0bar",
+      "   ",
+      "\t",
+    ];
+    const preservedIds = ["normal", "cue-1", "note", "notes", "style", "aNOTE"];
+    const allIds = [...omittedIds, ...preservedIds];
+
+    const cues: CaptionCue[] = allIds.map((id, i) => ({
+      index: i + 1,
+      id,
+      sceneIndex: 0,
+      beatIndex: i,
+      startSec: i,
+      endSec: i + 0.8,
+      text: `Cue payload ${i + 1}`,
+    }));
+
+    const vtt = formatVtt(cues);
+    expect(vtt.startsWith("WEBVTT\n\n")).toBe(true);
+    expect(vtt.includes("\0")).toBe(false);
+
+    const blocks = vtt.trim().split("\n\n").slice(1);
+    expect(blocks).toHaveLength(allIds.length);
+
+    for (let i = 0; i < omittedIds.length; i += 1) {
+      const lines = blocks[i]?.split("\n") ?? [];
+      expect(lines, `reserved/invalid id ${JSON.stringify(omittedIds[i])} must be omitted`).toEqual(
+        [expect.stringContaining(" --> "), `Cue payload ${i + 1}`],
+      );
+    }
+    for (let j = 0; j < preservedIds.length; j += 1) {
+      const idx = omittedIds.length + j;
+      const lines = blocks[idx]?.split("\n") ?? [];
+      expect(lines, `valid id ${JSON.stringify(preservedIds[j])} must be preserved`).toEqual([
+        preservedIds[j],
+        expect.stringContaining(" --> "),
+        `Cue payload ${idx + 1}`,
+      ]);
+    }
+
+    // Falsifiable FFmpeg WebVTT demuxer check:
+    // 1. Raw unescaped NOTE-1 cue WOULD be dropped by FFmpeg's webvttdec demuxer.
+    const rawBadVtt =
+      "WEBVTT\n\nNOTE-1\n00:00:00.000 --> 00:00:01.000\nDropped payload\n\ncue-ok\n00:00:01.000 --> 00:00:02.000\nKept payload\n";
+    const badRes = spawnSync(
+      "ffmpeg",
+      ["-v", "error", "-f", "webvtt", "-i", "pipe:0", "-f", "srt", "pipe:1"],
+      { input: rawBadVtt, encoding: "utf8" },
+    );
+    expect(badRes.status).toBe(0);
+    expect(badRes.stdout).not.toContain("Dropped payload");
+    expect(badRes.stdout).toContain("Kept payload");
+
+    // 2. Formatted VTT retains every single cue (all 26 payloads) without any dropped cue.
+    const goodRes = spawnSync(
+      "ffmpeg",
+      ["-v", "error", "-f", "webvtt", "-i", "pipe:0", "-f", "srt", "pipe:1"],
+      { input: vtt, encoding: "utf8" },
+    );
+    expect(goodRes.status).toBe(0);
+    expect(goodRes.stderr).toBe("");
+    for (let i = 0; i < allIds.length; i += 1) {
+      expect(goodRes.stdout).toContain(`Cue payload ${i + 1}`);
+    }
+
+    // Direct @internal validateSidecarOptions contract checks
+    expect(validateSidecarOptions(undefined)).toBe(42);
+    expect(validateSidecarOptions({})).toBe(42);
+    expect(validateSidecarOptions({ maxCharsPerLine: 10 })).toBe(10);
+    expect(validateSidecarOptions({ maxCharsPerLine: 28 })).toBe(28);
+    for (const badOpt of [
+      null,
+      "42",
+      [],
+      { unknown: 1 },
+      { maxCharsPerLine: 9 },
+      { maxCharsPerLine: 20.5 },
+      { maxCharsPerLine: Number.NaN },
+    ]) {
+      let caught: unknown;
+      try {
+        validateSidecarOptions(badOpt);
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+      }
+    }
+  });
 });
 
 describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
   const targets = makeAuditTargets();
 
-  it("enumerates all 18 VIDEO_AUDIT_DIAGNOSTIC_CODES and rejects removed caption-slot codes", () => {
-    expect(VIDEO_AUDIT_DIAGNOSTIC_CODES).toHaveLength(18);
+  it("enumerates all 20 VIDEO_AUDIT_DIAGNOSTIC_CODES and rejects removed caption-slot codes", () => {
+    expect(VIDEO_AUDIT_DIAGNOSTIC_CODES).toHaveLength(20);
+    expect(isVideoAuditDiagnosticCode("MORPH_NO_MATCHED_TARGETS")).toBe(true);
+    expect(isVideoAuditDiagnosticCode("MORPH_TARGET_HIDDEN_ON_ENTRY")).toBe(true);
     for (const code of VIDEO_AUDIT_DIAGNOSTIC_CODES) {
       expect(isVideoAuditDiagnosticCode(code)).toBe(true);
     }
@@ -829,5 +949,358 @@ describe("temporal audit & text formatter (Scenario 1 & 6)", () => {
     expect(Object.isFrozen(VIDEO_PRESETS)).toBe(true);
     expect(Object.isFrozen(VIDEO_PRESETS["1080p"])).toBe(true);
     expect(Object.isFrozen(VIDEO_AUDIT_DIAGNOSTIC_CODES)).toBe(true);
+  });
+
+  it("formats morph transition labels (shorthand and explicit duration) and both advisory morph warnings in formatVideoAuditText (Scenario 6)", () => {
+    const morphTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "only-p1", kind: "box", astPath: "pages[0].root", rect: RECT }],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "p2",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "shared-card", kind: "box", astPath: "pages[1].root", rect: RECT }],
+          spans: [],
+        },
+        {
+          page: 3,
+          pageId: "p3",
+          size: { width: 960, height: 540 },
+          nodes: [{ id: "shared-card", kind: "box", astPath: "pages[2].root", rect: RECT }],
+          spans: [],
+        },
+      ],
+    };
+
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            transition: "morph",
+            beats: [{ id: "m0", durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "p2",
+            transition: { type: "morph", durationSec: 0.8 },
+            beats: [{ id: "m1", durationSec: 1.0, pauseAfter: 0.8 }],
+          }),
+          scene({
+            pageId: "p3",
+            beats: [
+              {
+                id: "m2",
+                durationSec: 1.0,
+                pauseAfter: 0.6,
+                actions: [{ effect: "reveal", target: target.node("shared-card") }],
+              },
+            ],
+          }),
+        ],
+      }),
+      targets: morphTargets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+
+    expect(report.hasErrors).toBe(false);
+    expect(report.errorCount).toBe(0);
+    expect(report.warningCount).toBe(2);
+    expect(report.diagnostics.map((d) => d.code)).toEqual([
+      "MORPH_NO_MATCHED_TARGETS",
+      "MORPH_TARGET_HIDDEN_ON_ENTRY",
+    ]);
+
+    const formatted = formatVideoAuditText(report);
+    expect(formatted).toContain("Video Audit [OK] 1280x720 @ 30fps | errors=0 warnings=2");
+    expect(formatted).toContain('Scene 0 (page 1 pageId="p1", transition=morph)');
+    expect(formatted).toContain('Scene 1 (page 2 pageId="p2", transition=morph(0.8s))');
+    expect(formatted).toContain('Scene 2 (page 3 pageId="p3", transition=cut)');
+    expect(formatted).toContain('WARN [MORPH_NO_MATCHED_TARGETS] (scene 0, pageId="p1")');
+    expect(formatted).toContain(
+      'WARN [MORPH_TARGET_HIDDEN_ON_ENTRY] (scene 2, beat 0, pageId="p3", target="shared-card")',
+    );
+  });
+
+  it("formats morph override counts cleanly in formatVideoAuditText (Scenario 10)", () => {
+    const overrideTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "s0",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hdr", kind: "box", astPath: "pages[0].root.children[0].node", rect: RECT },
+            { id: "a", kind: "box", astPath: "pages[0].root.children[1].node", rect: RECT },
+            { id: "c", kind: "box", astPath: "pages[0].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 2,
+          pageId: "s1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hdr", kind: "box", astPath: "pages[1].root.children[0].node", rect: RECT },
+            { id: "b", kind: "box", astPath: "pages[1].root.children[1].node", rect: RECT },
+            { id: "d", kind: "box", astPath: "pages[1].root.children[2].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 3,
+          pageId: "s2",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hdr", kind: "box", astPath: "pages[2].root.children[0].node", rect: RECT },
+            { id: "x", kind: "box", astPath: "pages[2].root.children[1].node", rect: RECT },
+          ],
+          spans: [],
+        },
+        {
+          page: 4,
+          pageId: "s3",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "hdr", kind: "box", astPath: "pages[3].root.children[0].node", rect: RECT },
+            { id: "x", kind: "box", astPath: "pages[3].root.children[1].node", rect: RECT },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const report = auditVideoTimeline({
+      storyboard: storyboard({
+        scenes: [
+          scene({
+            pageId: "s0",
+            transition: {
+              type: "morph",
+              durationSec: 0.8,
+              pairs: [
+                { from: "a", to: "b" },
+                { from: "c", to: "d" },
+              ],
+              exclude: ["hdr"],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.8 }],
+          }),
+          scene({
+            pageId: "s1",
+            transition: {
+              type: "morph",
+              pairs: [{ from: "b", to: "x" }],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "s2",
+            transition: {
+              type: "morph",
+              exclude: ["hdr", "x"],
+            },
+            beats: [{ durationSec: 1.0, pauseAfter: 0.6 }],
+          }),
+          scene({
+            pageId: "s3",
+            beats: [{ durationSec: 1.0 }],
+          }),
+        ],
+      }),
+      targets: overrideTargets,
+      video: { widthPx: 1280, heightPx: 720, fps: 30 },
+    });
+
+    const text = formatVideoAuditText(report);
+    expect(text).toContain(
+      'Scene 0 (page 1 pageId="s0", transition=morph(0.8s, 2 pairs, 1 exclude))',
+    );
+    expect(text).toContain('Scene 1 (page 2 pageId="s1", transition=morph(1 pair))');
+    expect(text).toContain('Scene 2 (page 3 pageId="s2", transition=morph(2 exclude))');
+    expect(text).toContain('Scene 3 (page 4 pageId="s3", transition=cut)');
+  });
+
+  it("validates thresholds and video metadata upfront in both auditVideoTimeline and auditResolvedVideoTimeline without suppressing HIGH_SPEECH_PACE or leaking NaN", () => {
+    const fastSpeechSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "fast-en",
+              caption:
+                "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen",
+              durationSec: 1.0,
+              pauseAfter: 0.5,
+            },
+          ],
+        }),
+      ],
+    });
+    const validVideo = { widthPx: 1280, heightPx: 720, fps: 30 };
+    const resolvedValid = resolveStoryboard(fastSpeechSb, targets, validVideo);
+
+    // Baseline: fast English beat triggers HIGH_SPEECH_PACE
+    const baseline = auditVideoTimeline({
+      storyboard: fastSpeechSb,
+      targets,
+      video: validVideo,
+    });
+    expect(baseline.diagnostics.some((d) => d.code === "HIGH_SPEECH_PACE")).toBe(true);
+
+    // Direct validateAuditThresholds acceptance & rejection
+    expect(validateAuditThresholds(undefined)).toBeUndefined();
+    expect(
+      validateAuditThresholds({
+        maxWpm: 200,
+        maxCjkCharsPerMin: 350,
+        maxStaticHoldSec: 6,
+        targetDurationSec: 30,
+        warnUnreferencedTargets: true,
+      }),
+    ).toEqual({
+      maxWpm: 200,
+      maxCjkCharsPerMin: 350,
+      maxStaticHoldSec: 6,
+      targetDurationSec: 30,
+      warnUnreferencedTargets: true,
+    });
+
+    const invalidThresholdsCases: readonly unknown[] = [
+      { maxCjkCharsPerMin: 0 },
+      { maxCjkCharsPerMin: -0 },
+      { maxWpm: -10 },
+      { maxStaticHoldSec: Number.NaN },
+      { targetDurationSec: Number.POSITIVE_INFINITY },
+      { maxWpm: Number.NEGATIVE_INFINITY },
+      { bogusThreshold: 120 },
+      null,
+      "fast",
+      [],
+      { warnUnreferencedTargets: "yes" },
+      { warnUnreferencedTargets: 1 },
+    ];
+    for (const badThresholds of invalidThresholdsCases) {
+      for (const fn of [
+        () => {
+          validateAuditThresholds(badThresholds);
+        },
+        () => {
+          Reflect.apply(auditVideoTimeline, undefined, [
+            {
+              storyboard: fastSpeechSb,
+              targets,
+              video: validVideo,
+              thresholds: badThresholds,
+            },
+          ]);
+        },
+        () => {
+          Reflect.apply(auditResolvedVideoTimeline, undefined, [
+            {
+              resolved: resolvedValid,
+              video: validVideo,
+              thresholds: badThresholds,
+            },
+          ]);
+        },
+      ]) {
+        let caught: unknown;
+        try {
+          fn();
+        } catch (err: unknown) {
+          caught = err;
+        }
+        expect(caught, JSON.stringify(badThresholds)).toBeInstanceOf(F10Error);
+        if (isF10Error(caught)) {
+          expect(caught.code).toBe("INVALID_VALUE");
+        }
+      }
+    }
+
+    // Malformed / non-finite video rejected upfront in BOTH entrypoints (never TypeError, never NaN in report.video)
+    const malformedVideos: readonly unknown[] = [
+      null,
+      undefined,
+      "1080p",
+      [],
+      { widthPx: 1280, heightPx: 720 },
+      { widthPx: 1280, heightPx: 720, fps: 30, extra: true },
+      { widthPx: "1280", heightPx: 720, fps: 30 },
+      { widthPx: 1280, heightPx: 720, fps: Number.NaN },
+      { widthPx: Number.POSITIVE_INFINITY, heightPx: 720, fps: 30 },
+      { widthPx: 1280, heightPx: Number.NEGATIVE_INFINITY, fps: 30 },
+    ];
+    for (const badVideo of malformedVideos) {
+      for (const fn of [
+        () => {
+          Reflect.apply(auditVideoTimeline, undefined, [
+            { storyboard: fastSpeechSb, targets, video: badVideo },
+          ]);
+        },
+        () => {
+          Reflect.apply(auditResolvedVideoTimeline, undefined, [
+            { resolved: resolvedValid, video: badVideo },
+          ]);
+        },
+      ]) {
+        let caught: unknown;
+        try {
+          fn();
+        } catch (err: unknown) {
+          caught = err;
+        }
+        expect(caught, String(badVideo)).toBeInstanceOf(F10Error);
+        if (isF10Error(caught)) {
+          expect(caught.code).toBe("INVALID_VALUE");
+        }
+      }
+    }
+
+    // Mismatched invalid finite video alongside resolved.videoValid === true throws F10Error("INVALID_VALUE")
+    for (const mismatchedVideo of [
+      { widthPx: 1280, heightPx: 720, fps: 0 },
+      { widthPx: 1921, heightPx: 1080, fps: 30 },
+    ]) {
+      let caught: unknown;
+      try {
+        auditResolvedVideoTimeline({
+          resolved: resolvedValid,
+          video: mismatchedVideo,
+        });
+      } catch (err: unknown) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(F10Error);
+      if (isF10Error(caught)) {
+        expect(caught.code).toBe("INVALID_VALUE");
+      }
+    }
+
+    // Finite semantically invalid video (e.g. odd widthPx: 1921 or -0) in auditVideoTimeline still collects
+    // INVALID_VIDEO_CONFIG cleanly and normalizes -0 -> +0 in report.video
+    const oddReport = auditVideoTimeline({
+      storyboard: fastSpeechSb,
+      targets,
+      video: { widthPx: 1921, heightPx: 1080, fps: 30 },
+    });
+    expect(oddReport.hasErrors).toBe(true);
+    expect(oddReport.diagnostics.some((d) => d.code === "INVALID_VIDEO_CONFIG")).toBe(true);
+    expect(oddReport.video).toEqual({ widthPx: 1921, heightPx: 1080, fps: 30 });
+
+    const negZeroReport = auditVideoTimeline({
+      storyboard: fastSpeechSb,
+      targets,
+      video: { widthPx: -0, heightPx: 720, fps: 30 },
+    });
+    expect(negZeroReport.hasErrors).toBe(true);
+    expect(negZeroReport.diagnostics.some((d) => d.code === "INVALID_VIDEO_CONFIG")).toBe(true);
+    expect(Object.is(negZeroReport.video.widthPx, 0)).toBe(true);
   });
 });

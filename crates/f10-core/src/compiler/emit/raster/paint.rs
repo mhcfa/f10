@@ -20,6 +20,8 @@ use crate::compiler::emit::common::{
     trim_connector_polyline,
 };
 use crate::compiler::emit::frame::{EmphasisFillBlend, Transform2D, TransformAnchor};
+#[cfg(feature = "svg")]
+use crate::compiler::emit::svg_raster::render_static_svg_tree;
 use crate::compiler::emit::{MAX_RASTER_CANVAS_BYTES, MAX_RASTER_EDGE_PX};
 use crate::error::{EmitTarget, F10Error};
 use crate::geometry::Point;
@@ -27,7 +29,7 @@ use crate::images::{
     DecodedPixelFormat, DecodedRasterPixels, ExifOrientation, ImageFormat, decode_jpeg_pixels,
     decode_png_pixels, decode_webp_pixels,
 };
-use crate::spec::{ArrowHead, ImageFit, Rgba};
+use crate::spec::{ArrowHead, ImageFit, Rgba, srgb_relative_luminance};
 
 /// Upper bound on pooled clip masks retained per `RasterSession`.
 const MAX_POOLED_MASKS: usize = 8;
@@ -91,7 +93,7 @@ pub(super) fn premultiply_u8(c: u8, a: u8) -> u8 {
 
 /// Pre-blends `color` over opaque `#FFFFFF` using `tiny-skia`'s exact `SourceOver` rounding.
 #[inline]
-fn preblend_rgba_over_white(color: Rgba) -> Rgba {
+pub(super) fn preblend_rgba_over_white(color: Rgba) -> Rgba {
     if color.a == 255 {
         return color;
     }
@@ -102,21 +104,6 @@ fn preblend_rgba_over_white(color: Rgba) -> Rgba {
         b: premultiply_u8(color.b, color.a).saturating_add(inv),
         a: 255,
     }
-}
-
-fn srgb_channel_to_linear(c: f64) -> f64 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
-fn srgb_relative_luminance(r_srgb: f64, g_srgb: f64, b_srgb: f64) -> f64 {
-    let r = srgb_channel_to_linear(r_srgb.clamp(0.0, 1.0));
-    let g = srgb_channel_to_linear(g_srgb.clamp(0.0, 1.0));
-    let b = srgb_channel_to_linear(b_srgb.clamp(0.0, 1.0));
-    0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
 /// Resolves `EmphasisFillBlend` to a deterministic `tiny_skia::BlendMode`.
@@ -161,7 +148,7 @@ pub(super) fn resolve_emphasis_fill_blend(
                     }
                 }
             };
-            if srgb_relative_luminance(r, g, b) < 0.5 {
+            if srgb_relative_luminance([r, g, b]) < 0.5 {
                 BlendMode::Screen
             } else {
                 BlendMode::Multiply
@@ -1447,9 +1434,9 @@ impl SvgViewport {
     }
 }
 
-/// Renders an external `usvg::Tree` via `resvg::render` into a tight-bbox isolated transparent
-/// offscreen `Pixmap` and composites it onto `target` with axis-aligned `page_transform`
-/// and `slot_rect` clipping parity.
+/// Renders an external `usvg::Tree` via `render_static_svg_tree` into a tight-bbox isolated
+/// transparent offscreen `Pixmap` and composites it onto `target` with axis-aligned
+/// `page_transform` and `slot_rect` clipping parity.
 #[cfg(feature = "svg")]
 pub(super) fn paint_svg_image(
     target: &mut RenderTarget<'_>,
@@ -1511,6 +1498,12 @@ pub(super) fn paint_svg_image(
         });
     }
 
-    resvg::render(req.tree, svg_ts, &mut svg_pixmap.as_mut());
+    render_static_svg_tree(
+        req.tree,
+        svg_ts,
+        &mut svg_pixmap.as_mut(),
+        req.asset_key,
+        EmitTarget::Raster,
+    )?;
     viewport.blit(target, &svg_pixmap)
 }

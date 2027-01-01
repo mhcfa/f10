@@ -279,25 +279,40 @@ export function decodeDiagnosticList(raw: string): readonly Diagnostic[] {
   return Object.freeze(out);
 }
 
+function decodePositiveSize(raw: unknown, context: string): Size {
+  if (!isPlainRecord(raw)) {
+    throw new F10Error("INVALID_JSON", `expected Size object at ${context}`);
+  }
+  const width = getOwnProperty(raw, "width");
+  const height = getOwnProperty(raw, "height");
+  if (
+    typeof width !== "number" ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    typeof height !== "number" ||
+    !Number.isFinite(height) ||
+    height <= 0
+  ) {
+    throw new F10Error("INVALID_JSON", `malformed Size at ${context}`);
+  }
+  return Object.freeze({ width, height });
+}
+
 function decodePageSummary(item: unknown, idx: number): PageSummary {
   if (!isPlainRecord(item)) {
     throw new F10Error("INVALID_JSON", `expected object at summary.pages[${idx}]`);
   }
-  const page: unknown = Reflect.get(item, "page");
-  const pageId: unknown = Reflect.get(item, "pageId");
-  const pageNumber: unknown = Reflect.get(item, "pageNumber");
-  const bookmark: unknown = Reflect.get(item, "bookmark");
-  const theme: unknown = Reflect.get(item, "theme");
-  const size: unknown = Reflect.get(item, "size");
-  const nodeCount: unknown = Reflect.get(item, "nodeCount");
-  const errorCount: unknown = Reflect.get(item, "errorCount");
-  const warningCount: unknown = Reflect.get(item, "warningCount");
+  const page = getOwnProperty(item, "page");
+  const pageId = getOwnProperty(item, "pageId");
+  const pageNumber = getOwnProperty(item, "pageNumber");
+  const bookmark = getOwnProperty(item, "bookmark");
+  const theme = getOwnProperty(item, "theme");
+  const rawSize = getOwnProperty(item, "size");
+  const nodeCount = getOwnProperty(item, "nodeCount");
+  const errorCount = getOwnProperty(item, "errorCount");
+  const warningCount = getOwnProperty(item, "warningCount");
 
-  if (!isPlainRecord(size)) {
-    throw new F10Error("INVALID_JSON", `malformed PageSummary.size at index ${idx}`);
-  }
-  const width: unknown = Reflect.get(size, "width");
-  const height: unknown = Reflect.get(size, "height");
+  const size = decodePositiveSize(rawSize, `summary.pages[${idx}].size`);
 
   if (
     !isPositiveU32(page) ||
@@ -305,10 +320,6 @@ function decodePageSummary(item: unknown, idx: number): PageSummary {
     typeof pageNumber !== "string" ||
     (bookmark !== undefined && typeof bookmark !== "string") ||
     typeof theme !== "string" ||
-    typeof width !== "number" ||
-    !Number.isFinite(width) ||
-    typeof height !== "number" ||
-    !Number.isFinite(height) ||
     !isNonNegativeInt(nodeCount) ||
     !isNonNegativeInt(errorCount) ||
     !isNonNegativeInt(warningCount)
@@ -322,7 +333,7 @@ function decodePageSummary(item: unknown, idx: number): PageSummary {
     pageNumber: string;
     bookmark?: string;
     theme: string;
-    size: { readonly width: number; readonly height: number };
+    size: Size;
     nodeCount: number;
     errorCount: number;
     warningCount: number;
@@ -330,10 +341,10 @@ function decodePageSummary(item: unknown, idx: number): PageSummary {
     page,
     pageNumber,
     theme,
-    size: Object.freeze({ width, height }),
-    nodeCount,
-    errorCount,
-    warningCount,
+    size,
+    nodeCount: normalizeZero(nodeCount),
+    errorCount: normalizeZero(errorCount),
+    warningCount: normalizeZero(warningCount),
   };
   if (pageId !== undefined) {
     out.pageId = pageId;
@@ -354,14 +365,14 @@ export function decodeDocumentSummary(raw: string): DocumentSummary {
   if (!isPlainRecord(parsed)) {
     throw new F10Error("INVALID_JSON", "expected DocumentSummary JSON object");
   }
-  const title: unknown = Reflect.get(parsed, "title");
-  const pageCount: unknown = Reflect.get(parsed, "pageCount");
-  const nodeCount: unknown = Reflect.get(parsed, "nodeCount");
-  const errorCount: unknown = Reflect.get(parsed, "errorCount");
-  const warningCount: unknown = Reflect.get(parsed, "warningCount");
-  const canEmitPdf: unknown = Reflect.get(parsed, "canEmitPdf");
-  const rawByCode: unknown = Reflect.get(parsed, "diagnosticsByCode");
-  const rawPages: unknown = Reflect.get(parsed, "pages");
+  const title = getOwnProperty(parsed, "title");
+  const pageCount = getOwnProperty(parsed, "pageCount");
+  const nodeCount = getOwnProperty(parsed, "nodeCount");
+  const errorCount = getOwnProperty(parsed, "errorCount");
+  const warningCount = getOwnProperty(parsed, "warningCount");
+  const canEmitPdf = getOwnProperty(parsed, "canEmitPdf");
+  const rawByCode = getOwnProperty(parsed, "diagnosticsByCode");
+  const rawPages = getOwnProperty(parsed, "pages");
 
   if (
     (title !== undefined && typeof title !== "string") ||
@@ -371,7 +382,8 @@ export function decodeDocumentSummary(raw: string): DocumentSummary {
     !isNonNegativeInt(warningCount) ||
     typeof canEmitPdf !== "boolean" ||
     !isPlainRecord(rawByCode) ||
-    !Array.isArray(rawPages)
+    !Array.isArray(rawPages) ||
+    pageCount !== rawPages.length
   ) {
     throw new F10Error("INVALID_JSON", "malformed DocumentSummary JSON");
   }
@@ -381,7 +393,7 @@ export function decodeDocumentSummary(raw: string): DocumentSummary {
     if (!isDiagnosticCode(key) || !isNonNegativeInt(value)) {
       throw new F10Error("INVALID_JSON", `malformed diagnosticsByCode entry for "${key}"`);
     }
-    diagnosticsByCode[key] = value;
+    diagnosticsByCode[key] = normalizeZero(value);
   }
   Object.freeze(diagnosticsByCode);
 
@@ -399,10 +411,10 @@ export function decodeDocumentSummary(raw: string): DocumentSummary {
     diagnosticsByCode: Readonly<Partial<Record<DiagnosticCode, number>>>;
     pages: readonly PageSummary[];
   } = {
-    pageCount,
-    nodeCount,
-    errorCount,
-    warningCount,
+    pageCount: normalizeZero(pageCount),
+    nodeCount: normalizeZero(nodeCount),
+    errorCount: normalizeZero(errorCount),
+    warningCount: normalizeZero(warningCount),
     canEmitPdf,
     diagnosticsByCode,
     pages: Object.freeze(pages),

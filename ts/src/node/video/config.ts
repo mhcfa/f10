@@ -9,9 +9,7 @@
 import { resolve } from "node:path";
 
 import type { DocumentTargets, Size } from "../../audit.js";
-import { F10Error, formatUnknownValue } from "../../errors.js";
-import { assertObjectWithKeys, getOwnProperty, keysOf } from "../../validate.js";
-import { validateVideoConfig } from "../../video/resolver/index.js";
+import { assertValidVideoConfig, validateVideoConfig } from "../../video/resolver/index.js";
 import {
   DEFAULT_MUSIC_DUCK_ATTACK_SEC,
   DEFAULT_MUSIC_DUCK_DB,
@@ -27,13 +25,8 @@ import {
   DEFAULT_VIDEO_MIN_EDGE_PX,
   VIDEO_PRESETS,
 } from "../../video/spec.js";
-import type {
-  StoryboardMusicSpec,
-  StoryboardSpec,
-  VideoAuditThresholds,
-  VideoConfig,
-} from "../../video/spec.js";
-import type { VideoQuality } from "./mux.js";
+import type { StoryboardMusicSpec, StoryboardSpec, VideoConfig } from "../../video/spec.js";
+import type { VideoQuality } from "./types.js";
 
 /**
  * Fully materialized background music bed configuration passed to `masterNarrationAudio()`.
@@ -61,49 +54,12 @@ const FINAL_DEFAULT_FPS = 30;
 const DRAFT_TARGET_SHORT_EDGE_PX = 720;
 const DRAFT_MAX_FPS = 15;
 
-const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
-  widthPx: true,
-  heightPx: true,
-  fps: true,
-});
-
-const THRESHOLDS_KEYS = keysOf<VideoAuditThresholds>({
-  maxWpm: true,
-  maxCjkCharsPerMin: true,
-  maxStaticHoldSec: true,
-  targetDurationSec: true,
-  warnUnreferencedTargets: true,
-});
-
-function assertPositiveEvenPx(value: unknown, field: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 2 || value % 2 !== 0) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `${field} must be a positive even integer >= 2 (got ${formatUnknownValue(value)})`,
-    );
-  }
-  return value;
-}
-
-function assertPositiveSafeInt(value: unknown, field: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `${field} must be a positive integer >= 1 (got ${formatUnknownValue(value)})`,
-    );
-  }
-  return value;
-}
-
 /**
  * Derives a fast preview `VideoConfig` preserving aspect ratio with a `<= 720px` short edge
  * (rounded to nearest positive even integer) and `fps <= 15`.
  */
 export function deriveDraftVideoConfig(video: VideoConfig): VideoConfig {
-  assertObjectWithKeys(video, VIDEO_CONFIG_KEYS, "VideoConfig", "video");
-  const widthPx = assertPositiveEvenPx(getOwnProperty(video, "widthPx"), "video.widthPx");
-  const heightPx = assertPositiveEvenPx(getOwnProperty(video, "heightPx"), "video.heightPx");
-  const fps = assertPositiveSafeInt(getOwnProperty(video, "fps"), "video.fps");
+  const { widthPx, heightPx, fps } = assertValidVideoConfig(video, "video");
 
   const shortEdge = Math.min(widthPx, heightPx);
   let draftWidth = widthPx;
@@ -236,49 +192,6 @@ export function resolveDerivedVideoConfig(
   return quality === "draft"
     ? deriveDraftVideoConfig(VIDEO_PRESETS["1080p"])
     : { ...VIDEO_PRESETS["1080p"] };
-}
-
-/**
- * Shared strict validator for optional `VideoAuditThresholds` objects.
- *
- * @internal
- */
-export function validateThresholdsOption(raw: unknown): VideoAuditThresholds | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  assertObjectWithKeys(raw, THRESHOLDS_KEYS, "VideoAuditThresholds", "thresholds");
-  const parsePositive = (key: string): number | undefined => {
-    const val = getOwnProperty(raw, key);
-    if (val === undefined) {
-      return undefined;
-    }
-    if (typeof val !== "number" || !Number.isFinite(val) || val <= 0) {
-      throw new F10Error(
-        "INVALID_VALUE",
-        `thresholds.${key} must be a finite number > 0 (got ${formatUnknownValue(val)})`,
-      );
-    }
-    return val;
-  };
-  const maxWpm = parsePositive("maxWpm");
-  const maxCjkCharsPerMin = parsePositive("maxCjkCharsPerMin");
-  const maxStaticHoldSec = parsePositive("maxStaticHoldSec");
-  const targetDurationSec = parsePositive("targetDurationSec");
-  const rawWarnUnref = getOwnProperty(raw, "warnUnreferencedTargets");
-  if (rawWarnUnref !== undefined && typeof rawWarnUnref !== "boolean") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `thresholds.warnUnreferencedTargets must be a boolean (got ${formatUnknownValue(rawWarnUnref)})`,
-    );
-  }
-  return {
-    ...(maxWpm !== undefined ? { maxWpm } : {}),
-    ...(maxCjkCharsPerMin !== undefined ? { maxCjkCharsPerMin } : {}),
-    ...(maxStaticHoldSec !== undefined ? { maxStaticHoldSec } : {}),
-    ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
-    ...(rawWarnUnref !== undefined ? { warnUnreferencedTargets: rawWarnUnref } : {}),
-  };
 }
 
 /**

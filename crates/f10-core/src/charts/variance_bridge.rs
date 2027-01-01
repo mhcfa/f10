@@ -8,8 +8,8 @@ use crate::charts::bars::{
     VerticalBarRect, VerticalLabelPads, VerticalLabelPlacement, VerticalPlotBounds,
     VerticalPremeasureArgs, apply_vertical_bar_frame_pads, compute_bar_label_headroom,
     compute_inside_bar_label, compute_vertical_bar_label_geometry, emit_vertical_bar_label,
-    premeasure_inside_bar_labels, premeasure_vertical_bar_labels, resolve_bar_label,
-    value_label_placement,
+    format_bare_numeric_label, premeasure_inside_bar_labels, premeasure_vertical_bar_labels,
+    resolve_bar_label, value_label_placement,
 };
 use crate::charts::cartesian::{
     AXIS_LINE_WIDTH_PT, CartesianChrome, CartesianFrameSpec, ChartLegendLoc, ChartOrientation,
@@ -24,18 +24,17 @@ use crate::charts::marks::{
     extract_secondary_axis_spec, finalize_overlay_marks_and_collisions, resolve_chart_legend,
     validate_marks,
 };
-use crate::charts::scales::{
-    normalize_f64_zero, validate_multiline_chart_text, validate_optional_chart_text,
-};
+use crate::charts::scales::{validate_multiline_chart_text, validate_optional_chart_text};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartOutput, ChartPrimitive, ChartStroke, ChartTextAnchor,
     ChartTextBaseline, ChartTextRenderStyle, ChartValueLabelStats, ChartViewport,
-    MeasuredMultilineText, layout_multiline_text, pt_from_f64, pt_non_neg_from_f64,
+    MeasuredMultilineText, ResolvedChartLabelText, layout_multiline_text, pt_from_f64,
+    pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartGeometryAnchor, ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, choose_contrasting_color, resolve_legible_label_color};
-use crate::format::{ValueFormatSpec, format_number, format_signed_delta};
-use crate::geometry::{Point, Pt};
+use crate::format::{NumericSignMode, ValueFormatSpec};
+use crate::geometry::{Point, Pt, normalize_f64_zero};
 use crate::spec::{BridgeStepKind, ChartVisibility, Rgba, StrokeStyle};
 use crate::text::{FontMeasurer, TextMeasureStyle};
 
@@ -43,6 +42,7 @@ use crate::text::{FontMeasurer, TextMeasureStyle};
 pub const VARIANCE_BRIDGE_BAND_PADDING: f64 = 0.34;
 
 const CONNECTOR_WIDTH_PT: f64 = 0.75;
+const BRIDGE_TOTAL_CONTINUITY_REL_TOL: f64 = 1e-9;
 const ZERO_SPINE_CLEARANCE_PT: f64 = 1.0;
 const DEFAULT_TOTAL_LABEL: &str = "Total";
 const DEFAULT_POSITIVE_LABEL: &str = "Positive";
@@ -158,6 +158,12 @@ where
     Ok(AccumulatedBridge { steps: accumulated })
 }
 
+fn bridge_total_matches_cursor(prev_end: f64, total_value: f64, domain_span: f64) -> bool {
+    let diff = (prev_end - total_value).abs();
+    let scale = prev_end.abs().max(total_value.abs()).max(domain_span);
+    diff <= scale * BRIDGE_TOTAL_CONTINUITY_REL_TOL
+}
+
 const fn step_label_weight(kind: BridgeStepKind) -> u16 {
     match kind {
         BridgeStepKind::Total => TOTAL_LABEL_WEIGHT,
@@ -169,11 +175,12 @@ fn format_step_label(
     kind: BridgeStepKind,
     value: f64,
     value_fmt: Option<&ValueFormatSpec>,
-) -> Result<String, ChartError> {
-    match kind {
-        BridgeStepKind::Total => Ok(format_number(value, value_fmt)?),
-        BridgeStepKind::Delta => Ok(format_signed_delta(value, value_fmt)?),
-    }
+) -> Result<ResolvedChartLabelText, ChartError> {
+    let sign_mode = match kind {
+        BridgeStepKind::Total => NumericSignMode::Standard,
+        BridgeStepKind::Delta => NumericSignMode::SignedDelta,
+    };
+    format_bare_numeric_label(value, value_fmt, sign_mode)
 }
 
 fn resolve_step_label_text(
@@ -181,9 +188,9 @@ fn resolve_step_label_text(
     kind: BridgeStepKind,
     value: f64,
     value_fmt: Option<&ValueFormatSpec>,
-) -> Result<String, ChartError> {
+) -> Result<ResolvedChartLabelText, ChartError> {
     match override_label {
-        Some(text) => Ok(text.to_owned()),
+        Some(text) => Ok(ResolvedChartLabelText::plain(text.to_owned())),
         None => format_step_label(kind, value, value_fmt),
     }
 }
@@ -422,7 +429,7 @@ pub fn render_variance_bridge(
                             let override_lbl =
                                 input_steps.get(idx).and_then(|s| s.value_label.as_deref());
                             Ok(PremeasureLabelEntry {
-                                text: resolve_step_label_text(
+                                label: resolve_step_label_text(
                                     override_lbl,
                                     step.kind,
                                     step.value,
@@ -471,7 +478,7 @@ pub fn render_variance_bridge(
                                 category_index: idx,
                                 series_index: None,
                                 span: (step.value != 0.0).then_some((step.lo, step.hi)),
-                                text: resolve_step_label_text(
+                                label: resolve_step_label_text(
                                     override_lbl,
                                     step.kind,
                                     step.value,
@@ -587,13 +594,25 @@ pub fn render_variance_bridge(
                 style: StrokeStyle::Dotted,
             };
             for idx in 0..accumulated.steps.len().saturating_sub(1) {
-                let (Some(step), Some(&bar_x), Some(&next_bar_x)) = (
+                let (Some(step), Some(next_step), Some(&bar_x), Some(&next_bar_x)) = (
                     accumulated.steps.get(idx),
+                    accumulated.steps.get(idx + 1),
                     bar_lefts.get(idx),
                     bar_lefts.get(idx + 1),
                 ) else {
                     continue;
                 };
+                let connects = match next_step.kind {
+                    BridgeStepKind::Delta => true,
+                    BridgeStepKind::Total => bridge_total_matches_cursor(
+                        step.end,
+                        next_step.value,
+                        bounds.d_max - bounds.d_min,
+                    ),
+                };
+                if !connects {
+                    continue;
+                }
                 if step.end < bounds.d_min || step.end > bounds.d_max {
                     continue;
                 }

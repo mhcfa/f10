@@ -303,3 +303,52 @@ fn c10_scenario_2_pass1_fail_fast_errors_and_exact_ast_paths() {
         "pages[0].root.spec.slices[0].color",
     );
 }
+
+#[test]
+fn phase2_scenario_5_pass1_rejects_unrepresentable_polar_sweeps_and_accepts_valid_extremes() {
+    let invalid_cases: &[(&[f64], usize)] = &[
+        (&[1e17, 1.0], 1),
+        (&[1.0, 1e17], 0),
+        (&[1e16, 1.0], 1),
+        (&[5e15, 5e15, 1.0], 2),
+        (&[1e13, 1.0], 1),
+        (&[1e-11, 1.591_579_008_406_408_3e-13, 1.0], 1),
+    ];
+
+    for &(values, offending_idx) in invalid_cases {
+        let expected_path = format!("pages[0].root.spec.slices[{offending_idx}].value");
+        let slices_json: Vec<Value> = values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| json!({ "label": format!("S{i}"), "value": v }))
+            .collect();
+        for mut spec in [valid_pie_spec(), valid_donut_spec()] {
+            spec["slices"] = json!(slices_json);
+            assert_ingest_err(&polar_doc(spec), ErrorCode::InvalidChart, &expected_path);
+        }
+    }
+
+    // Valid extreme dynamic ratios and small equal slices still ingest cleanly.
+    let valid_cases: Vec<Vec<f64>> = vec![
+        vec![1e12, 1.0],
+        vec![1.0, 1e12],
+        vec![1e-308, 1e-308],
+        vec![5e-324, 5e-324],
+        vec![1e-308; 32],
+    ];
+    for values in valid_cases {
+        let slices_json: Vec<Value> = values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| json!({ "label": format!("S{i}"), "value": v }))
+            .collect();
+        for mut spec in [valid_pie_spec(), valid_donut_spec()] {
+            spec["slices"] = json!(slices_json);
+            spec["valueFmt"] = json!("{:.2f}");
+            let raw = serde_json::to_string(&polar_doc(spec)).unwrap();
+            ingest_json(&raw).unwrap_or_else(|err| {
+                panic!("valid polar values {values:?} must ingest cleanly, got {err:?}")
+            });
+        }
+    }
+}

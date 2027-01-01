@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import { F10Error } from "../../src/errors.js";
-import type { VideoCheckResult } from "../../src/node/video/check.js";
 import {
   VIDEO_ERROR_CODES,
   VideoError,
@@ -9,7 +8,11 @@ import {
   isVideoErrorCode,
   rehydrateVideoError,
 } from "../../src/node/video/errors.js";
+import type { VideoCheckResult } from "../../src/node/video/types.js";
 import {
+  MAX_SAMPLE_RATE,
+  MIN_SAMPLE_RATE,
+  assertValidSampleRate,
   createSilenceWavPcm16,
   encodeWavFloat32,
   parseWav,
@@ -549,6 +552,11 @@ describe("Strict WAV parsing, float32 encoding, silence generation, and validati
     );
 
     // Invalid JS options throw F10Error("INVALID_VALUE")
+    expect(MIN_SAMPLE_RATE).toBe(8_000);
+    expect(MAX_SAMPLE_RATE).toBe(192_000);
+    expect(assertValidSampleRate(48_000, "test sampleRate")).toBe(48_000);
+    expect(() => assertValidSampleRate(4_000, "test sampleRate")).toThrowError(F10Error);
+    expect(() => assertValidSampleRate(192_001, "test sampleRate")).toThrowError(F10Error);
     expect(() => encodeWavFloat32(new Float32Array([Number.NaN]), 24_000, 1)).toThrowError(
       F10Error,
     );

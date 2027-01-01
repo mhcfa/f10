@@ -15,9 +15,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { F10Error } from "../../src/errors.js";
 import { assembleTimelineWav, masterNarrationAudio } from "../../src/node/video/audio.js";
-import type { LoadedBeatAudio } from "../../src/node/video/beat-audio.js";
 import type { ResolvedMusicBedConfig } from "../../src/node/video/config.js";
 import { isVideoError } from "../../src/node/video/errors.js";
+import type { LoadedBeatAudio } from "../../src/node/video/types.js";
 import {
   createSilenceWavPcm16,
   encodeWavFloat32,
@@ -101,6 +101,24 @@ function makeSineWav(
     }
   }
   return encodeWavPcm16(samples, sampleRate, channels);
+}
+
+function makeSineFloat32Wav(
+  sampleRate: number,
+  durationSec: number,
+  amp: number,
+  channels: 1 | 2 = 1,
+  freqHz = 440,
+): Uint8Array {
+  const frames = Math.round(sampleRate * durationSec);
+  const samples = new Float32Array(frames * channels);
+  for (let f = 0; f < frames; f += 1) {
+    const v = Math.sin((2 * Math.PI * freqHz * f) / sampleRate) * amp;
+    for (let c = 0; c < channels; c += 1) {
+      samples[f * channels + c] = v;
+    }
+  }
+  return encodeWavFloat32(samples, sampleRate, channels);
 }
 
 function rmsWindowDb(samples: Float32Array, aSec: number, bSec: number): number {
@@ -951,4 +969,411 @@ describe("Scenario 6: Pure-TS timeline assembly and FFmpeg -16 LUFS 2-pass stere
     const elapsedMs = performance.now() - started;
     expect(elapsedMs).toBeLessThan(8_000);
   }, 12_000);
+
+  it("fails fast in validateMusicBedInput when music.volumeDb or music.duckDb is omitted and rejects bogus AbortSignalLike objects", async () => {
+    const dir = makeTempDir("f10-music-required-opts-");
+    const silentWavPath = join(dir, "silent.wav");
+    const audibleWavPath = join(dir, "audible.wav");
+    const missingPath = join(dir, "does-not-exist.mp3");
+    writeFileSync(silentWavPath, createSilenceWavPcm16(48_000, 48_000, 2));
+    writeFileSync(audibleWavPath, makeSineWav(48_000, 1.0, 0.25, 2, 330));
+
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "b0", durationSec: 1.0, pauseAfter: 0 })],
+        }),
+      ],
+    });
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets: MINIMAL_TARGETS,
+      video: VIDEO_PRESETS["1080p"],
+    });
+
+    for (const filePath of [missingPath, silentWavPath, audibleWavPath]) {
+      const baseMusic = makeDefaultMusic(filePath);
+      const { volumeDb: _omitVol, ...withoutVolumeDb } = baseMusic;
+      const { duckDb: _omitDuck, ...withoutDuckDb } = baseMusic;
+
+      for (const [label, badMusic, expectedField] of [
+        ["omitted volumeDb", withoutVolumeDb, "music.volumeDb"],
+        ["undefined volumeDb", { ...baseMusic, volumeDb: undefined }, "music.volumeDb"],
+        ["omitted duckDb", withoutDuckDb, "music.duckDb"],
+        ["undefined duckDb", { ...baseMusic, duckDb: undefined }, "music.duckDb"],
+      ] as const) {
+        let caught: unknown;
+        try {
+          await Reflect.apply(masterNarrationAudio, undefined, [
+            tl,
+            new Map(),
+            {
+              ffmpegPath: "/definitely/never/invoked/ffmpeg",
+              music: badMusic,
+            },
+          ]);
+        } catch (err: unknown) {
+          caught = err;
+        }
+        expect(caught, `${label} (${filePath})`).toBeInstanceOf(F10Error);
+        if (caught instanceof F10Error) {
+          expect(caught.code, label).toBe("INVALID_VALUE");
+          expect(caught.message, label).toContain(expectedField);
+        }
+      }
+    }
+
+    // Bogus non-AbortSignal matching AbortSignalLike still throws F10Error("INVALID_VALUE")
+    await expect(
+      masterNarrationAudio(tl, new Map(), {
+        signal: {
+          aborted: true,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        },
+      }),
+    ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+  });
+
+  it("normalizes loud PCM16 and >0 dBFS float32 audio via headroom re-staging (-f wav) and falls back cleanly to bypass on unrecoverable out-of-range Pass 1 telemetry", async () => {
+    const sb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "loud", caption: "Loud clip", pauseAfter: 0 })],
+        }),
+      ],
+    });
+    const tl = solveVideoTimeline({
+      storyboard: sb,
+      targets: MINIMAL_TARGETS,
+      video: VIDEO_PRESETS["1080p"],
+      beatDurations: new Map([["loud", 2.0]]),
+    });
+    const expectedFrames = Math.round((tl.totalFrames / 30) * 48_000);
+
+    const loudCases: readonly {
+      readonly label: string;
+      readonly wav: Uint8Array;
+      readonly minInputLufs: number;
+    }[] = [
+      {
+        label: "full-scale 2 kHz mono PCM16",
+        wav: makeSineWav(48_000, 2.0, 1.0, 1, 2_000),
+        minInputLufs: 0,
+      },
+      {
+        label: "full-scale 2 kHz stereo PCM16",
+        wav: makeSineWav(48_000, 2.0, 1.0, 2, 2_000),
+        minInputLufs: 0,
+      },
+      {
+        label: "float32 +20 dBFS",
+        wav: makeSineFloat32Wav(48_000, 2.0, 10 ** (20 / 20) * Math.SQRT2, 1, 440),
+        minInputLufs: 17,
+      },
+      {
+        label: "float32 +25 dBFS (verifies -f wav prevents mpegts misdetection)",
+        wav: makeSineFloat32Wav(48_000, 2.0, 10 ** (25 / 20) * Math.SQRT2, 1, 440),
+        minInputLufs: 22,
+      },
+      {
+        label: "float32 +80 dBFS (saturates Pass 1 input_i histogram)",
+        wav: makeSineFloat32Wav(48_000, 2.0, 10 ** (80 / 20) * Math.SQRT2, 1, 440),
+        minInputLufs: 75,
+      },
+      {
+        label: "float32 +120 dBFS (exceeds input_tp > 99 and saturates input_i)",
+        wav: makeSineFloat32Wav(48_000, 2.0, 10 ** (120 / 20) * Math.SQRT2, 1, 440),
+        minInputLufs: 115,
+      },
+    ];
+
+    for (const c of loudCases) {
+      const res = await masterNarrationAudio(tl, new Map([["loud", c.wav]]));
+      expect(res.sampleRate, c.label).toBe(48_000);
+      expect(res.channels, c.label).toBe(2);
+      expect(res.frameCount, c.label).toBe(expectedFrames);
+      expect(res.durationDriftMs, c.label).toBe(0);
+      expect(res.loudness.normalizationType, c.label).toBe("linear");
+      expect(res.loudness.inputLufs, c.label).not.toBeNull();
+      expect(res.loudness.inputLufs ?? -999, c.label).toBeGreaterThan(c.minInputLufs);
+      expect(res.loudness.outputLufs, c.label).not.toBeNull();
+      expect(res.loudness.outputLufs ?? 0, c.label).toBeGreaterThanOrEqual(-16.5);
+      expect(res.loudness.outputLufs ?? 0, c.label).toBeLessThanOrEqual(-15.5);
+      expect(res.loudness.outputTruePeakDbtp ?? 0, c.label).toBeLessThanOrEqual(-1.4);
+    }
+
+    // Fake-FFmpeg out-of-range non-loud and absurdly huge telemetry -> clean bypass without Pass 2
+    const dir = makeTempDir("f10-loudnorm-bounds-");
+    const cannedWav = join(dir, "canned.wav");
+    writeFileSync(cannedWav, createSilenceWavPcm16(expectedFrames, 48_000, 2));
+    const normalClip = makeSineWav(48_000, 2.0, 0.2, 1, 440);
+
+    const outOfRangeCases: readonly {
+      readonly name: string;
+      readonly json: string;
+      readonly expectedInputLufs: number;
+    }[] = [
+      {
+        name: "input_lra-120",
+        json: '{"input_i":"-20.5","input_lra":"120.0","input_tp":"-2.0","input_thresh":"-30.5","target_offset":"0.0"}',
+        expectedInputLufs: -20.5,
+      },
+      {
+        name: "input_i-minus-105",
+        json: '{"input_i":"-105.0","input_lra":"2.0","input_tp":"-95.0","input_thresh":"-99.0","target_offset":"0.0"}',
+        expectedInputLufs: -105,
+      },
+      {
+        name: "absurd-tp-5000",
+        json: '{"input_i":"29.95","input_lra":"0.0","input_tp":"5000.0","input_thresh":"19.95","target_offset":"0.0"}',
+        expectedInputLufs: 29.95,
+      },
+    ];
+
+    for (const c of outOfRangeCases) {
+      const logFile = join(dir, `${c.name}.log`);
+      const fakeBin = join(dir, `fake-${c.name}.sh`);
+      writeFileSync(
+        fakeBin,
+        [
+          "#!/bin/sh",
+          `echo "$*" >> ${JSON.stringify(logFile)}`,
+          'case "$*" in',
+          '  *"measured_I="*)',
+          '    echo "ERROR: Pass 2 must not be invoked for out-of-range telemetry" >&2',
+          "    exit 222",
+          "    ;;",
+          '  *"-f null"*)',
+          `    echo '${c.json}' >&2`,
+          "    exit 0",
+          "    ;;",
+          "  *)",
+          "    for last; do :; done",
+          `    cp ${JSON.stringify(cannedWav)} "$last"`,
+          "    exit 0",
+          "    ;;",
+          "esac",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const res = await masterNarrationAudio(tl, new Map([["loud", normalClip]]), {
+        ffmpegPath: fakeBin,
+      });
+      expect(res.loudness.normalizationType, c.name).toBe("bypass");
+      expect(res.loudness.inputLufs, c.name).toBe(c.expectedInputLufs);
+      expect(res.frameCount, c.name).toBe(expectedFrames);
+
+      const loggedArgs = readFileSync(logFile, "utf8");
+      expect(loggedArgs, c.name).not.toContain("measured_I=");
+      expect(loggedArgs, c.name).not.toContain("volume=-");
+      expect(loggedArgs, c.name).toContain(`apad,atrim=end_sample=${expectedFrames}`);
+    }
+  }, 40_000);
+
+  it("enforces exact frame counts, <= 0.5-sample drift, integer limiter oversampling, and determinism across fractional-rate and 176.4 kHz mastering cases", async () => {
+    const dir = makeTempDir("f10-audio-exact-samples-");
+
+    // Reproducers 1-3: voice narration across heterogeneous/fractional-target sample rates
+    const voiceReproducers: readonly {
+      readonly label: string;
+      readonly fps: number;
+      readonly totalFrames: number;
+      readonly inputRate: number;
+      readonly masterRate: number;
+    }[] = [
+      {
+        label: "fps 45, 47 frames, 44.1 kHz -> 48 kHz",
+        fps: 45,
+        totalFrames: 47,
+        inputRate: 44_100,
+        masterRate: 48_000,
+      },
+      {
+        label: "fps 28, 29 frames, 44.1 kHz -> 48 kHz",
+        fps: 28,
+        totalFrames: 29,
+        inputRate: 44_100,
+        masterRate: 48_000,
+      },
+      {
+        label: "fps 48, 51 frames, 48 kHz -> 44.1 kHz",
+        fps: 48,
+        totalFrames: 51,
+        inputRate: 48_000,
+        masterRate: 44_100,
+      },
+    ];
+
+    for (const c of voiceReproducers) {
+      const sb = storyboard({
+        scenes: [
+          scene({
+            pageId: "p1",
+            beats: [beat({ id: "v0", caption: c.label, pauseAfter: 0 })],
+          }),
+        ],
+      });
+      const durSec = c.totalFrames / c.fps;
+      const tl = solveVideoTimeline({
+        storyboard: sb,
+        targets: MINIMAL_TARGETS,
+        video: { widthPx: 1920, heightPx: 1080, fps: c.fps },
+        beatDurations: new Map([["v0", durSec]]),
+      });
+      expect(tl.totalFrames, c.label).toBe(c.totalFrames);
+
+      const expectedFrames = Math.round((c.totalFrames / c.fps) * c.masterRate);
+      const clip = makeSineWav(c.inputRate, durSec, 0.2, 1, 440);
+      const r1 = await masterNarrationAudio(tl, new Map([["v0", clip]]), {
+        sampleRate: c.masterRate,
+      });
+      const r2 = await masterNarrationAudio(tl, new Map([["v0", clip]]), {
+        sampleRate: c.masterRate,
+      });
+
+      expect(r1.sampleRate, c.label).toBe(c.masterRate);
+      expect(r1.frameCount, c.label).toBe(expectedFrames);
+      expect(Math.abs(r1.durationDriftMs), c.label).toBeLessThanOrEqual(500 / c.masterRate + 1e-12);
+      if ((c.totalFrames * c.masterRate) % c.fps === 0) {
+        expect(r1.durationDriftMs, c.label).toBe(0);
+      }
+      expect(Buffer.compare(r1.wavBytes, r2.wavBytes), c.label).toBe(0);
+    }
+
+    // Reproducer 4: fps 29, 30 frames, 176.4 kHz music -> 176.4 kHz master
+    const music176Path = join(dir, "music-176k.wav");
+    writeFileSync(music176Path, makeSineWav(176_400, 1.5, 0.25, 2, 330));
+    const sb176 = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "m0", durationSec: 30 / 29, pauseAfter: 0 })],
+        }),
+      ],
+    });
+    const tl176 = solveVideoTimeline({
+      storyboard: sb176,
+      targets: MINIMAL_TARGETS,
+      video: { widthPx: 1920, heightPx: 1080, fps: 29 },
+    });
+    expect(tl176.totalFrames).toBe(30);
+    const expected176Frames = Math.round((30 / 29) * 176_400);
+
+    // Wrap real ffmpeg to inspect exact alimiter oversampleRate (must be <= 384_000 and exact multiple of 176_400)
+    const argLogPath = join(dir, "ffmpeg-176k-args.log");
+    const wrapperFfmpeg = join(dir, "log-ffmpeg.sh");
+    writeFileSync(
+      wrapperFfmpeg,
+      `#!/bin/sh\necho "$*" >> ${JSON.stringify(argLogPath)}\nexec ffmpeg "$@"\n`,
+      { mode: 0o755 },
+    );
+
+    const m176a = await masterNarrationAudio(tl176, new Map(), {
+      sampleRate: 176_400,
+      ffmpegPath: wrapperFfmpeg,
+      music: makeDefaultMusic(music176Path, { fadeInSec: 0.1, fadeOutSec: 0.1 }),
+    });
+    const m176b = await masterNarrationAudio(tl176, new Map(), {
+      sampleRate: 176_400,
+      music: makeDefaultMusic(music176Path, { fadeInSec: 0.1, fadeOutSec: 0.1 }),
+    });
+    expect(m176a.sampleRate).toBe(176_400);
+    expect(m176a.frameCount).toBe(expected176Frames);
+    expect(Math.abs(m176a.durationDriftMs)).toBeLessThanOrEqual(500 / 176_400 + 1e-12);
+    expect(Buffer.compare(m176a.wavBytes, m176b.wavBytes)).toBe(0);
+
+    const logged176Args = readFileSync(argLogPath, "utf8");
+    const oversampleMatch = logged176Args.match(/aresample=(\d+),alimiter=/);
+    expect(oversampleMatch).not.toBeNull();
+    const actualOversampleRate = Number(oversampleMatch?.[1]);
+    expect(actualOversampleRate).toBeLessThanOrEqual(384_000);
+    expect(actualOversampleRate % 176_400).toBe(0);
+    expect(actualOversampleRate).toBe(352_800);
+
+    // 5. 176.4 kHz voice + music combine
+    const sb176Combine = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "vc", caption: "176.4k voice + music", pauseAfter: 0.2 })],
+        }),
+      ],
+    });
+    const tl176Combine = solveVideoTimeline({
+      storyboard: sb176Combine,
+      targets: MINIMAL_TARGETS,
+      video: VIDEO_PRESETS["1080p"],
+      beatDurations: new Map([["vc", 1.0]]),
+    });
+    const expectedCombine176Frames = Math.round((tl176Combine.totalFrames / 30) * 176_400);
+    const voice176Clip = makeSineWav(176_400, 1.0, 0.2, 1, 440);
+    const combineA = await masterNarrationAudio(tl176Combine, new Map([["vc", voice176Clip]]), {
+      sampleRate: 176_400,
+      music: makeDefaultMusic(music176Path, { fadeInSec: 0.1, fadeOutSec: 0.1 }),
+    });
+    const combineB = await masterNarrationAudio(tl176Combine, new Map([["vc", voice176Clip]]), {
+      sampleRate: 176_400,
+      music: makeDefaultMusic(music176Path, { fadeInSec: 0.1, fadeOutSec: 0.1 }),
+    });
+    expect(combineA.frameCount).toBe(expectedCombine176Frames);
+    expect(combineA.durationDriftMs).toBe(0);
+    expect(combineA.loudness.outputTruePeakDbtp ?? 0).toBeLessThanOrEqual(-1.4);
+    expect(Buffer.compare(combineA.wavBytes, combineB.wavBytes)).toBe(0);
+
+    // 6. loop: false shorter music bus at fractional target sample count
+    const shortMusicPath = join(dir, "short-music-176k.wav");
+    writeFileSync(shortMusicPath, makeSineWav(176_400, 0.6, 0.25, 2, 260));
+    const sbNoLoop = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "nl", durationSec: 50 / 29, pauseAfter: 0 })],
+        }),
+      ],
+    });
+    const tlNoLoop = solveVideoTimeline({
+      storyboard: sbNoLoop,
+      targets: MINIMAL_TARGETS,
+      video: { widthPx: 1920, heightPx: 1080, fps: 29 },
+    });
+    expect(tlNoLoop.totalFrames).toBe(50);
+    const expectedNoLoopFrames = Math.round((50 / 29) * 176_400);
+    const noLoopRes = await masterNarrationAudio(tlNoLoop, new Map(), {
+      sampleRate: 176_400,
+      music: makeDefaultMusic(shortMusicPath, { loop: false, fadeInSec: 0.05, fadeOutSec: 0.1 }),
+    });
+    expect(noLoopRes.frameCount).toBe(expectedNoLoopFrames);
+    expect(Math.abs(noLoopRes.durationDriftMs)).toBeLessThanOrEqual(500 / 176_400 + 1e-12);
+
+    // 7. Short-clip bypass (< 400 ms) at fractional target sample count (fps 45, 11 frames, 44.1 kHz -> 48 kHz)
+    const sbShortFrac = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [beat({ id: "sf", caption: "Short fractional", pauseAfter: 0 })],
+        }),
+      ],
+    });
+    const shortDurSec = 11 / 45;
+    const tlShortFrac = solveVideoTimeline({
+      storyboard: sbShortFrac,
+      targets: MINIMAL_TARGETS,
+      video: { widthPx: 1920, heightPx: 1080, fps: 45 },
+      beatDurations: new Map([["sf", shortDurSec]]),
+    });
+    expect(tlShortFrac.totalFrames).toBe(11);
+    const expectedShortFracFrames = Math.round((11 / 45) * 48_000);
+    const shortFracRes = await masterNarrationAudio(
+      tlShortFrac,
+      new Map([["sf", makeSineWav(44_100, shortDurSec, 0.2, 1, 440)]]),
+    );
+    expect(shortFracRes.loudness.normalizationType).toBe("bypass");
+    expect(shortFracRes.frameCount).toBe(expectedShortFracFrames);
+    expect(Math.abs(shortFracRes.durationDriftMs)).toBeLessThanOrEqual(500 / 48_000 + 1e-12);
+  }, 60_000);
 });

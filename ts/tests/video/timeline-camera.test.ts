@@ -1,10 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import type { DocumentTargets } from "../../src/audit.js";
+import type { DocumentTargets, Rect } from "../../src/audit.js";
 import { auditVideoTimeline } from "../../src/video/audit.js";
 import { scene, storyboard, target } from "../../src/video/builders.js";
 import { easeInOutCubic, lerp } from "../../src/video/easing.js";
-import { solveVideoTimeline } from "../../src/video/timeline/index.js";
+import { computeRectsUnion, resolveStoryboard } from "../../src/video/resolver/index.js";
+import type { ResolvedStoryboardResult } from "../../src/video/resolver/index.js";
+import {
+  analyzeResolvedVideoTimeline,
+  solveVideoTimeline,
+} from "../../src/video/timeline/index.js";
+import { assertDefined, assertFrameUnit } from "../helpers/assertions.js";
 import { assertMonotonic } from "../helpers/video-timeline.js";
 
 describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", () => {
@@ -99,38 +105,26 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
       targets: makeTargets(),
       video: fps10,
     });
-    const fullPageZoomed = fullPageTl.stateAt(8);
-    const fullPageZoomedOut = fullPageTl.stateAt(16); // after 0.4s zoom-out to full-bg
-    expect(fullPageZoomed.type).toBe("frame");
-    expect(fullPageZoomedOut.type).toBe("frame");
-    if (fullPageZoomed.type === "frame" && fullPageZoomedOut.type === "frame") {
-      const cam = fullPageZoomed.state.camera;
-      expect(cam).toBeDefined();
-      if (cam !== undefined) {
-        assertValidCameraRect(cam.rect);
-        const zoom = pageW / cam.rect.width;
-        expect(zoom).toBeLessThanOrEqual(3.5 + 1e-9);
-        const screenTop = (96 - cam.rect.y) * zoom;
-        const screenBottom = (324 - cam.rect.y) * zoom;
-        expect(screenTop).toBeGreaterThanOrEqual(-1e-6);
-        expect(screenBottom).toBeLessThanOrEqual(pageH + 1e-6);
-      }
-      // Explicit zoom to full-page smoothly returns to resting `{}` with camera omitted!
-      expect(fullPageZoomedOut.state).toEqual({});
-    }
+    const fullPageZoomed = assertFrameUnit(fullPageTl.stateAt(8), "fullPageZoomed");
+    const fullPageZoomedOut = assertFrameUnit(fullPageTl.stateAt(16), "fullPageZoomedOut"); // after 0.4s zoom-out to full-bg
+    const cam = assertDefined(fullPageZoomed.state.camera, "fullPageZoomed.state.camera");
+    assertValidCameraRect(cam.rect);
+    const zoom = pageW / cam.rect.width;
+    expect(zoom).toBeLessThanOrEqual(3.5 + 1e-9);
+    const screenTop = (96 - cam.rect.y) * zoom;
+    const screenBottom = (324 - cam.rect.y) * zoom;
+    expect(screenTop).toBeGreaterThanOrEqual(-1e-6);
+    expect(screenBottom).toBeLessThanOrEqual(pageH + 1e-6);
+    // Explicit zoom to full-page smoothly returns to resting `{}` with camera omitted!
+    expect(fullPageZoomedOut.state).toEqual({});
     // Mid-zoom-out frame at t=1.2s is strictly between card-a rect and full page!
-    const fullPageMidOut = fullPageTl.stateAt(12);
-    if (
-      fullPageZoomed.type === "frame" &&
-      fullPageMidOut.type === "frame" &&
-      fullPageZoomed.state.camera !== undefined &&
-      fullPageMidOut.state.camera !== undefined
-    ) {
-      expect(fullPageMidOut.state.camera.rect.width).toBeGreaterThan(
-        fullPageZoomed.state.camera.rect.width,
-      );
-      expect(fullPageMidOut.state.camera.rect.width).toBeLessThan(pageW);
-    }
+    const fullPageMidOut = assertFrameUnit(fullPageTl.stateAt(12), "fullPageMidOut");
+    const fullPageMidOutCam = assertDefined(
+      fullPageMidOut.state.camera,
+      "fullPageMidOut.state.camera",
+    );
+    expect(fullPageMidOutCam.rect.width).toBeGreaterThan(cam.rect.width);
+    expect(fullPageMidOutCam.rect.width).toBeLessThan(pageW);
 
     // 2. Single zoom (`until: "nextBeat"`): easeInOutCubic geometric scale, static-hold FrameRun dedup,
     //    smooth release over `defaults.releaseDurationSec`, and final-beat release before transitionStartSec.
@@ -187,18 +181,13 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
     const sz0 = singleZoomTl.stateAt(0);
     expect(sz0.type === "frame" && sz0.state.camera === undefined).toBe(true);
     // Frame 3 (t=0.3s, u=0.5, easeInOutCubic(0.5)=0.5): geometric midpoint sqrt(pageW * targetW)!
-    const szMid = singleZoomTl.stateAt(3);
-    const szHold = singleZoomTl.stateAt(8);
-    if (
-      szMid.type === "frame" &&
-      szHold.type === "frame" &&
-      szMid.state.camera !== undefined &&
-      szHold.state.camera !== undefined
-    ) {
-      assertValidCameraRect(szMid.state.camera.rect);
-      const expectedGeomW = Math.sqrt(pageW * szHold.state.camera.rect.width);
-      expect(Math.abs(szMid.state.camera.rect.width - expectedGeomW)).toBeLessThan(1e-6);
-    }
+    const szMid = assertFrameUnit(singleZoomTl.stateAt(3), "szMid");
+    const szHold = assertFrameUnit(singleZoomTl.stateAt(8), "szHold");
+    const szMidCam = assertDefined(szMid.state.camera, "szMid.state.camera");
+    const szHoldCam = assertDefined(szHold.state.camera, "szHold.state.camera");
+    assertValidCameraRect(szMidCam.rect);
+    const expectedGeomW = Math.sqrt(pageW * szHoldCam.rect.width);
+    expect(Math.abs(szMidCam.rect.width - expectedGeomW)).toBeLessThan(1e-6);
     // Static hold frames [6..12] coalesce into a single static-hold FrameRun!
     const holdRun = singleZoomTl.renderPlan.find(
       (r) => r.startFrame === 6 && r.unit.type === "frame",
@@ -280,52 +269,38 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
       video: fps10,
     });
 
-    const poseA = panTl.stateAt(6);
-    const poseB = panTl.stateAt(16);
-    expect(poseA.type === "frame" && poseB.type === "frame").toBe(true);
-    if (
-      poseA.type === "frame" &&
-      poseB.type === "frame" &&
-      poseA.state.camera !== undefined &&
-      poseB.state.camera !== undefined
-    ) {
-      const maxABWidth = Math.max(poseA.state.camera.rect.width, poseB.state.camera.rect.width);
-      // Every frame during direct A -> B pan [10..14] must stay <= max(wA, wB) (zero zoom-out bounce!)
-      for (let f = 10; f <= 14; f += 1) {
-        const u = panTl.stateAt(f);
-        expect(u.type).toBe("frame");
-        if (u.type === "frame" && u.state.camera !== undefined) {
-          assertValidCameraRect(u.state.camera.rect);
-          expect(u.state.camera.rect.width).toBeLessThanOrEqual(maxABWidth + 1e-6);
-        }
-      }
-      // Mid-release interruption at frame 21 (t=2.1, releasing), frame 22 (t=2.2, exact handoff), frame 23 (zooming to A)
-      const f21 = panTl.stateAt(21);
-      const f22 = panTl.stateAt(22);
-      const f23 = panTl.stateAt(23);
-      if (
-        f21.type === "frame" &&
-        f22.type === "frame" &&
-        f23.type === "frame" &&
-        f21.state.camera !== undefined &&
-        f22.state.camera !== undefined &&
-        f23.state.camera !== undefined
-      ) {
-        // At t=2.1 width is growing toward pageW; at t=2.2 it reaches mid-release width sqrt(wB * pageW);
-        // at t=2.3 it starts zooming back down toward wA smoothly (width strictly < f22 width)!
-        expect(f21.state.camera.rect.width).toBeGreaterThan(poseB.state.camera.rect.width);
-        const expectedMidRelW = Math.sqrt(poseB.state.camera.rect.width * pageW);
-        expect(Math.abs(f22.state.camera.rect.width - expectedMidRelW)).toBeLessThan(1e-6);
-        expect(f23.state.camera.rect.width).toBeLessThan(f22.state.camera.rect.width);
-      }
-      // Outgoing slide transition preserves fromState.camera even with empty overrides & emphasisBoxes!
-      const tr = panTl.stateAt(31);
-      expect(tr.type).toBe("transition");
-      if (tr.type === "transition") {
-        expect(tr.transition.fromState?.overrides).toBeUndefined();
-        expect(tr.transition.fromState?.emphasisBoxes).toBeUndefined();
-        expect(tr.transition.fromState?.camera).toEqual(poseA.state.camera);
-      }
+    const poseA = assertFrameUnit(panTl.stateAt(6), "poseA");
+    const poseB = assertFrameUnit(panTl.stateAt(16), "poseB");
+    const poseACam = assertDefined(poseA.state.camera, "poseA.state.camera");
+    const poseBCam = assertDefined(poseB.state.camera, "poseB.state.camera");
+    const maxABWidth = Math.max(poseACam.rect.width, poseBCam.rect.width);
+    // Every frame during direct A -> B pan [10..14] must stay <= max(wA, wB) (zero zoom-out bounce!)
+    for (let f = 10; f <= 14; f += 1) {
+      const u = assertFrameUnit(panTl.stateAt(f), `pan frame ${f}`);
+      const uCam = assertDefined(u.state.camera, `pan frame ${f} camera`);
+      assertValidCameraRect(uCam.rect);
+      expect(uCam.rect.width).toBeLessThanOrEqual(maxABWidth + 1e-6);
+    }
+    // Mid-release interruption at frame 21 (t=2.1, releasing), frame 22 (t=2.2, exact handoff), frame 23 (zooming to A)
+    const f21 = assertFrameUnit(panTl.stateAt(21), "f21");
+    const f22 = assertFrameUnit(panTl.stateAt(22), "f22");
+    const f23 = assertFrameUnit(panTl.stateAt(23), "f23");
+    const f21Cam = assertDefined(f21.state.camera, "f21.state.camera");
+    const f22Cam = assertDefined(f22.state.camera, "f22.state.camera");
+    const f23Cam = assertDefined(f23.state.camera, "f23.state.camera");
+    // At t=2.1 width is growing toward pageW; at t=2.2 it reaches mid-release width sqrt(wB * pageW);
+    // at t=2.3 it starts zooming back down toward wA smoothly (width strictly < f22 width)!
+    expect(f21Cam.rect.width).toBeGreaterThan(poseBCam.rect.width);
+    const expectedMidRelW = Math.sqrt(poseBCam.rect.width * pageW);
+    expect(Math.abs(f22Cam.rect.width - expectedMidRelW)).toBeLessThan(1e-6);
+    expect(f23Cam.rect.width).toBeLessThan(f22Cam.rect.width);
+    // Outgoing slide transition preserves fromState.camera even with empty overrides & emphasisBoxes!
+    const tr = panTl.stateAt(31);
+    expect(tr.type).toBe("transition");
+    if (tr.type === "transition") {
+      expect(tr.transition.fromState?.overrides).toBeUndefined();
+      expect(tr.transition.fromState?.emphasisBoxes).toBeUndefined();
+      expect(tr.transition.fromState?.camera).toEqual(poseACam);
     }
 
     // 4. Timing warnings: ACTION_EXCEEDS_BEAT (vs beat end / transitionStartSec) & ATTENTION_BEFORE_ENTRANCE.
@@ -958,10 +933,8 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
 
       const s0Samples: CameraScreenSample[] = [];
       for (let f = 0; f <= 15; f += 1) {
-        const u = tl.stateAt(f);
-        if (u.type === "frame") {
-          s0Samples.push(decodeCameraSample(u.state.camera?.rect, pageW, pageH, vpW, vpH));
-        }
+        const u = assertFrameUnit(tl.stateAt(f), `portrait beat 0 frame ${f}`);
+        s0Samples.push(decodeCameraSample(u.state.camera?.rect, pageW, pageH, vpW, vpH));
       }
       assertStraightAndMonotonic(
         s0Samples,
@@ -977,10 +950,8 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
 
       const s1Samples: CameraScreenSample[] = [];
       for (let f = 24; f <= 39; f += 1) {
-        const u = tl.stateAt(f);
-        if (u.type === "frame") {
-          s1Samples.push(decodeCameraSample(u.state.camera?.rect, pageW, pageH, vpW, vpH));
-        }
+        const u = assertFrameUnit(tl.stateAt(f), `portrait beat 1 frame ${f}`);
+        s1Samples.push(decodeCameraSample(u.state.camera?.rect, pageW, pageH, vpW, vpH));
       }
       assertStraightAndMonotonic(
         s1Samples,
@@ -1054,17 +1025,15 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
 
       const vSamples: CameraScreenSample[] = [];
       for (let f = 0; f <= 18; f += 1) {
-        const u = tl.stateAt(f);
-        if (u.type === "frame") {
-          const r = u.state.camera?.rect;
-          if (r !== undefined) {
-            expect(r.x).toBeGreaterThanOrEqual(-1e-6);
-            expect(r.x + r.width).toBeLessThanOrEqual(pageW + 1e-6);
-            expect(r.y).toBeGreaterThanOrEqual(restY0 - 1e-6);
-            expect(r.y + r.height).toBeLessThanOrEqual(restY1 + 1e-6);
-          }
-          vSamples.push(decodeCameraSample(r, pageW, pageH, vpW, vpH));
+        const u = assertFrameUnit(tl.stateAt(f), `vertical letterbox frame ${f}`);
+        const r = u.state.camera?.rect;
+        if (r !== undefined) {
+          expect(r.x).toBeGreaterThanOrEqual(-1e-6);
+          expect(r.x + r.width).toBeLessThanOrEqual(pageW + 1e-6);
+          expect(r.y).toBeGreaterThanOrEqual(restY0 - 1e-6);
+          expect(r.y + r.height).toBeLessThanOrEqual(restY1 + 1e-6);
         }
+        vSamples.push(decodeCameraSample(r, pageW, pageH, vpW, vpH));
       }
       assertStraightAndMonotonic(
         vSamples,
@@ -2423,15 +2392,13 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
     // 3 exact static holds: [0..9] hero-band, [10..14] lower-band, [15..19] hero-band (zero transition frames!)
     expect(hardCutTl.renderPlan).toHaveLength(3);
     expect(hardCutTl.renderPlan.map((r) => r.repeatCount)).toEqual([10, 5, 5]);
-    const uBeforeCut = hardCutTl.stateAt(9);
-    const uAtCut1 = hardCutTl.stateAt(10);
-    const uAtCut2 = hardCutTl.stateAt(15);
-    if (uBeforeCut.type === "frame" && uAtCut1.type === "frame" && uAtCut2.type === "frame") {
-      expect(uAtCut1.state.camera?.rect.y).toBeGreaterThan(
-        (uBeforeCut.state.camera?.rect.y ?? 0) + 200,
-      );
-      expect(uAtCut2.state.camera).toEqual(uBeforeCut.state.camera);
-    }
+    const uBeforeCut = assertFrameUnit(hardCutTl.stateAt(9), "uBeforeCut");
+    const uAtCut1 = assertFrameUnit(hardCutTl.stateAt(10), "uAtCut1");
+    const uAtCut2 = assertFrameUnit(hardCutTl.stateAt(15), "uAtCut2");
+    const beforeCutCam = assertDefined(uBeforeCut.state.camera, "uBeforeCut.state.camera");
+    const atCut1Cam = assertDefined(uAtCut1.state.camera, "uAtCut1.state.camera");
+    expect(atCut1Cam.rect.y).toBeGreaterThan(beforeCutCam.rect.y + 200);
+    expect(uAtCut2.state.camera).toEqual(beforeCutCam);
 
     // 2b. Short final beat where `durationSec: 0` release begins immediately at tStart (`targetPose !== restPose`):
     //     snaps to `targetPose` at tStart and smoothly interpolates back to `restPose` over [tStart, relEnd].
@@ -2901,6 +2868,134 @@ describe("Camera framing, optical dolly, intra-beat zoom, and pre-framed zoom", 
     );
     expect(earlyWarnings).toHaveLength(2);
   });
+
+  it("handles missing, zero-area, and NaN zoom target rects via shared computeRectsUnion without NaN leakage", () => {
+    // 1. Direct computeRectsUnion boundary tests
+    expect(computeRectsUnion([])).toBeUndefined();
+    expect(
+      computeRectsUnion([
+        { x: 10, y: 20, width: 0, height: 100 },
+        { x: 30, y: 40, width: 100, height: 0 },
+        { x: 50, y: 60, width: -10, height: 50 },
+      ]),
+    ).toBeUndefined();
+    expect(computeRectsUnion([{ x: Number.NaN, y: 10, width: 100, height: 50 }])).toBeUndefined();
+    expect(
+      computeRectsUnion([
+        { x: Number.NaN, y: 0, width: 100, height: 100 },
+        { x: 40, y: 60, width: 200, height: 100 },
+      ]),
+    ).toEqual({ x: 40, y: 60, width: 200, height: 100 });
+
+    // 2. Synthetic ResolvedStoryboardResult zoom targets passed to analyzeResolvedVideoTimeline
+    const video = { widthPx: 960, heightPx: 540, fps: 10 };
+    const validRect: Rect = { x: 60, y: 120, width: 320, height: 180 };
+    const baseTargets: DocumentTargets = {
+      pages: [
+        {
+          page: 1,
+          pageId: "p1",
+          size: { width: 960, height: 540 },
+          nodes: [
+            { id: "card-a", kind: "box", astPath: "pages[0].root.children[0]", rect: validRect },
+            {
+              id: "card-b",
+              kind: "box",
+              astPath: "pages[0].root.children[1]",
+              rect: { x: 440, y: 120, width: 200, height: 180 },
+            },
+          ],
+          spans: [],
+        },
+      ],
+    };
+
+    const singleSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "z-single",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [{ effect: "zoom", target: target.node("card-a"), until: "sceneEnd" }],
+            },
+          ],
+        }),
+      ],
+    });
+    const pairSb = storyboard({
+      scenes: [
+        scene({
+          pageId: "p1",
+          beats: [
+            {
+              id: "z-pair",
+              durationSec: 1.0,
+              pauseAfter: 0,
+              actions: [
+                {
+                  effect: "zoom",
+                  targets: [target.node("card-a"), target.node("card-b")],
+                  until: "sceneEnd",
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+
+    const baselineSingle = solveVideoTimeline({
+      storyboard: singleSb,
+      targets: baseTargets,
+      video,
+    });
+    const baseResolvedPair = resolveStoryboard(pairSb, baseTargets, video);
+
+    // (a) Missing rect on any target -> returns undefined and omits zoom camera segments
+    const missingRectAnalyzed = analyzeResolvedVideoTimeline({
+      resolved: withPatchedZoomRects(baseResolvedPair, [validRect, undefined]),
+      video,
+    });
+    const missingUnit = missingRectAnalyzed.timeline?.stateAt(8);
+    expect(missingUnit?.type).toBe("frame");
+    if (missingUnit?.type === "frame") {
+      expect(missingUnit.state.camera).toBeUndefined();
+    }
+
+    // (b) Zero-area-only rects -> computeRectsUnion yields undefined and omits zoom camera segments
+    const zeroAreaAnalyzed = analyzeResolvedVideoTimeline({
+      resolved: withPatchedZoomRects(baseResolvedPair, [
+        { x: 60, y: 120, width: 0, height: 180 },
+        { x: 440, y: 120, width: 200, height: 0 },
+      ]),
+      video,
+    });
+    const zeroUnit = zeroAreaAnalyzed.timeline?.stateAt(8);
+    expect(zeroUnit?.type).toBe("frame");
+    if (zeroUnit?.type === "frame") {
+      expect(zeroUnit.state.camera).toBeUndefined();
+    }
+
+    // (c) Partial-NaN rect alongside valid rect -> skips NaN rect without leaking y=0 into minY,
+    //     producing exact same camera pose as zooming solely on card-a!
+    const nanPairAnalyzed = analyzeResolvedVideoTimeline({
+      resolved: withPatchedZoomRects(baseResolvedPair, [
+        validRect,
+        { x: Number.NaN, y: 0, width: 100, height: 100 },
+      ]),
+      video,
+    });
+    const nanUnit = nanPairAnalyzed.timeline?.stateAt(8);
+    const baseUnit = baselineSingle.stateAt(8);
+    expect(nanUnit?.type).toBe("frame");
+    expect(baseUnit.type).toBe("frame");
+    if (nanUnit?.type === "frame" && baseUnit.type === "frame") {
+      expect(nanUnit.state.camera).toEqual(baseUnit.state.camera);
+    }
+  });
 });
 
 interface CameraScreenSample {
@@ -2994,4 +3089,44 @@ function assertStraightAndMonotonic(
     expect(sm.viewY).toBeLessThan(pageH);
     expect(sm.viewY + sm.vh).toBeGreaterThan(0);
   }
+}
+
+function withPatchedZoomRects(
+  resolved: ResolvedStoryboardResult,
+  rects: readonly (Rect | undefined)[],
+): ResolvedStoryboardResult {
+  return {
+    ...resolved,
+    scenes: resolved.scenes.map((sc) => ({
+      ...sc,
+      actions: sc.actions.map((act) =>
+        act.action.effect === "zoom" && act.resolvedTargets !== undefined
+          ? {
+              ...act,
+              resolvedTargets: act.resolvedTargets.map((rt, idx) => {
+                const patched = rects[idx];
+                if (patched === undefined) {
+                  if (rt.selectorType === "sankeyPath") {
+                    return {
+                      ok: rt.ok,
+                      selectorType: rt.selectorType,
+                      ownerNode: rt.ownerNode,
+                      nodeIds: rt.nodeIds,
+                      pathTargets: rt.pathTargets,
+                    };
+                  }
+                  return {
+                    ok: rt.ok,
+                    frameTarget: rt.frameTarget,
+                    selectorType: rt.selectorType,
+                    ...(rt.ownerNode !== undefined ? { ownerNode: rt.ownerNode } : {}),
+                  };
+                }
+                return { ...rt, rect: patched };
+              }),
+            }
+          : act,
+      ),
+    })),
+  };
 }

@@ -2,8 +2,10 @@
 
 use std::f32::consts::SQRT_2;
 
-use crate::compiler::bind::table::BoundTable;
-use crate::compiler::bind::{BoundDocument, BoundFill, BoundGradientStop, BoundListItem};
+use crate::compiler::bind::table::{BoundTable, BoundTableBorder};
+use crate::compiler::bind::{
+    BoundDocument, BoundFill, BoundGradientStop, BoundListItem, BoundStrokeSide,
+};
 use crate::compiler::ingest::ValidatedGradientPoint;
 use crate::compiler::layout::LaidOutDocument;
 use crate::compiler::layout::table::LaidOutTable;
@@ -17,6 +19,9 @@ use crate::text::TextShaper;
 
 /// Quarter-circle cubic Bézier control-point ratio: `4 * (sqrt(2) - 1) / 3`.
 pub(super) const KAPPA: f32 = 4.0 * (SQRT_2 - 1.0) / 3.0;
+
+/// Minimum remaining arc length in `pt` emitted as a trailing segment (suppresses rogue miter spikes).
+pub(super) const STUB_EPS_PT: f64 = 1e-6;
 
 /// Lazily initialized or borrowed `TextShaper` shared across chart emission passes.
 pub(super) enum SharedTextShaper<'f, 'b> {
@@ -217,7 +222,7 @@ pub(super) struct TrimmedConnectorPolyline {
 }
 
 /// Computes the 3 triangle vertices `[tip, base_left, base_right]` for an arrowhead in `pt`.
-pub(super) fn triangle_arrowhead_vertices(
+fn triangle_arrowhead_vertices(
     tip: (f64, f64),
     dir: (f64, f64),
     dims: ArrowDimensions,
@@ -358,7 +363,175 @@ pub(super) fn trim_arrowed_segment(
     })
 }
 
-/// Computes trimmed polyline shaft points and start/end triangle vertices for a `diagram` connector polyline (`render_points.len() >= 3`).
+/// Computes multi-segment arc-length-trimmed polyline shaft points and start/end triangle
+/// vertices for an `f64` connector polyline.
+///
+/// Arrowhead tips stay anchored to `pts[0]` / `*pts.last()` oriented along the first / last
+/// non-degenerate segment (`seg_len > STUB_EPS_PT`) even when terminal legs are shorter than
+/// arrowhead length. When `total_len <= start_trim + end_trim + STUB_EPS_PT`, the shaft is
+/// omitted while arrowheads remain intact.
+pub(super) fn trim_connector_polyline_f64(
+    pts: &[(f64, f64)],
+    weight: f32,
+    start_arrow: ArrowHead,
+    end_arrow: ArrowHead,
+    target: EmitTarget,
+) -> Result<TrimmedConnectorPolyline, F10Error> {
+    for &(x, y) in pts {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(emit_failed(
+                target,
+                format!("non-finite diagram connector point ({x}, {y})"),
+            ));
+        }
+    }
+
+    let weight_f64 = f64::from(weight);
+    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
+    let total_trim = start_trim + end_trim;
+    if !start_trim.is_finite() || !end_trim.is_finite() || !total_trim.is_finite() {
+        return Err(emit_failed(
+            target,
+            format!("connector arrowhead dimensions overflow finite range for weight {weight}pt"),
+        ));
+    }
+
+    let (Some(&first_pt), Some(&last_pt)) = (pts.first(), pts.last()) else {
+        return Ok(TrimmedConnectorPolyline {
+            shaft_points: Vec::new(),
+            start_head: None,
+            end_head: None,
+        });
+    };
+    if pts.len() < 2 {
+        return Ok(TrimmedConnectorPolyline {
+            shaft_points: Vec::new(),
+            start_head: None,
+            end_head: None,
+        });
+    }
+
+    let mut total_len = 0.0_f64;
+    let mut first_dir: Option<(f64, f64)> = None;
+    let mut last_dir: Option<(f64, f64)> = None;
+    for pair in pts.windows(2) {
+        let [a, b] = *pair else {
+            continue;
+        };
+        let dx = b.0 - a.0;
+        let dy = b.1 - a.1;
+        let seg_len = dx.hypot(dy);
+        if !seg_len.is_finite() {
+            return Err(emit_failed(
+                target,
+                "connector segment length overflows finite range".to_owned(),
+            ));
+        }
+        total_len += seg_len;
+        if !total_len.is_finite() {
+            return Err(emit_failed(
+                target,
+                "connector total length overflows finite range".to_owned(),
+            ));
+        }
+        if seg_len > STUB_EPS_PT {
+            let ux = dx / seg_len;
+            let uy = dy / seg_len;
+            if first_dir.is_none() {
+                first_dir = Some((-ux, -uy));
+            }
+            last_dir = Some((ux, uy));
+        }
+    }
+
+    let (Some(start_dir), Some(end_dir)) = (first_dir, last_dir) else {
+        return Ok(TrimmedConnectorPolyline {
+            shaft_points: Vec::new(),
+            start_head: None,
+            end_head: None,
+        });
+    };
+
+    let mut shaft_points: Vec<(f32, f32)> = Vec::new();
+    if total_len > total_trim + STUB_EPS_PT {
+        let s_lo = start_trim;
+        let s_hi = total_len - end_trim;
+        shaft_points.reserve(pts.len() + 2);
+        let mut acc = 0.0_f64;
+
+        let push_shaft_pt = |out: &mut Vec<(f32, f32)>, pt: (f64, f64)| -> Result<(), F10Error> {
+            let xf = pt.0 as f32;
+            let yf = pt.1 as f32;
+            if !xf.is_finite() || !yf.is_finite() {
+                return Err(emit_failed(
+                    target,
+                    format!("diagram connector shaft coordinate ({xf}, {yf}) overflows f32"),
+                ));
+            }
+            if out.last().is_none_or(|&prev| {
+                (f64::from(xf) - f64::from(prev.0)).hypot(f64::from(yf) - f64::from(prev.1))
+                    > STUB_EPS_PT
+            }) {
+                out.push((xf, yf));
+            }
+            Ok(())
+        };
+
+        for pair in pts.windows(2) {
+            let [a, b] = *pair else {
+                continue;
+            };
+            let seg_len = (b.0 - a.0).hypot(b.1 - a.1);
+            let seg_s0 = acc;
+            let seg_s1 = acc + seg_len;
+            acc = seg_s1;
+            if seg_len <= 0.0 || seg_s1 <= s_lo + 1e-12 || seg_s0 >= s_hi - 1e-12 {
+                continue;
+            }
+            let t0 = if seg_s0 < s_lo {
+                ((s_lo - seg_s0) / seg_len).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let t1 = if seg_s1 > s_hi {
+                ((s_hi - seg_s0) / seg_len).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if t1 <= t0 {
+                continue;
+            }
+            let p_lo = if t0 == 0.0 {
+                a
+            } else {
+                (a.0 + (b.0 - a.0) * t0, a.1 + (b.1 - a.1) * t0)
+            };
+            let p_hi = if t1 == 1.0 {
+                b
+            } else {
+                (a.0 + (b.0 - a.0) * t1, a.1 + (b.1 - a.1) * t1)
+            };
+            push_shaft_pt(&mut shaft_points, p_lo)?;
+            push_shaft_pt(&mut shaft_points, p_hi)?;
+        }
+        if shaft_points.len() < 2 {
+            shaft_points.clear();
+        }
+    }
+
+    let start_head =
+        resolve_arrowhead_vertices(start_arrow, first_pt, start_dir, weight_f64, target)?;
+    let end_head = resolve_arrowhead_vertices(end_arrow, last_pt, end_dir, weight_f64, target)?;
+
+    Ok(TrimmedConnectorPolyline {
+        shaft_points,
+        start_head,
+        end_head,
+    })
+}
+
+/// Computes trimmed polyline shaft points and start/end triangle vertices for a `diagram` connector polyline.
 pub(super) fn trim_connector_polyline(
     render_points: &[Point],
     weight: f32,
@@ -368,135 +541,9 @@ pub(super) fn trim_connector_polyline(
 ) -> Result<TrimmedConnectorPolyline, F10Error> {
     let mut pts: Vec<(f64, f64)> = Vec::with_capacity(render_points.len());
     for pt in render_points {
-        let x = f64::from(pt.x.get());
-        let y = f64::from(pt.y.get());
-        if !x.is_finite() || !y.is_finite() {
-            return Err(emit_failed(
-                target,
-                format!("non-finite diagram connector point ({x}, {y})"),
-            ));
-        }
-        pts.push((x, y));
+        pts.push((f64::from(pt.x.get()), f64::from(pt.y.get())));
     }
-
-    let weight_f64 = f64::from(weight);
-    let start_trim = start_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
-    let end_trim = end_arrow.dimensions(weight_f64).map_or(0.0, |d| d.length);
-    if !start_trim.is_finite() || !end_trim.is_finite() {
-        return Err(emit_failed(
-            target,
-            format!("connector arrowhead dimensions overflow finite range for weight {weight}pt"),
-        ));
-    }
-
-    let [p0, p1, ..] = pts.as_slice() else {
-        return Ok(TrimmedConnectorPolyline {
-            shaft_points: Vec::new(),
-            start_head: None,
-            end_head: None,
-        });
-    };
-    let [.., pm, pn] = pts.as_slice() else {
-        return Ok(TrimmedConnectorPolyline {
-            shaft_points: Vec::new(),
-            start_head: None,
-            end_head: None,
-        });
-    };
-    let p0 = *p0;
-    let p1 = *p1;
-    let pm = *pm;
-    let pn = *pn;
-
-    let sdx = p1.0 - p0.0;
-    let sdy = p1.1 - p0.1;
-    let s_len = sdx.hypot(sdy);
-    if !s_len.is_finite() {
-        return Err(emit_failed(
-            target,
-            "connector start segment length overflows finite range".to_owned(),
-        ));
-    }
-
-    let edx = pn.0 - pm.0;
-    let edy = pn.1 - pm.1;
-    let e_len = edx.hypot(edy);
-    if !e_len.is_finite() {
-        return Err(emit_failed(
-            target,
-            "connector end segment length overflows finite range".to_owned(),
-        ));
-    }
-
-    let mut shaft = pts;
-    if start_trim > 0.0 {
-        if start_trim >= s_len {
-            shaft.remove(0);
-        } else if s_len > 0.0
-            && let Some(first) = shaft.first_mut()
-        {
-            *first = (
-                p0.0 + (sdx / s_len) * start_trim,
-                p0.1 + (sdy / s_len) * start_trim,
-            );
-        }
-    }
-    if end_trim > 0.0 {
-        if end_trim >= e_len {
-            shaft.pop();
-        } else if e_len > 0.0
-            && let Some(last) = shaft.last_mut()
-        {
-            *last = (
-                pn.0 - (edx / e_len) * end_trim,
-                pn.1 - (edy / e_len) * end_trim,
-            );
-        }
-    }
-
-    let mut distinct_f32: Vec<(f32, f32)> = Vec::with_capacity(shaft.len());
-    for (x, y) in shaft {
-        let xf = x as f32;
-        let yf = y as f32;
-        if !xf.is_finite() || !yf.is_finite() {
-            return Err(emit_failed(
-                target,
-                format!("diagram connector shaft coordinate ({xf}, {yf}) overflows f32"),
-            ));
-        }
-        if distinct_f32.last().copied() != Some((xf, yf)) {
-            distinct_f32.push((xf, yf));
-        }
-    }
-
-    let start_head = if !start_arrow.is_none() && s_len > 0.0 {
-        resolve_arrowhead_vertices(
-            start_arrow,
-            p0,
-            (-sdx / s_len, -sdy / s_len),
-            weight_f64,
-            target,
-        )?
-    } else {
-        None
-    };
-    let end_head = if !end_arrow.is_none() && e_len > 0.0 {
-        resolve_arrowhead_vertices(
-            end_arrow,
-            pn,
-            (edx / e_len, edy / e_len),
-            weight_f64,
-            target,
-        )?
-    } else {
-        None
-    };
-
-    Ok(TrimmedConnectorPolyline {
-        shaft_points: distinct_f32,
-        start_head,
-        end_head,
-    })
+    trim_connector_polyline_f64(&pts, weight, start_arrow, end_arrow, target)
 }
 
 /// Clamps corner radius to `0..=min(width, height) / 2` (returning `0` on invalid/non-positive inputs).
@@ -615,6 +662,75 @@ pub(super) fn validate_document_pages(
     Ok(())
 }
 
+/// Resolved stroke side and 1 or 2 finite `f32` centerline coordinates for a `BoundTableBorder` band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct TableBorderBandLines {
+    pub side: BoundStrokeSide,
+    pub first_center: f32,
+    pub second_center: Option<f32>,
+}
+
+/// Computes the 1 or 2 finite `f32` centerline coordinates for `border` starting at `band_origin_f64`.
+pub(super) fn table_border_band_lines(
+    band_origin_f64: f64,
+    border: BoundTableBorder,
+    target: EmitTarget,
+) -> Result<TableBorderBandLines, F10Error> {
+    let to_center_f32 = |center_f64: f64| -> Result<f32, F10Error> {
+        let center = center_f64 as f32;
+        if !center.is_finite() {
+            return Err(emit_failed(
+                target,
+                format!("table border center coordinate ({center_f64}) overflows f32"),
+            ));
+        }
+        Ok(center)
+    };
+
+    match border {
+        BoundTableBorder::Solid { weight, color } => Ok(TableBorderBandLines {
+            side: BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Solid,
+            },
+            first_center: to_center_f32(band_origin_f64 + 0.5 * f64::from(weight.get()))?,
+            second_center: None,
+        }),
+        BoundTableBorder::Dashed { weight, color } => Ok(TableBorderBandLines {
+            side: BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Dashed,
+            },
+            first_center: to_center_f32(band_origin_f64 + 0.5 * f64::from(weight.get()))?,
+            second_center: None,
+        }),
+        BoundTableBorder::Dotted { weight, color } => Ok(TableBorderBandLines {
+            side: BoundStrokeSide {
+                weight,
+                color,
+                style: StrokeStyle::Dotted,
+            },
+            first_center: to_center_f32(band_origin_f64 + 0.5 * f64::from(weight.get()))?,
+            second_center: None,
+        }),
+        BoundTableBorder::Double { weight, gap, color } => {
+            let w_f64 = f64::from(weight.get());
+            let g_f64 = f64::from(gap.get());
+            Ok(TableBorderBandLines {
+                side: BoundStrokeSide {
+                    weight,
+                    color,
+                    style: StrokeStyle::Solid,
+                },
+                first_center: to_center_f32(band_origin_f64 + 0.5 * w_f64)?,
+                second_center: Some(to_center_f32(band_origin_f64 + 1.5 * w_f64 + g_f64)?),
+            })
+        }
+    }
+}
+
 /// Validates 1:1 row and per-row cell count parity between `BoundTable` and `LaidOutTable`.
 pub(super) fn validate_table_shape(
     node_id: NodeId,
@@ -654,14 +770,17 @@ pub(super) fn validate_table_shape(
 
 #[cfg(test)]
 mod tests {
-    use crate::compiler::bind::{BoundFill, BoundGradientStop, BoundListItem};
+    use crate::compiler::bind::table::BoundTableBorder;
+    use crate::compiler::bind::{BoundFill, BoundGradientStop, BoundListItem, BoundStrokeSide};
     use crate::compiler::emit::common::{
-        ClassifiedFill, clamp_radius, classify_fill, collect_bound_list_items, emit_failed,
-        is_degenerate_uniform_stroke,
+        ClassifiedFill, TableBorderBandLines, clamp_radius, classify_fill,
+        collect_bound_list_items, emit_failed, is_degenerate_uniform_stroke,
+        table_border_band_lines, trim_connector_polyline, trim_connector_polyline_f64,
     };
     use crate::compiler::ingest::ValidatedGradientPoint;
     use crate::error::{EmitTarget, ErrorCode};
-    use crate::spec::Rgba;
+    use crate::geometry::{Point, Pt};
+    use crate::spec::{ArrowHead, Rgba, StrokeStyle};
 
     const RED: Rgba = Rgba {
         r: 255,
@@ -804,5 +923,300 @@ mod tests {
         let raster = emit_failed(EmitTarget::Raster, "boom".to_owned());
         assert_eq!(raster.code(), ErrorCode::RasterEmitFailed);
         assert!(raster.to_string().contains("raster emission failed: boom"));
+    }
+
+    #[test]
+    fn table_border_band_lines_computes_single_double_and_overflow_errors() {
+        let w = Pt::new("w", 2.0).unwrap();
+        let gap = Pt::new("gap", 1.5).unwrap();
+        let solid = table_border_band_lines(
+            10.0,
+            BoundTableBorder::Solid {
+                weight: w,
+                color: RED,
+            },
+            EmitTarget::Pdf,
+        )
+        .unwrap();
+        assert_eq!(
+            solid,
+            TableBorderBandLines {
+                side: BoundStrokeSide {
+                    weight: w,
+                    color: RED,
+                    style: StrokeStyle::Solid,
+                },
+                first_center: 11.0,
+                second_center: None,
+            }
+        );
+
+        let dashed = table_border_band_lines(
+            10.0,
+            BoundTableBorder::Dashed {
+                weight: w,
+                color: RED,
+            },
+            EmitTarget::Pdf,
+        )
+        .unwrap();
+        assert_eq!(dashed.side.style, StrokeStyle::Dashed);
+        assert_eq!(dashed.first_center, 11.0);
+        assert_eq!(dashed.second_center, None);
+
+        let dotted = table_border_band_lines(
+            10.0,
+            BoundTableBorder::Dotted {
+                weight: w,
+                color: BLUE,
+            },
+            EmitTarget::Raster,
+        )
+        .unwrap();
+        assert_eq!(dotted.side.style, StrokeStyle::Dotted);
+        assert_eq!(dotted.first_center, 11.0);
+        assert_eq!(dotted.second_center, None);
+
+        let double = table_border_band_lines(
+            10.0,
+            BoundTableBorder::Double {
+                weight: w,
+                gap,
+                color: BLUE,
+            },
+            EmitTarget::Raster,
+        )
+        .unwrap();
+        assert_eq!(
+            double,
+            TableBorderBandLines {
+                side: BoundStrokeSide {
+                    weight: w,
+                    color: BLUE,
+                    style: StrokeStyle::Solid,
+                },
+                first_center: 11.0,
+                second_center: Some(14.5),
+            }
+        );
+
+        let overflow_pdf = table_border_band_lines(
+            f64::from(f32::MAX),
+            BoundTableBorder::Double {
+                weight: Pt::new("w", 1.0e38).unwrap(),
+                gap: Pt::new("gap", 1.0e38).unwrap(),
+                color: RED,
+            },
+            EmitTarget::Pdf,
+        )
+        .unwrap_err();
+        assert_eq!(overflow_pdf.code(), ErrorCode::PdfEmitFailed);
+        assert!(
+            overflow_pdf
+                .to_string()
+                .contains("table border center coordinate")
+                && overflow_pdf.to_string().contains("overflows f32")
+        );
+
+        let overflow_raster = table_border_band_lines(
+            4.0e38,
+            BoundTableBorder::Solid {
+                weight: w,
+                color: RED,
+            },
+            EmitTarget::Raster,
+        )
+        .unwrap_err();
+        assert_eq!(overflow_raster.code(), ErrorCode::RasterEmitFailed);
+        assert!(
+            overflow_raster
+                .to_string()
+                .contains("table border center coordinate")
+                && overflow_raster.to_string().contains("overflows f32")
+        );
+    }
+
+    #[test]
+    fn trim_connector_polyline_handles_multi_segment_stubs_collapse_duplicates_and_errors() {
+        let approx =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4;
+        let pt_xy = |x: f32, y: f32| Point {
+            x: Pt::new("x", x).unwrap(),
+            y: Pt::new("y", y).unwrap(),
+        };
+
+        // 1. 2-point segment with both arrows (weight 1.0 -> base 2.0 -> arrow length 6.0, width 5.6).
+        let two_pt = trim_connector_polyline_f64(
+            &[(0.0, 0.0), (20.0, 0.0)],
+            1.0,
+            ArrowHead::Triangle,
+            ArrowHead::Triangle,
+            EmitTarget::Pdf,
+        )
+        .unwrap();
+        assert_eq!(two_pt.shaft_points.len(), 2);
+        assert!(approx(two_pt.shaft_points[0], (6.0, 0.0)));
+        assert!(approx(two_pt.shaft_points[1], (14.0, 0.0)));
+        assert!(approx(two_pt.start_head.unwrap()[0], (0.0, 0.0)));
+        assert!(approx(two_pt.end_head.unwrap()[0], (20.0, 0.0)));
+
+        // 2. Z-elbow with short 3pt terminal horizontal stub (< 6pt arrowhead length):
+        //    trimming continues 3pt into the preceding vertical segment, while end_head stays
+        //    anchored at (23, 20) pointing (+1, 0) along the terminal 3pt stub.
+        let z_elbow = [
+            pt_xy(0.0, 0.0),
+            pt_xy(20.0, 0.0),
+            pt_xy(20.0, 20.0),
+            pt_xy(23.0, 20.0),
+        ];
+        let trimmed_z = trim_connector_polyline(
+            &z_elbow,
+            1.0,
+            ArrowHead::None,
+            ArrowHead::Triangle,
+            EmitTarget::Raster,
+        )
+        .unwrap();
+        assert_eq!(trimmed_z.shaft_points.len(), 3);
+        assert!(approx(trimmed_z.shaft_points[0], (0.0, 0.0)));
+        assert!(approx(trimmed_z.shaft_points[1], (20.0, 0.0)));
+        assert!(approx(trimmed_z.shaft_points[2], (20.0, 17.0)));
+        assert_eq!(trimmed_z.start_head, None);
+        let end_tri = trimmed_z.end_head.expect("expected end arrowhead");
+        assert!(approx(end_tri[0], (23.0, 20.0)));
+        assert!(approx(end_tri[1], (17.0, 22.8)));
+        assert!(approx(end_tri[2], (17.0, 17.2)));
+
+        // 3. Multi-segment trim on BOTH ends simultaneously (both 2pt stubs consumed + 4pt into neighbors).
+        let both_stubs = trim_connector_polyline_f64(
+            &[
+                (0.0, 0.0),
+                (2.0, 0.0),
+                (2.0, 20.0),
+                (22.0, 20.0),
+                (22.0, 22.0),
+            ],
+            1.0,
+            ArrowHead::Triangle,
+            ArrowHead::Triangle,
+            EmitTarget::Raster,
+        )
+        .unwrap();
+        assert_eq!(both_stubs.shaft_points.len(), 3);
+        assert!(approx(both_stubs.shaft_points[0], (2.0, 4.0)));
+        assert!(approx(both_stubs.shaft_points[1], (2.0, 20.0)));
+        assert!(approx(both_stubs.shaft_points[2], (18.0, 20.0)));
+        let st = both_stubs.start_head.expect("expected start arrowhead");
+        assert!(approx(st[0], (0.0, 0.0)));
+        assert!(approx(st[1], (6.0, -2.8)));
+        assert!(approx(st[2], (6.0, 2.8)));
+        let en = both_stubs.end_head.expect("expected end arrowhead");
+        assert!(approx(en[0], (22.0, 22.0)));
+        assert!(approx(en[1], (19.2, 16.0)));
+        assert!(approx(en[2], (24.8, 16.0)));
+
+        // 4. `total_len <= start_trim + end_trim`: empty shaft with intact arrowheads.
+        let collapsed = trim_connector_polyline_f64(
+            &[(0.0, 0.0), (3.0, 0.0), (3.0, 2.0)],
+            1.0,
+            ArrowHead::Triangle,
+            ArrowHead::Triangle,
+            EmitTarget::Pdf,
+        )
+        .unwrap();
+        assert!(collapsed.shaft_points.is_empty());
+        assert!(approx(collapsed.start_head.unwrap()[0], (0.0, 0.0)));
+        assert!(approx(collapsed.end_head.unwrap()[0], (3.0, 2.0)));
+
+        // 5. Duplicate terminal and interior vertices still resolve exact terminal directions.
+        let dups = trim_connector_polyline_f64(
+            &[
+                (0.0, 0.0),
+                (0.0, 0.0),
+                (10.0, 0.0),
+                (10.0, 0.0),
+                (10.0, 10.0),
+                (10.0, 10.0),
+            ],
+            1.0,
+            ArrowHead::Triangle,
+            ArrowHead::Triangle,
+            EmitTarget::Raster,
+        )
+        .unwrap();
+        assert_eq!(dups.shaft_points.len(), 3);
+        assert!(approx(dups.shaft_points[0], (6.0, 0.0)));
+        assert!(approx(dups.shaft_points[1], (10.0, 0.0)));
+        assert!(approx(dups.shaft_points[2], (10.0, 4.0)));
+        assert!(approx(dups.start_head.unwrap()[0], (0.0, 0.0)));
+        assert!(approx(dups.end_head.unwrap()[0], (10.0, 10.0)));
+
+        // 6. Degenerate `< 2` points or all-zero segments emit empty shaft and `None` arrowheads.
+        for degen in [&[(1.0, 2.0)][..], &[(1.0, 2.0), (1.0, 2.0)][..]] {
+            let res = trim_connector_polyline_f64(
+                degen,
+                1.0,
+                ArrowHead::Triangle,
+                ArrowHead::Triangle,
+                EmitTarget::Raster,
+            )
+            .unwrap();
+            assert!(res.shaft_points.is_empty());
+            assert_eq!(res.start_head, None);
+            assert_eq!(res.end_head, None);
+        }
+
+        // 7. Exact untrimmed `t = 0` / `t = 1` vertex preservation (zero 1-ULP drift).
+        let exact_pts = [
+            (10.123_456_7_f64, 20.765_432_1_f64),
+            (33.333_333_3_f64, 20.765_432_1_f64),
+            (33.333_333_3_f64, 77.777_777_7_f64),
+        ];
+        let untrimmed = trim_connector_polyline_f64(
+            &exact_pts,
+            1.0,
+            ArrowHead::None,
+            ArrowHead::None,
+            EmitTarget::Pdf,
+        )
+        .unwrap();
+        assert_eq!(
+            untrimmed.shaft_points,
+            exact_pts
+                .iter()
+                .map(|&(x, y)| (x as f32, y as f32))
+                .collect::<Vec<_>>()
+        );
+
+        // 8. Non-finite inputs, dimension overflow, and f32 shaft coordinate overflow return Err.
+        let nan_err = trim_connector_polyline_f64(
+            &[(f64::NAN, 0.0), (10.0, 0.0)],
+            1.0,
+            ArrowHead::None,
+            ArrowHead::None,
+            EmitTarget::Pdf,
+        )
+        .unwrap_err();
+        assert_eq!(nan_err.code(), ErrorCode::PdfEmitFailed);
+
+        let f32_overflow = trim_connector_polyline_f64(
+            &[(0.0, 0.0), (1.0e39, 0.0)],
+            1.0,
+            ArrowHead::None,
+            ArrowHead::None,
+            EmitTarget::Raster,
+        )
+        .unwrap_err();
+        assert_eq!(f32_overflow.code(), ErrorCode::RasterEmitFailed);
+
+        let seg_overflow = trim_connector_polyline_f64(
+            &[(-1.0e308, 0.0), (1.0e308, 0.0)],
+            1.0,
+            ArrowHead::None,
+            ArrowHead::None,
+            EmitTarget::Pdf,
+        )
+        .unwrap_err();
+        assert_eq!(seg_overflow.code(), ErrorCode::PdfEmitFailed);
     }
 }

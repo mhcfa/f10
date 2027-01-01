@@ -7656,4 +7656,117 @@ mod enabled {
         assert_eq!(cxn_alpha, Some("50000"));
         assert_eq!(s2[11].child("p:txBody").unwrap().text_content(), "OP-LBL");
     }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn pptx_svg_fallback_png_unions_nested_and_doubly_nested_clip_paths() {
+        use crate::image_fixtures::encode_base64;
+
+        let fonts = default_latin_fonts();
+        let single_nested_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+            <defs>
+                <rect id="r2" x="20" y="0" width="60" height="100"/>
+                <clipPath id="inner"><rect x="20" y="0" width="60" height="100"/></clipPath>
+                <clipPath id="outer">
+                    <rect x="0" y="0" width="60" height="100"/>
+                    <use href="#r2" clip-path="url(#inner)"/>
+                </clipPath>
+            </defs>
+            <rect x="0" y="0" width="100" height="100" fill="#ff0000" clip-path="url(#outer)"/>
+        </svg>"##;
+
+        let doubly_nested_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+            <defs>
+                <clipPath id="c3"><rect x="30" y="0" width="50" height="100"/></clipPath>
+                <clipPath id="c2"><rect x="25" y="0" width="50" height="100"/></clipPath>
+                <rect id="r3" x="20" y="0" width="60" height="100" clip-path="url(#c3)"/>
+                <clipPath id="c1">
+                    <rect x="0" y="0" width="40" height="100"/>
+                    <use href="#r3" clip-path="url(#c2)"/>
+                </clipPath>
+            </defs>
+            <rect x="0" y="0" width="100" height="100" fill="#ff0000" clip-path="url(#c1)"/>
+        </svg>"##;
+
+        // Embedded sub-SVG forces `MediaSlotKind::SvgRasterOnly` (`image2.png`), while pure-vector
+        // `single_nested_svg` exercises `MediaSlotKind::SvgVector` (`image1_fallback.png`).
+        let doubly_b64 = encode_base64(doubly_nested_svg.as_bytes());
+        let embedded_doubly_svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+                <image width="100" height="100" href="data:image/svg+xml;base64,{doubly_b64}"/>
+            </svg>"##
+        );
+
+        let mut images = ImageAssets::new();
+        images.insert("nested_vec", single_nested_svg.as_bytes().to_vec());
+        images.insert(
+            "nested_raster_only",
+            embedded_doubly_svg.as_bytes().to_vec(),
+        );
+
+        let spec = json!({
+            "defaultPageSize": { "width": 300.0, "height": 150.0 },
+            "themes": minimal_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "root": {
+                    "type": "row",
+                    "gap": 10.0,
+                    "children": [
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "nested_vec", "fit": "fill" }
+                            }
+                        },
+                        {
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": { "type": "image", "key": "nested_raster_only", "fit": "fill" }
+                            }
+                        }
+                    ]
+                }
+            }]
+        });
+
+        let doc = compile_ok(&spec, &fonts, &images);
+        assert!(!doc.has_errors());
+        let (_, parsed) = emit_and_parse(&doc, &PptxOptions::default());
+
+        let px_at = |px: &[u8], w: u32, x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * w + x) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+
+        // 1. SvgVector fallback PNG (`image1_fallback.png`, 2x = 200x200): overlap at x=40pt (80px) is solid red.
+        let fb1 = parsed.entry("ppt/media/image1_fallback.png").unwrap();
+        let (w1, h1, _, px1) = decode_png_bytes(&fb1.data);
+        assert_eq!((w1, h1), (200, 200));
+        assert_eq!(px_at(&px1, w1, 20, 100), [255, 0, 0, 255]);
+        assert_eq!(px_at(&px1, w1, 80, 100), [255, 0, 0, 255]);
+        assert_eq!(px_at(&px1, w1, 140, 100), [255, 0, 0, 255]);
+        assert_eq!(px_at(&px1, w1, 180, 100), [0, 0, 0, 0]);
+
+        // 2. SvgRasterOnly PNG (`image2.png`, 2x = 200x200): doubly-nested clip via embedded sub-SVG
+        //    renders solid red at x=15, 35, 45, 70pt (30, 70, 90, 140px) and transparent at x=78, 90pt.
+        let img2 = parsed.entry("ppt/media/image2.png").unwrap();
+        let (w2, h2, _, px2) = decode_png_bytes(&img2.data);
+        assert_eq!((w2, h2), (200, 200));
+        assert_eq!(px_at(&px2, w2, 30, 100), [255, 0, 0, 255]);
+        assert_eq!(px_at(&px2, w2, 70, 100), [255, 0, 0, 255]);
+        assert_eq!(px_at(&px2, w2, 90, 100), [255, 0, 0, 255]);
+        assert_eq!(px_at(&px2, w2, 140, 100), [255, 0, 0, 255]);
+        assert_eq!(px_at(&px2, w2, 156, 100), [0, 0, 0, 0]);
+        assert_eq!(px_at(&px2, w2, 180, 100), [0, 0, 0, 0]);
+    }
 }

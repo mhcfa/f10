@@ -57,6 +57,7 @@ export class FontSet implements Disposable {
   constructor();
   free(): void;
   [Symbol.dispose](): void;
+  blobBytes(index: number): Uint8Array | undefined;
   blobCount(): number;
   faceCount(): number;
   faces(): string;
@@ -71,6 +72,7 @@ export class ImageAssets implements Disposable {
   free(): void;
   [Symbol.dispose](): void;
   containsKey(key: string): boolean;
+  get(key: string): Uint8Array | undefined;
   insert(key: string, bytes: Uint8Array): void;
   isEmpty(): boolean;
   keys(): string[];

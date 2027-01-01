@@ -663,8 +663,8 @@ impl<'a> PageSolver<'a> {
             resolve_box_axis_final(pre_w.outer, eff_parent_w, insets_w_f64, child_alloc_w);
         let outer_h =
             resolve_box_axis_final(pre_h.outer, eff_parent_h, insets_h_f64, child_alloc_h);
-        let inner_w = pt_non_neg_f64(f64::from(outer_w.get()) - insets_w_f64);
-        let inner_h = pt_non_neg_f64(f64::from(outer_h.get()) - insets_h_f64);
+        let inner_w = Pt::non_negative_from_f64_saturated(f64::from(outer_w.get()) - insets_w_f64);
+        let inner_h = Pt::non_negative_from_f64_saturated(f64::from(outer_h.get()) - insets_h_f64);
 
         let raw_content_w =
             (insets_w_f64 + f64::from(child_content_w.get())).max(desired_w_f64.unwrap_or(0.0));
@@ -672,11 +672,14 @@ impl<'a> PageSolver<'a> {
             (insets_h_f64 + f64::from(child_content_h.get())).max(desired_h_f64.unwrap_or(0.0));
         let (content_w, content_h) = if b.is_painted_leaf() {
             (
-                pt_non_neg_f64(raw_content_w.max(f64::from(outer_w.get()))),
-                pt_non_neg_f64(raw_content_h.max(f64::from(outer_h.get()))),
+                Pt::non_negative_from_f64_saturated(raw_content_w.max(f64::from(outer_w.get()))),
+                Pt::non_negative_from_f64_saturated(raw_content_h.max(f64::from(outer_h.get()))),
             )
         } else {
-            (pt_non_neg_f64(raw_content_w), pt_non_neg_f64(raw_content_h))
+            (
+                Pt::non_negative_from_f64_saturated(raw_content_w),
+                Pt::non_negative_from_f64_saturated(raw_content_h),
+            )
         };
 
         let positioned_child = measured_child.map(|child| {
@@ -774,7 +777,7 @@ impl<'a> PageSolver<'a> {
 
     fn resolve_box_axis_pre(&mut self, node: &BoundIndexedNode, req: BoxAxisRequest) -> BoxAxisPre {
         if let Some(outer_f64) = req.desired_f64 {
-            let outer = pt_non_neg_f64(outer_f64);
+            let outer = Pt::non_negative_from_f64_saturated(outer_f64);
             if let Some(max_p) = req.eff_parent.max_bound() {
                 let max_p_f64 = f64::from(max_p.get());
                 if outer_f64 > max_p_f64 {
@@ -790,13 +793,14 @@ impl<'a> PageSolver<'a> {
                     node,
                     req.axis,
                     displayed_overflow_excess(
-                        pt_non_neg_f64(req.insets_f64),
+                        Pt::non_negative_from_f64_saturated(req.insets_f64),
                         outer,
                         req.insets_f64 - outer_f64,
                     ),
                 );
             }
-            let inner_avail = pt_non_neg_f64(f64::from(outer.get()) - req.insets_f64);
+            let inner_avail =
+                Pt::non_negative_from_f64_saturated(f64::from(outer.get()) - req.insets_f64);
             let child_constraint = if req.align == Align::Stretch && !req.child_is_explicit {
                 AxisConstraint::Tight(inner_avail)
             } else {
@@ -816,13 +820,13 @@ impl<'a> PageSolver<'a> {
                         node,
                         req.axis,
                         displayed_overflow_excess(
-                            pt_non_neg_f64(req.insets_f64),
+                            Pt::non_negative_from_f64_saturated(req.insets_f64),
                             outer,
                             req.insets_f64 - outer_f64,
                         ),
                     );
                 }
-                let inner_avail = pt_non_neg_f64(outer_f64 - req.insets_f64);
+                let inner_avail = Pt::non_negative_from_f64_saturated(outer_f64 - req.insets_f64);
                 let child_constraint = if req.align == Align::Stretch && !req.child_is_explicit {
                     AxisConstraint::Tight(inner_avail)
                 } else {
@@ -840,13 +844,13 @@ impl<'a> PageSolver<'a> {
                         node,
                         req.axis,
                         displayed_overflow_excess(
-                            pt_non_neg_f64(req.insets_f64),
+                            Pt::non_negative_from_f64_saturated(req.insets_f64),
                             max_p,
                             req.insets_f64 - max_p_f64,
                         ),
                     );
                 }
-                let inner_avail = pt_non_neg_f64(max_p_f64 - req.insets_f64);
+                let inner_avail = Pt::non_negative_from_f64_saturated(max_p_f64 - req.insets_f64);
                 BoxAxisPre {
                     outer: None,
                     child_constraint: AxisConstraint::Loose(inner_avail),
@@ -945,7 +949,7 @@ impl<'a> PageSolver<'a> {
             let max_m_f64 = f64::from(max_m.get());
             let remaining_f64 = if auto_plus_gap_f64 > max_m_f64 {
                 let excess = displayed_overflow_excess(
-                    pt_non_neg_f64(auto_plus_gap_f64),
+                    Pt::non_negative_from_f64_saturated(auto_plus_gap_f64),
                     max_m,
                     auto_plus_gap_f64 - max_m_f64,
                 );
@@ -966,7 +970,9 @@ impl<'a> PageSolver<'a> {
                         continue;
                     };
                     let slot_main = if total_weight > 0.0 {
-                        pt_non_neg_f64(remaining_f64 * (f64::from(weight) / total_weight))
+                        Pt::non_negative_from_f64_saturated(
+                            remaining_f64 * (f64::from(weight) / total_weight),
+                        )
                     } else {
                         Pt::ZERO
                     };
@@ -1001,10 +1007,12 @@ impl<'a> PageSolver<'a> {
                 if active_flex || effective_justify != Justify::Start {
                     bound
                 } else {
-                    pt_non_neg_f64(auto_sum_f64 + total_gap_f64).min(bound)
+                    Pt::non_negative_from_f64_saturated(auto_sum_f64 + total_gap_f64).min(bound)
                 }
             }
-            AxisConstraint::Unbounded => pt_non_neg_f64(auto_sum_f64 + total_gap_f64),
+            AxisConstraint::Unbounded => {
+                Pt::non_negative_from_f64_saturated(auto_sum_f64 + total_gap_f64)
+            }
         };
 
         let mut max_child_cross_alloc = Pt::ZERO;
@@ -1091,7 +1099,7 @@ impl<'a> PageSolver<'a> {
             };
             let slot_main = slot.slot_main;
             let child = slot.measured;
-            let main_pos = pt_non_neg_f64(cursor_f64);
+            let main_pos = Pt::non_negative_from_f64_saturated(cursor_f64);
             let child_cross = cross_axis.size_component(child.size);
             let cross_pos = align_offset(cross_align, outer_cross, child_cross);
             let (dx, dy) = main_axis.make_offset(main_pos, cross_pos);
@@ -1111,7 +1119,7 @@ impl<'a> PageSolver<'a> {
             }
         }
 
-        let content_main = pt_non_neg_f64(content_main_f64 + total_gap_f64);
+        let content_main = Pt::non_negative_from_f64_saturated(content_main_f64 + total_gap_f64);
         let size = main_axis.make_size(outer_main, outer_cross);
         let content_size = main_axis.make_size(content_main, content_cross);
         let kind = match main_axis {
@@ -1345,13 +1353,13 @@ impl<'a> PageSolver<'a> {
             (AxisConstraint::Tight(w), AxisConstraint::Loose(h)) => {
                 let w_f64 = f64::from(w.get());
                 let h_f64 = f64::from(h.get());
-                let resolved_h = pt_non_neg_f64((w_f64 / ratio).min(h_f64));
+                let resolved_h = Pt::non_negative_from_f64_saturated((w_f64 / ratio).min(h_f64));
                 size_non_neg(w, resolved_h)
             }
             (AxisConstraint::Loose(w), AxisConstraint::Tight(h)) => {
                 let w_f64 = f64::from(w.get());
                 let h_f64 = f64::from(h.get());
-                let resolved_w = pt_non_neg_f64((h_f64 * ratio).min(w_f64));
+                let resolved_w = Pt::non_negative_from_f64_saturated((h_f64 * ratio).min(w_f64));
                 size_non_neg(resolved_w, h)
             }
             (AxisConstraint::Loose(w), AxisConstraint::Loose(h)) => {
@@ -1359,18 +1367,21 @@ impl<'a> PageSolver<'a> {
                 let h_f64 = f64::from(h.get());
                 let h_from_w = w_f64 / ratio;
                 if h_from_w <= h_f64 {
-                    size_non_neg(w, pt_non_neg_f64(h_from_w.min(h_f64)))
+                    size_non_neg(w, Pt::non_negative_from_f64_saturated(h_from_w.min(h_f64)))
                 } else {
-                    size_non_neg(pt_non_neg_f64((h_f64 * ratio).min(w_f64)), h)
+                    size_non_neg(
+                        Pt::non_negative_from_f64_saturated((h_f64 * ratio).min(w_f64)),
+                        h,
+                    )
                 }
             }
             (AxisConstraint::Tight(w) | AxisConstraint::Loose(w), AxisConstraint::Unbounded) => {
                 let w_f64 = f64::from(w.get());
-                size_non_neg(w, pt_non_neg_f64(w_f64 / ratio))
+                size_non_neg(w, Pt::non_negative_from_f64_saturated(w_f64 / ratio))
             }
             (AxisConstraint::Unbounded, AxisConstraint::Tight(h) | AxisConstraint::Loose(h)) => {
                 let h_f64 = f64::from(h.get());
-                size_non_neg(pt_non_neg_f64(h_f64 * ratio), h)
+                size_non_neg(Pt::non_negative_from_f64_saturated(h_f64 * ratio), h)
             }
             (AxisConstraint::Unbounded, AxisConstraint::Unbounded) => {
                 self.emit_unbounded(
@@ -1728,7 +1739,8 @@ pub(super) fn stretch_direct_child_box(
                 );
             }
             let insets_h_f64 = f64::from(inset_top.get()) + f64::from(inset_bottom.get());
-            let new_inner_h = pt_non_neg_f64(f64::from(target.get()) - insets_h_f64);
+            let new_inner_h =
+                Pt::non_negative_from_f64_saturated(f64::from(target.get()) - insets_h_f64);
             *inner_size = size_non_neg(inner_size.width(), new_inner_h);
             if let Some(child_pos) = child.as_deref_mut() {
                 child_pos.dy = pt_add_coord(
@@ -1746,7 +1758,8 @@ pub(super) fn stretch_direct_child_box(
                 );
             }
             let insets_w_f64 = f64::from(inset_left.get()) + f64::from(inset_right.get());
-            let new_inner_w = pt_non_neg_f64(f64::from(target.get()) - insets_w_f64);
+            let new_inner_w =
+                Pt::non_negative_from_f64_saturated(f64::from(target.get()) - insets_w_f64);
             *inner_size = size_non_neg(new_inner_w, inner_size.height());
             if let Some(child_pos) = child.as_deref_mut() {
                 child_pos.dx = pt_add_coord(
@@ -1802,9 +1815,12 @@ fn compute_image_draw_rect(
             let scale = (w_f64 / natural_width).min(h_f64 / natural_height);
             let dw_f64 = (natural_width * scale).min(w_f64);
             let dh_f64 = (natural_height * scale).min(h_f64);
-            let dx = pt_coord_f64(f64::from(rect.x().get()) + (w_f64 - dw_f64) * 0.5);
-            let dy = pt_coord_f64(f64::from(rect.y().get()) + (h_f64 - dh_f64) * 0.5);
-            let size = size_non_neg(pt_non_neg_f64(dw_f64), pt_non_neg_f64(dh_f64));
+            let dx = Pt::from_f64_saturated(f64::from(rect.x().get()) + (w_f64 - dw_f64) * 0.5);
+            let dy = Pt::from_f64_saturated(f64::from(rect.y().get()) + (h_f64 - dh_f64) * 0.5);
+            let size = size_non_neg(
+                Pt::non_negative_from_f64_saturated(dw_f64),
+                Pt::non_negative_from_f64_saturated(dh_f64),
+            );
             Rect::from_origin_size(Point { x: dx, y: dy }, size)
         }
         ImageFit::Cover => {
@@ -1813,9 +1829,12 @@ fn compute_image_draw_rect(
             let scale = (w_f64 / natural_width).max(h_f64 / natural_height);
             let dw_f64 = (natural_width * scale).max(w_f64);
             let dh_f64 = (natural_height * scale).max(h_f64);
-            let dx = pt_coord_f64(f64::from(rect.x().get()) + (w_f64 - dw_f64) * 0.5);
-            let dy = pt_coord_f64(f64::from(rect.y().get()) + (h_f64 - dh_f64) * 0.5);
-            let size = size_non_neg(pt_non_neg_f64(dw_f64), pt_non_neg_f64(dh_f64));
+            let dx = Pt::from_f64_saturated(f64::from(rect.x().get()) + (w_f64 - dw_f64) * 0.5);
+            let dy = Pt::from_f64_saturated(f64::from(rect.y().get()) + (h_f64 - dh_f64) * 0.5);
+            let size = size_non_neg(
+                Pt::non_negative_from_f64_saturated(dw_f64),
+                Pt::non_negative_from_f64_saturated(dh_f64),
+            );
             Rect::from_origin_size(Point { x: dx, y: dy }, size)
         }
     }
@@ -1852,7 +1871,7 @@ fn rule_cross_extent(rule: &BoundRule) -> (Pt, f64) {
         .dimensions(weight_f64)
         .map_or(0.0, |d| d.width);
     let cross_f64 = weight_f64.max(start_w).max(end_w);
-    (pt_non_neg_f64(cross_f64), cross_f64)
+    (Pt::non_negative_from_f64_saturated(cross_f64), cross_f64)
 }
 
 fn resolve_box_axis_final(
@@ -1864,7 +1883,7 @@ fn resolve_box_axis_final(
     if let Some(outer) = pre_outer {
         return outer;
     }
-    let natural = pt_non_neg_f64(insets_f64 + f64::from(child_alloc.get()));
+    let natural = Pt::non_negative_from_f64_saturated(insets_f64 + f64::from(child_alloc.get()));
     match eff_parent.max_bound() {
         Some(max_p) => natural.min(max_p),
         None => natural,
@@ -1963,37 +1982,11 @@ pub(super) fn format_unbounded_message(
     )
 }
 
-fn pt_max() -> Pt {
-    Pt::non_negative("layout", f32::MAX).unwrap_or(Pt::ZERO)
-}
-
-pub(crate) fn pt_non_neg_f64(value: f64) -> Pt {
-    if value.is_nan() || value <= 0.0 {
-        Pt::ZERO
-    } else if value >= f64::from(f32::MAX) {
-        pt_max()
-    } else {
-        Pt::non_negative("layout", value as f32).unwrap_or(Pt::ZERO)
-    }
-}
-
-pub(super) fn pt_coord_f64(value: f64) -> Pt {
-    if value.is_nan() {
-        Pt::ZERO
-    } else if value >= f64::from(f32::MAX) {
-        pt_max()
-    } else if value <= f64::from(-f32::MAX) {
-        Pt::new("layout", -f32::MAX).unwrap_or(Pt::ZERO)
-    } else {
-        Pt::new("layout", value as f32).unwrap_or(Pt::ZERO)
-    }
-}
-
 pub(crate) fn pt_add_non_neg(a: Pt, b: Pt) -> Pt {
     a.checked_add(b)
         .unwrap_or_else(|| {
             let sum = f64::from(a.get()) + f64::from(b.get());
-            if sum > 0.0 { pt_max() } else { Pt::ZERO }
+            if sum > 0.0 { Pt::MAX } else { Pt::ZERO }
         })
         .max(Pt::ZERO)
 }
@@ -2005,11 +1998,7 @@ pub(super) fn pt_sub_non_neg(a: Pt, b: Pt) -> Pt {
 pub(crate) fn pt_add_coord(a: Pt, b: Pt) -> Pt {
     a.checked_add(b).unwrap_or_else(|| {
         let sum = f64::from(a.get()) + f64::from(b.get());
-        if sum >= 0.0 {
-            pt_max()
-        } else {
-            Pt::new("layout", -f32::MAX).unwrap_or(Pt::ZERO)
-        }
+        if sum >= 0.0 { Pt::MAX } else { Pt::MIN }
     })
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { timelineBars } from "../src/builders-chart.js";
 import { F10Error, isF10Error } from "../src/errors.js";
 import { normalizeAxisLimitsInput } from "../src/shorthands.js";
 import type { DocumentSpec, NodeSpec } from "../src/spec.js";
@@ -51,7 +52,12 @@ import {
   normalizeFiniteF64,
   serializeDocumentSpec,
 } from "../src/validate.js";
-import { baseDoc, expectInvalidValueAt } from "./helpers/assertions.js";
+import {
+  assertChartNode,
+  assertNonNullObject,
+  baseDoc,
+  expectInvalidValueAt,
+} from "./helpers/assertions.js";
 
 describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers", () => {
   it("normalizes finite f64 values including > f32::MAX and -0, and rejects NaN/±Infinity", () => {
@@ -158,41 +164,57 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
     const parsed: unknown = JSON.parse(serializeDocumentSpec(doc));
     expect(parsed).toEqual(normalized);
 
-    const rootChart = normalized.pages[0]?.root;
-    expect(rootChart?.type).toBe("chart");
-    if (rootChart?.type === "chart" && rootChart.spec.type === "timelineBars") {
-      expect(rootChart.spec.values).toEqual([-1e100, 0, 1e100]);
-      expect(Object.is(rootChart.spec.values[1], 0)).toBe(true);
-      expect(rootChart.spec.yLim).toEqual({ min: -2e100, max: 2e100 });
-      const m0 = rootChart.spec.marks?.[0];
-      const m1 = rootChart.spec.marks?.[1];
-      expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1.5e100);
-      expect(Object.is(m1?.type === "callout" ? m1.value : undefined, 0)).toBe(true);
+    const rootChart = assertChartNode(normalized.pages[0]?.root, "page 0 root");
+    expect(rootChart.spec.type).toBe("timelineBars");
+    if (rootChart.spec.type !== "timelineBars") {
+      expect.unreachable("expected timelineBars chart");
     }
+    expect(rootChart.spec.values).toEqual([-1e100, 0, 1e100]);
+    expect(Object.is(rootChart.spec.values[1], 0)).toBe(true);
+    expect(rootChart.spec.yLim).toEqual({ min: -2e100, max: 2e100 });
+    const m0 = rootChart.spec.marks?.[0];
+    const m1 = rootChart.spec.marks?.[1];
+    expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1.5e100);
+    expect(Object.is(m1?.type === "callout" ? m1.value : undefined, 0)).toBe(true);
 
     // Check deeply nested multiScenarioLines preserves sparse null and normalizes -0 -> +0.
     const page2Root = normalized.pages[1]?.root;
     expect(page2Root?.type).toBe("box");
-    if (
-      page2Root?.type === "box" &&
-      page2Root.child?.type === "stack" &&
-      page2Root.child.children[0]?.node.type === "row" &&
-      page2Root.child.children[0].node.children[0]?.node.type === "grid" &&
-      page2Root.child.children[0].node.children[0].node.children[0]?.node.type === "layer"
-    ) {
-      const nestedLines =
-        page2Root.child.children[0].node.children[0].node.children[0].node.children[0]?.node;
-      expect(nestedLines?.type).toBe("chart");
-      if (nestedLines?.type === "chart" && nestedLines.spec.type === "multiScenarioLines") {
-        expect(nestedLines.spec.series[0]?.values).toEqual([1e100, null, 0]);
-        expect(Object.is(nestedLines.spec.series[0]?.values[2], 0)).toBe(true);
-        expect(nestedLines.spec.series[1]?.values).toEqual([null, -1e100, 5e99]);
-        const lm0 = nestedLines.spec.marks?.[0];
-        const lm1 = nestedLines.spec.marks?.[1];
-        expect(Object.is(lm0?.type === "referenceLine" ? lm0.value : undefined, 0)).toBe(true);
-        expect(lm1?.type === "callout" ? lm1.value : undefined).toBe(-1e100);
-      }
+    if (page2Root?.type !== "box") {
+      expect.unreachable("expected box on page 2 root");
     }
+    const page2Stack = page2Root.child;
+    expect(page2Stack?.type).toBe("stack");
+    if (page2Stack?.type !== "stack") {
+      expect.unreachable("expected stack inside page 2 box");
+    }
+    const page2Row = page2Stack.children[0]?.node;
+    expect(page2Row?.type).toBe("row");
+    if (page2Row?.type !== "row") {
+      expect.unreachable("expected row inside page 2 stack");
+    }
+    const page2Grid = page2Row.children[0]?.node;
+    expect(page2Grid?.type).toBe("grid");
+    if (page2Grid?.type !== "grid") {
+      expect.unreachable("expected grid inside page 2 row");
+    }
+    const page2Layer = page2Grid.children[0]?.node;
+    expect(page2Layer?.type).toBe("layer");
+    if (page2Layer?.type !== "layer") {
+      expect.unreachable("expected layer inside page 2 grid");
+    }
+    const nestedLines = assertChartNode(page2Layer.children[0]?.node, "nestedLines");
+    expect(nestedLines.spec.type).toBe("multiScenarioLines");
+    if (nestedLines.spec.type !== "multiScenarioLines") {
+      expect.unreachable("expected multiScenarioLines chart inside page 2 layer");
+    }
+    expect(nestedLines.spec.series[0]?.values).toEqual([1e100, null, 0]);
+    expect(Object.is(nestedLines.spec.series[0]?.values[2], 0)).toBe(true);
+    expect(nestedLines.spec.series[1]?.values).toEqual([null, -1e100, 5e99]);
+    const lm0 = nestedLines.spec.marks?.[0];
+    const lm1 = nestedLines.spec.marks?.[1];
+    expect(Object.is(lm0?.type === "referenceLine" ? lm0.value : undefined, 0)).toBe(true);
+    expect(lm1?.type === "callout" ? lm1.value : undefined).toBe(-1e100);
 
     // Order-independence: `values` appearing before `type` on ChartSpec still uses f64.
     const valuesFirstChart = {
@@ -514,19 +536,17 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
       expect(serialized).toContain('"extraMarkField":1');
     }
 
-    if (typeof normalized === "object" && normalized !== null) {
-      const pages: unknown = Reflect.get(normalized, "pages");
-      if (Array.isArray(pages) && typeof pages[0] === "object" && pages[0] !== null) {
-        const root: unknown = Reflect.get(pages[0], "root");
-        if (typeof root === "object" && root !== null) {
-          const specObj: unknown = Reflect.get(root, "spec");
-          if (typeof specObj === "object" && specObj !== null) {
-            expect(Object.getPrototypeOf(specObj)).toBe(Object.prototype);
-            expect(Object.hasOwn(specObj, "__proto__")).toBe(true);
-          }
-        }
-      }
+    const normObj = assertNonNullObject(normalized, "normalized");
+    const pages: unknown = Reflect.get(normObj, "pages");
+    expect(Array.isArray(pages)).toBe(true);
+    if (!Array.isArray(pages)) {
+      expect.unreachable("expected normalized.pages array");
     }
+    const page0 = assertNonNullObject(pages[0], "pages[0]");
+    const root = assertNonNullObject(Reflect.get(page0, "root"), "pages[0].root");
+    const specObj = assertNonNullObject(Reflect.get(root, "spec"), "pages[0].root.spec");
+    expect(Object.getPrototypeOf(specObj)).toBe(Object.prototype);
+    expect(Object.hasOwn(specObj, "__proto__")).toBe(true);
   });
 
   it("validates focused chart normalizers for tuples, canonical yLim, tags, cycles, sparse holes, and empty marks omission", () => {
@@ -709,14 +729,15 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
     expect(specTypeReads).toBe(1);
     expect(markTypeReads).toBe(1);
 
-    const root = normalized.pages[0]?.root;
-    expect(root?.type).toBe("chart");
-    if (root?.type === "chart" && root.spec.type === "timelineBars") {
-      expect(root.spec.values).toEqual([2e100]);
-      expect(root.spec.yLim).toEqual({ min: 0, max: 3e100 });
-      const m0 = root.spec.marks?.[0];
-      expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1e100);
+    const root = assertChartNode(normalized.pages[0]?.root, "getter chart root");
+    expect(root.spec.type).toBe("timelineBars");
+    if (root.spec.type !== "timelineBars") {
+      expect.unreachable("expected timelineBars chart");
     }
+    expect(root.spec.values).toEqual([2e100]);
+    expect(root.spec.yLim).toEqual({ min: 0, max: 3e100 });
+    const m0 = root.spec.marks?.[0];
+    expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1e100);
   });
 
   it("normalizes stackedTimelineBars f64 series/yLim/marks, rejects non-finite/sparse/null, and preserves unknown keys", () => {
@@ -1110,21 +1131,23 @@ describe("Scenario 4: Field-aware f64 finiteness and chart sub-spec normalizers"
     const normalized = assertFiniteDocumentSpec(doc);
     const rootBox = normalized.pages[0]?.root;
     expect(rootBox?.type).toBe("box");
-    if (
-      rootBox?.type === "box" &&
-      rootBox.child?.type === "chart" &&
-      rootBox.child.spec.type === "varianceBridge"
-    ) {
-      expect(Object.is(rootBox.child.spec.steps[0]?.value, 0)).toBe(true);
-      expect(rootBox.child.spec.steps[1]?.value).toBe(1e100);
-      expect(rootBox.child.spec.steps[2]?.value).toBe(-5e99);
-      expect(rootBox.child.spec.yLim).toEqual({ min: 0, max: 2e100 });
-      expect(Object.is(rootBox.child.spec.yLim?.min, 0)).toBe(true);
-      const m0 = rootBox.child.spec.marks?.[0];
-      const m1 = rootBox.child.spec.marks?.[1];
-      expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1.5e100);
-      expect(Object.is(m1?.type === "callout" ? m1.value : undefined, 0)).toBe(true);
+    if (rootBox?.type !== "box") {
+      expect.unreachable("expected box root");
     }
+    const bridgeChart = assertChartNode(rootBox.child, "varianceBridge chart");
+    expect(bridgeChart.spec.type).toBe("varianceBridge");
+    if (bridgeChart.spec.type !== "varianceBridge") {
+      expect.unreachable("expected varianceBridge chart");
+    }
+    expect(Object.is(bridgeChart.spec.steps[0]?.value, 0)).toBe(true);
+    expect(bridgeChart.spec.steps[1]?.value).toBe(1e100);
+    expect(bridgeChart.spec.steps[2]?.value).toBe(-5e99);
+    expect(bridgeChart.spec.yLim).toEqual({ min: 0, max: 2e100 });
+    expect(Object.is(bridgeChart.spec.yLim?.min, 0)).toBe(true);
+    const m0 = bridgeChart.spec.marks?.[0];
+    const m1 = bridgeChart.spec.marks?.[1];
+    expect(m0?.type === "referenceLine" ? m0.value : undefined).toBe(1.5e100);
+    expect(Object.is(m1?.type === "callout" ? m1.value : undefined, 0)).toBe(true);
 
     // `legendNcol` and unknown numeric keys remain f32-checked.
     expectInvalidValueAt(
@@ -1315,15 +1338,20 @@ describe("C03 Scenario 10 (validate): horizontalBars & groupedHorizontalBars Wal
 
     const normalized = assertFiniteDocumentSpec(doc);
     expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(normalized);
-    const hbRoot = normalized.pages[0]?.root;
-    if (hbRoot?.type === "chart" && hbRoot.spec.type === "horizontalBars") {
-      expect(Object.is(hbRoot.spec.values[1], 0)).toBe(true);
+    const hbRoot = assertChartNode(normalized.pages[0]?.root, "horizontalBars root");
+    expect(hbRoot.spec.type).toBe("horizontalBars");
+    if (hbRoot.spec.type !== "horizontalBars") {
+      expect.unreachable("expected horizontalBars chart");
     }
-    const ghbRoot = normalized.pages[1]?.root;
-    if (ghbRoot?.type === "chart" && ghbRoot.spec.type === "groupedHorizontalBars") {
-      expect(Object.is(ghbRoot.spec.series[0]?.values[1], 0)).toBe(true);
-      expect(Object.is(ghbRoot.spec.xLim?.min, 0)).toBe(true);
+    expect(Object.is(hbRoot.spec.values[1], 0)).toBe(true);
+
+    const ghbRoot = assertChartNode(normalized.pages[1]?.root, "groupedHorizontalBars root");
+    expect(ghbRoot.spec.type).toBe("groupedHorizontalBars");
+    if (ghbRoot.spec.type !== "groupedHorizontalBars") {
+      expect.unreachable("expected groupedHorizontalBars chart");
     }
+    expect(Object.is(ghbRoot.spec.series[0]?.values[1], 0)).toBe(true);
+    expect(Object.is(ghbRoot.spec.xLim?.min, 0)).toBe(true);
 
     // Strict f32 on highlightIndex.
     expectInvalidValueAt(
@@ -1922,10 +1950,12 @@ describe("C05 Scenario 9 (validate): band, pointMarker & labelPlacement WalkCont
       "opacity",
       "edgeStyle",
     ]);
-    if (normBand.type === "band") {
-      expect(Object.keys(normBand.span)).toEqual(["type", "start", "end"]);
-      expect(Object.is(normBand.opacity, 0)).toBe(true);
+    expect(normBand.type).toBe("band");
+    if (normBand.type !== "band") {
+      expect.unreachable("expected band chart mark");
     }
+    expect(Object.keys(normBand.span)).toEqual(["type", "start", "end"]);
+    expect(Object.is(normBand.opacity, 0)).toBe(true);
 
     const normPm = normalizeChartMark(
       {
@@ -2276,20 +2306,24 @@ describe("C07 Scenario 11 (validate): lineOverlay WalkContext f64 boundary and n
       "marker",
       "showValues",
     ]);
-    if (secondary.type === "lineOverlay") {
-      expect(Object.keys(secondary.axis)).toEqual([
-        "type",
-        "axisLabel",
-        "valueFmt",
-        "yLim",
-        "domainMode",
-      ]);
-      expect(Object.is(secondary.values[2], 0)).toBe(true);
-      if (secondary.axis.type === "secondary") {
-        expect(secondary.axis.yLim).toEqual({ min: 0, max: 2e100 });
-        expect(Object.is(secondary.axis.yLim?.min, 0)).toBe(true);
-      }
+    expect(secondary.type).toBe("lineOverlay");
+    if (secondary.type !== "lineOverlay") {
+      expect.unreachable("expected lineOverlay chart mark");
     }
+    expect(Object.keys(secondary.axis)).toEqual([
+      "type",
+      "axisLabel",
+      "valueFmt",
+      "yLim",
+      "domainMode",
+    ]);
+    expect(Object.is(secondary.values[2], 0)).toBe(true);
+    expect(secondary.axis.type).toBe("secondary");
+    if (secondary.axis.type !== "secondary") {
+      expect.unreachable("expected secondary lineOverlay axis");
+    }
+    expect(secondary.axis.yLim).toEqual({ min: 0, max: 2e100 });
+    expect(Object.is(secondary.axis.yLim?.min, 0)).toBe(true);
 
     // Tuple yLim accepted via normalizeAxisLimitsInput on generic normalizeLineOverlayAxis,
     // rejected on canonical normalizeChartMark.
@@ -2419,20 +2453,27 @@ describe("C07 Scenario 11 (validate): lineOverlay WalkContext f64 boundary and n
     });
     const walked = assertFiniteDocumentSpec(doc);
     expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(walked);
-    const root = walked.pages[0]?.root;
-    if (root?.type === "chart" && root.spec.type === "timelineBars") {
-      const m0 = root.spec.marks?.[0];
-      const m1 = root.spec.marks?.[1];
-      if (m0?.type === "lineOverlay" && m1?.type === "lineOverlay") {
-        expect(Object.is(m0.values[1], 0)).toBe(true);
-        expect(m0.values[0]).toBe(-1e100);
-        expect(m1.values).toEqual([null, 2e100]);
-        if (m1.axis.type === "secondary") {
-          expect(Object.is(m1.axis.yLim?.min, 0)).toBe(true);
-          expect(m1.axis.yLim?.max).toBe(3e100);
-        }
-      }
+    const root = assertChartNode(walked.pages[0]?.root, "lineOverlay timelineBars root");
+    expect(root.spec.type).toBe("timelineBars");
+    if (root.spec.type !== "timelineBars") {
+      expect.unreachable("expected timelineBars chart");
     }
+    const m0 = root.spec.marks?.[0];
+    const m1 = root.spec.marks?.[1];
+    expect(m0?.type).toBe("lineOverlay");
+    expect(m1?.type).toBe("lineOverlay");
+    if (m0?.type !== "lineOverlay" || m1?.type !== "lineOverlay") {
+      expect.unreachable("expected lineOverlay marks at indices 0 and 1");
+    }
+    expect(Object.is(m0.values[1], 0)).toBe(true);
+    expect(m0.values[0]).toBe(-1e100);
+    expect(m1.values).toEqual([null, 2e100]);
+    expect(m1.axis.type).toBe("secondary");
+    if (m1.axis.type !== "secondary") {
+      expect.unreachable("expected secondary axis on mark 1");
+    }
+    expect(Object.is(m1.axis.yLim?.min, 0)).toBe(true);
+    expect(m1.axis.yLim?.max).toBe(3e100);
 
     const unknownPrimaryYLim = {
       ...baseDoc(),
@@ -3803,6 +3844,7 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       expect(JSON.parse(serializeDocumentSpec(doc))).toEqual(norm);
       const root = norm.pages[0]?.root;
       if (root?.type === "chart" && "categoryTickStep" in root.spec) {
+        expect(root.spec.type).toBe(spec.type);
         expect(Object.is(root.spec.categoryTickStep, 0)).toBe(true);
         if (root.spec.type === "stackedArea") {
           expect(root.spec.stackMode).toBe("percent");
@@ -3882,10 +3924,8 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
       },
     });
     const omittedNorm = assertFiniteDocumentSpec(omittedDoc);
-    const omittedRoot = omittedNorm.pages[0]?.root;
-    if (omittedRoot?.type === "chart") {
-      expect(Object.hasOwn(omittedRoot.spec, "gapMode")).toBe(false);
-    }
+    const omittedRoot = assertChartNode(omittedNorm.pages[0]?.root, "omitted gapMode root");
+    expect(Object.hasOwn(omittedRoot.spec, "gapMode")).toBe(false);
 
     // Unknown `gap_mode` and `lineOverlay.gapMode` pass through `serializeDocumentSpec` for Rust `deny_unknown_fields`.
     const rawUnknowns = {
@@ -4779,5 +4819,100 @@ describe("C08 Scenario 12 (normalizers): scatter, bubble & XY mark f64 finitenes
         "spec.style",
       );
     }
+  });
+
+  it("rejects sparse holes, explicit undefined, and non-string entries in categories arrays with exact index astPath", () => {
+    const sparseCategories: unknown[] = [];
+    sparseCategories.length = 3;
+    sparseCategories[0] = "Q1";
+    sparseCategories[2] = "Q3";
+
+    const sparseErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(timelineBars, undefined, [
+          { categories: sparseCategories, values: [10, 20, 30] },
+        ]),
+      "categories[1]",
+    );
+    expect(sparseErr.message).toContain("sparse array holes are not allowed");
+
+    const undefErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(timelineBars, undefined, [
+          { categories: ["Q1", undefined, "Q3"], values: [10, 20, 30] },
+        ]),
+      "categories[1]",
+    );
+    expect(undefErr.message).toContain("undefined array elements are not allowed");
+
+    const nonStringErr = expectInvalidValueAt(
+      () =>
+        Reflect.apply(timelineBars, undefined, [
+          { categories: ["Q1", 42, "Q3"], values: [10, 20, 30] },
+        ]),
+      "categories[1]",
+    );
+    expect(nonStringErr.message).toContain("expected string");
+
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: sparseCategories, values: [10, 20, 30] },
+          "spec",
+        ]),
+      "spec.categories[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["Q1", undefined, "Q3"], values: [10, 20, 30] },
+          "spec",
+        ]),
+      "spec.categories[1]",
+    );
+    expectInvalidValueAt(
+      () =>
+        Reflect.apply(normalizeChartSpec, undefined, [
+          { type: "timelineBars", categories: ["Q1", null, "Q3"], values: [10, 20, 30] },
+          "spec",
+        ]),
+      "spec.categories[1]",
+    );
+
+    // Raw DocumentSpec chart series with `undefined` rejects with exact astPath, while `null` data gaps remain accepted.
+    const rawUndefSeriesDoc = {
+      ...baseDoc(),
+      pages: [
+        {
+          type: "page",
+          root: {
+            type: "chart",
+            spec: {
+              type: "multiScenarioLines",
+              categories: ["Q1", "Q2", "Q3"],
+              series: [{ name: "Base", values: [10, undefined, 30] }],
+            },
+          },
+        },
+      ],
+    };
+    expectInvalidValueAt(
+      () => Reflect.apply(assertFiniteDocumentSpec, undefined, [rawUndefSeriesDoc]),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+    expectInvalidValueAt(
+      () => Reflect.apply(serializeDocumentSpec, undefined, [rawUndefSeriesDoc]),
+      "pages[0].root.spec.series[0].values[1]",
+    );
+
+    const rawNullGapDoc = baseDoc({
+      type: "chart",
+      spec: {
+        type: "multiScenarioLines",
+        categories: ["Q1", "Q2", "Q3"],
+        series: [{ name: "Base", values: [10, null, 30] }],
+      },
+    });
+    expect(serializeDocumentSpec(rawNullGapDoc)).toContain('"values":[10,null,30]');
   });
 });

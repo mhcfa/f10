@@ -36,7 +36,7 @@ use crate::charts::multi_scenario_lines::series::{
     emphasis_marker_radius_pt, marker_obstacle_extent, should_draw_series_marker,
     sparse_non_null_bounds,
 };
-use crate::charts::scales::{BandScale, LinearScale, normalize_f64_zero};
+use crate::charts::scales::{BandScale, LinearScale};
 use crate::charts::scene::{
     ChartClipState, ChartError, ChartPrimitive, ChartStroke, ChartText, ChartTextAnchor,
     ChartTextBaseline, LabeledRect, MAX_MARKER_OPTICAL_SCALE, PathCommand, point_from_f64,
@@ -44,7 +44,7 @@ use crate::charts::scene::{
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ResolvedChartViewport, resolve_legible_label_color};
-use crate::geometry::{Point, Pt, Rect};
+use crate::geometry::{Point, Pt, Rect, normalize_f64_zero};
 use crate::spec::{GrowthArrowStyle, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -2787,6 +2787,8 @@ fn emit_growth_arrow(
             italic: false,
             tnum: true,
             color: text_color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: None,
         }),
     ));
 

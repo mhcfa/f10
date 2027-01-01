@@ -3,8 +3,7 @@
 use crate::compiler::bind::{BoundIndexedNode, BoundList, BoundListItem, BoundListMarker};
 use crate::compiler::layout::solver::{
     Axis, MeasuredNode, MeasuredNodeKind, PageSolver, displayed_overflow_excess,
-    format_overflow_message, pt_coord_f64, pt_non_neg_f64, size_non_neg, stack_families,
-    to_shaping_runs, to_shaping_style,
+    format_overflow_message, size_non_neg, stack_families, to_shaping_runs, to_shaping_style,
 };
 use crate::compiler::layout::{
     AxisConstraint, BoxConstraints, LaidOutList, LaidOutListItem, LaidOutListMarker,
@@ -91,8 +90,8 @@ impl PageSolver<'_> {
             self.emit_diagnostic(node, DiagnosticCode::Overflow, message);
         }
 
-        let content_w = pt_non_neg_f64(state.max_right_f64);
-        let content_h = pt_non_neg_f64(state.cursor_y_f64);
+        let content_w = Pt::non_negative_from_f64_saturated(state.max_right_f64);
+        let content_h = Pt::non_negative_from_f64_saturated(state.cursor_y_f64);
 
         if let Some(max_w) = constraints.width.max_bound() {
             let max_w_f64 = f64::from(max_w.get());
@@ -159,12 +158,12 @@ impl PageSolver<'_> {
 
             let body_width_constraint = match width_constraint {
                 AxisConstraint::Unbounded => TextWidthConstraint::Unbounded,
-                AxisConstraint::Loose(max_w) => {
-                    TextWidthConstraint::Loose(pt_non_neg_f64(f64::from(max_w.get()) - text_x_f64))
-                }
-                AxisConstraint::Tight(tight_w) => TextWidthConstraint::Tight(pt_non_neg_f64(
-                    f64::from(tight_w.get()) - text_x_f64,
-                )),
+                AxisConstraint::Loose(max_w) => TextWidthConstraint::Loose(
+                    Pt::non_negative_from_f64_saturated(f64::from(max_w.get()) - text_x_f64),
+                ),
+                AxisConstraint::Tight(tight_w) => TextWidthConstraint::Tight(
+                    Pt::non_negative_from_f64_saturated(f64::from(tight_w.get()) - text_x_f64),
+                ),
             };
 
             let shaping_runs = to_shaping_runs(&item.runs, self.font_stacks);
@@ -191,8 +190,8 @@ impl PageSolver<'_> {
                 BoundListMarker::Disc { size, .. } => {
                     let diameter_f64 = f64::from(size.get());
                     let center = Point {
-                        x: pt_coord_f64(marker_x_f64 + diameter_f64 * 0.5),
-                        y: pt_coord_f64(optical_center_y_f64),
+                        x: Pt::from_f64_saturated(marker_x_f64 + diameter_f64 * 0.5),
+                        y: Pt::from_f64_saturated(optical_center_y_f64),
                     };
                     (
                         LaidOutListMarker::Disc {
@@ -206,8 +205,8 @@ impl PageSolver<'_> {
                     let side_f64 = f64::from(size.get());
                     let rect = Rect::from_origin_size(
                         Point {
-                            x: pt_non_neg_f64(marker_x_f64),
-                            y: pt_coord_f64(optical_center_y_f64 - side_f64 * 0.5),
+                            x: Pt::non_negative_from_f64_saturated(marker_x_f64),
+                            y: Pt::from_f64_saturated(optical_center_y_f64 - side_f64 * 0.5),
                         },
                         size_non_neg(*size, *size),
                     );
@@ -220,8 +219,8 @@ impl PageSolver<'_> {
                     let thickness_f64 = f64::from(thickness.get());
                     let rect = Rect::from_origin_size(
                         Point {
-                            x: pt_non_neg_f64(marker_x_f64),
-                            y: pt_coord_f64(optical_center_y_f64 - thickness_f64 * 0.5),
+                            x: Pt::non_negative_from_f64_saturated(marker_x_f64),
+                            y: Pt::from_f64_saturated(optical_center_y_f64 - thickness_f64 * 0.5),
                         },
                         size_non_neg(*width, *thickness),
                     );
@@ -261,8 +260,8 @@ impl PageSolver<'_> {
                         .first_baseline()
                         .map_or(0.0, |b| f64::from(b.get()));
                     let origin = Point {
-                        x: pt_non_neg_f64(marker_x_f64),
-                        y: pt_coord_f64(baseline_y_f64 - marker_baseline_f64),
+                        x: Pt::non_negative_from_f64_saturated(marker_x_f64),
+                        y: Pt::from_f64_saturated(baseline_y_f64 - marker_baseline_f64),
                     };
                     let width_f64 = f64::from(marker_paragraph.width.get());
                     (
@@ -294,8 +293,8 @@ impl PageSolver<'_> {
                 depth,
                 marker,
                 text_origin: Point {
-                    x: pt_non_neg_f64(text_x_f64),
-                    y: pt_non_neg_f64(row_y_f64),
+                    x: Pt::non_negative_from_f64_saturated(text_x_f64),
+                    y: Pt::non_negative_from_f64_saturated(row_y_f64),
                 },
                 paragraph,
             });

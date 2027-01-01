@@ -2,8 +2,7 @@
 
 use super::common::{
     check_formatted_value, validate_finite_f64, validate_legend_ncol,
-    validate_multiline_non_blank_text, validate_non_blank_text, validate_optional_color_spec,
-    validate_optional_value_fmt,
+    validate_multiline_non_blank_text, validate_non_blank_text, validate_optional_value_fmt,
 };
 use super::{
     ValidatedGroupedTreemap, ValidatedTreemap, ValidatedTreemapGroup, ValidatedTreemapItem,
@@ -12,7 +11,7 @@ use crate::charts::treemap::{
     GroupedTreemapAccumError, TreemapItemAccumErrorKind, accumulate_grouped_treemap,
     accumulate_treemap_items,
 };
-use crate::compiler::ingest::validate::ActiveTheme;
+use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_color_spec};
 use crate::error::F10Error;
 use crate::spec::{
     GroupedTreemapSpec, TreemapItemSpec, TreemapPercentBase, TreemapSpec, TreemapTiling,

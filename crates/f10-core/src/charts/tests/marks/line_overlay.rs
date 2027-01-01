@@ -3126,6 +3126,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                     italic: false,
                     tnum: true,
                     color: theme.label_color,
+                    numeric: None,
                 }));
         }
         let hosts = [
@@ -3248,6 +3249,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 italic: false,
                 tnum: false,
                 color: theme.muted_label_color,
+                numeric: None,
             }));
         let lbl0_idx = ctx.unclipped_primitives.len();
         ctx.unclipped_primitives
@@ -3261,6 +3263,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                 italic: false,
                 tnum: true,
                 color: theme.label_color,
+                numeric: None,
             }));
         let hosts = [PrimaryBarLabelHost::Relocatable(BarLabelHost {
             bar_rect: crate::charts::marks::BarHostRect::Absent,
@@ -3358,6 +3361,7 @@ fn regression_protect_primary_labels_two_pass_and_raw_box_symmetry() {
                     tnum: true,
                     // Start with low-contrast color over `callout_fill` to prove Pass 1 executed.
                     color: theme.callout_fill,
+                    numeric: None,
                 }));
             let entry = if mark_as_initial_backdrop {
                 crate::charts::marks::PrimaryLabelEntry::with_backdrop(

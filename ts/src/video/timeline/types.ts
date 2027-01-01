@@ -1,23 +1,67 @@
-import type { ChartPreset, ChartTargets, Rect } from "../../audit.js";
-import { F10Error } from "../../errors.js";
+import type { ChartPreset, ChartTargets, DocumentTargets } from "../../audit.js";
 import { normalizeZero } from "../easing.js";
 import { frameTargetKey, frameTargetsOverlapForEntrance } from "../resolver/index.js";
+import type { ResolvedActionEntry, ResolvedScenePlan } from "../resolver/index.js";
+import type { EmphasisBox, FrameState, FrameTarget, TransitionSpec } from "../runtime.js";
 import type {
-  ResolvedActionEntry,
-  ResolvedScenePlan,
-  ResolvedTargetResult,
-} from "../resolver/index.js";
-import type { EmphasisBox, EmphasisFillBlend, EmphasisStyle, FrameTarget } from "../runtime.js";
-import type { BeatDurationInput, SolvedScene } from "../spec.js";
+  BeatDurationInput,
+  EmphasisFillBlend,
+  EmphasisStyle,
+  SolvedScene,
+  StoryboardSpec,
+  VideoConfig,
+} from "../spec.js";
+
+export interface SolveVideoTimelineInput {
+  readonly storyboard: StoryboardSpec;
+  readonly targets: DocumentTargets;
+  readonly video: VideoConfig;
+  readonly beatDurations?: BeatDurationInput;
+}
+
+export type RenderUnit =
+  | {
+      readonly type: "frame";
+      readonly page: number;
+      readonly pageId: string;
+      readonly sceneIndex: number;
+      readonly state: FrameState;
+    }
+  | {
+      readonly type: "transition";
+      readonly fromPage: number;
+      readonly fromPageId: string;
+      readonly fromSceneIndex: number;
+      readonly toPage: number;
+      readonly toPageId: string;
+      readonly toSceneIndex: number;
+      readonly transition: TransitionSpec;
+    };
+
+export interface FrameRun {
+  readonly startFrame: number;
+  readonly repeatCount: number;
+  readonly isStaticHold: boolean;
+  readonly unit: RenderUnit;
+}
+
+export interface SolvedVideoTimeline {
+  readonly video: VideoConfig;
+  readonly totalFrames: number;
+  readonly durationSec: number;
+  readonly scenes: readonly SolvedScene[];
+  readonly renderPlan: readonly FrameRun[];
+  readonly uniqueRenderUnits: number;
+  readonly activeFrames: number;
+  readonly staticHoldFrames: number;
+  readonly transitionFrames: number;
+  stateAt(frame: number): RenderUnit;
+}
 
 export const TIMING_EPS_SEC = 1e-6;
 export const WEIGHT_UNIT_EPS = 1e-12;
 export const CHART_OPACITY_EPS = 1e-6;
 export const RECT_CONTAIN_EPS_PT = 1e-3;
-
-export function assertExhaustive(value: never, context: string): never {
-  throw new F10Error("INVALID_VALUE", `unexpected ${context}: ${String(value)}`);
-}
 
 // ---------------------------------------------------------------------------
 // Shared `revealChart` timing & auto-mark ownership helpers (Pass 1 & Pass 2)
@@ -247,43 +291,4 @@ export interface CompiledSceneEvaluatorData {
   readonly emphasisBoxes: readonly TimedEmphasisAction[];
   readonly cameraViewport?: CameraViewport;
   readonly cameraSegments: readonly CameraSegment[];
-}
-
-export function computeUnionRect(resolvedList: readonly ResolvedTargetResult[]): Rect | undefined {
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  for (const rt of resolvedList) {
-    const r = rt.rect;
-    if (r === undefined) {
-      return undefined;
-    }
-    if (r.x < minX) {
-      minX = r.x;
-    }
-    if (r.y < minY) {
-      minY = r.y;
-    }
-    if (r.x + r.width > maxX) {
-      maxX = r.x + r.width;
-    }
-    if (r.y + r.height > maxY) {
-      maxY = r.y + r.height;
-    }
-  }
-  if (
-    !Number.isFinite(minX) ||
-    !Number.isFinite(minY) ||
-    !Number.isFinite(maxX) ||
-    !Number.isFinite(maxY)
-  ) {
-    return undefined;
-  }
-  return {
-    x: normalizeZero(minX),
-    y: normalizeZero(minY),
-    width: normalizeZero(Math.max(0, maxX - minX)),
-    height: normalizeZero(Math.max(0, maxY - minY)),
-  };
 }

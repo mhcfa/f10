@@ -34,9 +34,9 @@ use crate::compiler::bind::{
 };
 use crate::compiler::emit::common::{
     ClassifiedFill, KAPPA, SharedTextShaper, clamp_radius, classify_fill, collect_bound_list_items,
-    exif_image_transform, is_degenerate_uniform_stroke, stroke_dash_pattern, trim_arrowed_segment,
-    trim_connector_polyline, validate_document_pages, validate_internal_link_target,
-    validate_table_shape,
+    exif_image_transform, is_degenerate_uniform_stroke, stroke_dash_pattern,
+    table_border_band_lines, trim_arrowed_segment, trim_connector_polyline,
+    validate_document_pages, validate_internal_link_target, validate_table_shape,
 };
 use crate::compiler::emit::pdf::chart::{ChartDrawContext, paint_chart_scene};
 #[cfg(feature = "svg")]
@@ -1862,57 +1862,19 @@ fn paint_table_border_band(
     span_end: f32,
     border: BoundTableBorder,
 ) -> Result<(), F10Error> {
-    let mut draw_at = |center_f64: f64, side: BoundStrokeSide| -> Result<(), F10Error> {
-        let center = center_f64 as f32;
-        if !center.is_finite() {
-            return Err(F10Error::PdfEmitFailed {
-                reason: format!("table border center coordinate ({center_f64}) overflows f32"),
-            });
-        }
+    let lines = table_border_band_lines(band_origin_f64, border, EmitTarget::Pdf)?;
+    let mut draw_at = |center: f32| -> Result<(), F10Error> {
         let (start, end) = match direction {
             Direction::Horizontal => ((span_start, center), (span_end, center)),
             Direction::Vertical => ((center, span_start), (center, span_end)),
         };
-        draw_line_segment(surface, start, end, side)
+        draw_line_segment(surface, start, end, lines.side)
     };
-
-    match border {
-        BoundTableBorder::Solid { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Solid,
-            },
-        ),
-        BoundTableBorder::Dashed { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Dashed,
-            },
-        ),
-        BoundTableBorder::Dotted { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Dotted,
-            },
-        ),
-        BoundTableBorder::Double { weight, gap, color } => {
-            let w_f64 = f64::from(weight.get());
-            let g_f64 = f64::from(gap.get());
-            let side = BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Solid,
-            };
-            draw_at(band_origin_f64 + 0.5 * w_f64, side)?;
-            draw_at(band_origin_f64 + 1.5 * w_f64 + g_f64, side)
-        }
+    draw_at(lines.first_center)?;
+    if let Some(second_center) = lines.second_center {
+        draw_at(second_center)?;
     }
+    Ok(())
 }
 
 fn paint_rule(surface: &mut Surface<'_>, rule: &BoundRule, rect: Rect) -> Result<(), F10Error> {

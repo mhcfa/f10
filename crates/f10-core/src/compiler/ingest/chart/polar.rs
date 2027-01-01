@@ -4,16 +4,15 @@ use std::num::NonZeroUsize;
 
 use super::common::{
     check_formatted_value, validate_finite_f64, validate_legend_ncol,
-    validate_multiline_non_blank_text, validate_optional_color_spec,
-    validate_optional_multiline_non_blank_text, validate_optional_non_blank_text,
-    validate_optional_value_fmt,
+    validate_multiline_non_blank_text, validate_optional_multiline_non_blank_text,
+    validate_optional_non_blank_text, validate_optional_value_fmt,
 };
 use super::{ValidatedDonut, ValidatedPie, ValidatedPieSlice};
 use crate::charts::polar::{
     MAX_DONUT_INNER_RADIUS_RATIO, MIN_DONUT_INNER_RADIUS_RATIO, PolarSliceAccumErrorKind,
     accumulate_polar_slices,
 };
-use crate::compiler::ingest::validate::ActiveTheme;
+use crate::compiler::ingest::validate::{ActiveTheme, validate_optional_color_spec};
 use crate::error::F10Error;
 use crate::format::ValueFormatSpec;
 use crate::spec::{DonutSpec, PieSliceSpec, PieSpec};
@@ -75,7 +74,7 @@ fn validate_polar_common(
         });
     }
 
-    let (_total, shares) = accumulate_polar_slices(&values).map_err(|err| {
+    let accum = accumulate_polar_slices(&values).map_err(|err| {
         let val_path = format!("{slices_path}[{}].value", err.slice_idx);
         let reason = match err.kind {
             PolarSliceAccumErrorKind::SumOverflow => format!(
@@ -84,6 +83,10 @@ fn validate_polar_common(
             ),
             PolarSliceAccumErrorKind::ShareUnderflow => format!(
                 "{preset_name} slice {} share underflows to 0 relative to total",
+                err.slice_idx
+            ),
+            PolarSliceAccumErrorKind::SweepUnderflow => format!(
+                "{preset_name} slice {} angular sweep underflows minimum representable arc",
                 err.slice_idx
             ),
         };
@@ -104,7 +107,7 @@ fn validate_polar_common(
 
     let percent_fmt =
         validate_optional_value_fmt(raw_percent_fmt, "percentFmt", spec_path, |parsed| {
-            for (idx, &share) in shares.iter().enumerate() {
+            for (idx, &share) in accum.shares.iter().enumerate() {
                 check_formatted_value(parsed.format(share), "percentFmt", || {
                     format!("{slices_path}[{idx}].value")
                 })?;

@@ -2431,19 +2431,19 @@ fn inc3_scenario_8_cross_page_transitions_full_canvas() {
         },
     ] {
         let t0 = TransitionSpec {
-            kind,
+            kind: kind.clone(),
             progress: 0.0,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
         };
         let t50 = TransitionSpec {
-            kind,
+            kind: kind.clone(),
             progress: 0.5,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
         };
         let t100 = TransitionSpec {
-            kind,
+            kind: kind.clone(),
             progress: 1.0,
             from_state: Some(from_state.clone()),
             to_state: Some(to_state.clone()),
@@ -5505,7 +5505,7 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
                 &p1(),
                 &p2(),
                 &TransitionSpec {
-                    kind,
+                    kind: kind.clone(),
                     progress: 0.0,
                     from_state: Some(from_state.clone()),
                     to_state: None,
@@ -5519,7 +5519,7 @@ fn spotlight_wash_fills_overlaps_crossfade_zoom_matte_zorder_resting_and_errors(
                 &p1(),
                 &p2(),
                 &TransitionSpec {
-                    kind,
+                    kind: kind.clone(),
                     progress: 0.5,
                     from_state: Some(from_state.clone()),
                     to_state: None,
@@ -10490,4 +10490,5843 @@ fn xy_lines_frame_target_validation_and_progressive_stroke_reveal_with_along_str
         count_color_in_rect(&f100, 220, 15, 280, 185, is_blue) > 20,
         "xyLines right segment at p=1.0 must be fully revealed"
     );
+}
+
+// ============================================================================
+// Slide-to-Slide Morph Core Compositor (Spec 1 Scenarios 1-10)
+// ============================================================================
+
+#[cfg(feature = "raster")]
+fn morph_spec(
+    progress: f32,
+    from_state: Option<FrameState>,
+    to_state: Option<FrameState>,
+) -> TransitionSpec {
+    TransitionSpec {
+        kind: TransitionKind::Morph {
+            exclude: Vec::new(),
+            pairs: Vec::new(),
+        },
+        progress,
+        from_state,
+        to_state,
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_1_wire_contract_and_validation_symmetry() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Wire round-trip and deny_unknown_fields.
+    let spec_val = morph_spec(0.5, None, None);
+    let json_str = serde_json::to_string(&spec_val).unwrap();
+    assert!(json_str.contains(r#""kind":{"type":"morph"}"#));
+    assert_eq!(
+        serde_json::from_str::<TransitionSpec>(&json_str).unwrap(),
+        spec_val
+    );
+    assert!(
+        serde_json::from_str::<TransitionSpec>(
+            r#"{"kind":{"type":"morph","extra":1},"progress":0.5}"#,
+        )
+        .is_err()
+    );
+
+    let doc_json = json!({
+        "defaultPageSize": { "width": 200.0, "height": 120.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "root": {
+                    "type": "box",
+                    "id": "card",
+                    "width": 60.0,
+                    "height": 40.0,
+                    "fill": { "type": "solid", "color": "#dc2626" }
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "size": { "width": 240.0, "height": 120.0 },
+                "root": {
+                    "type": "box",
+                    "id": "card",
+                    "width": 60.0,
+                    "height": 40.0,
+                    "fill": { "type": "solid", "color": "#2563eb" }
+                }
+            }
+        ]
+    });
+    let compiled = compile(&doc_json.to_string(), &fonts, &images).unwrap();
+    let mut scale_sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Invalid progress -> INVALID_FRAME_STATE.
+    for bad_progress in [-0.1_f32, 1.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let err = scale_sess
+            .render_transition(&p1(), &p1(), &morph_spec(bad_progress, None, None))
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidFrameState);
+    }
+
+    // Invalid fromState / toState -> INVALID_FRAME_STATE even at p = 0.0 and p = 1.0.
+    let bad_state = FrameState {
+        overrides: vec![TargetOverride {
+            opacity: Some(0.5),
+            ..ov(FrameTarget::Node {
+                id: "nonexistent".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+    for p in [0.0_f32, 0.5, 1.0] {
+        assert_eq!(
+            scale_sess
+                .render_transition(&p1(), &p1(), &morph_spec(p, Some(bad_state.clone()), None))
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidFrameState
+        );
+        assert_eq!(
+            scale_sess
+                .render_transition(&p1(), &p1(), &morph_spec(p, None, Some(bad_state.clone())))
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidFrameState
+        );
+    }
+
+    // Invalid page selector -> INVALID_PAGE_SELECTOR.
+    assert_eq!(
+        scale_sess
+            .render_transition(
+                &PageSelector::Id("missing".to_owned()),
+                &p1(),
+                &morph_spec(0.5, None, None),
+            )
+            .unwrap_err()
+            .code(),
+        ErrorCode::InvalidPageSelector
+    );
+
+    // Differing resolved pixel dimensions under Scale -> RASTER_EMIT_FAILED even at p = 0.0 and p = 1.0.
+    for p in [0.0_f32, 0.5, 1.0] {
+        assert_eq!(
+            scale_sess
+                .render_transition(&p1(), &p2(), &morph_spec(p, None, None))
+                .unwrap_err()
+                .code(),
+            ErrorCode::RasterEmitFailed
+        );
+        assert_eq!(
+            scale_sess
+                .render_transition_png(&p1(), &p2(), &morph_spec(p, None, None))
+                .unwrap_err()
+                .code(),
+            ErrorCode::RasterEmitFailed
+        );
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_2_endpoint_exactness_and_opaque_alpha() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let doc_json = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#f8fafc" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "hero",
+                            "width": 100.0,
+                            "height": 60.0,
+                            "radius": 6.0,
+                            "fill": { "type": "solid", "color": "#dc2626" }
+                        }
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": "#0f172a" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "hero",
+                            "width": 120.0,
+                            "height": 70.0,
+                            "radius": 6.0,
+                            "fill": { "type": "solid", "color": "#2563eb" }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&doc_json.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 320,
+                height: 180,
+            },
+        })
+        .unwrap();
+
+    let from_state = FrameState {
+        overrides: vec![TargetOverride {
+            opacity: Some(0.85),
+            transform: Some(Transform2D {
+                translate_x: 6.0,
+                ..Default::default()
+            }),
+            ..ov(FrameTarget::Node {
+                id: "hero".to_owned(),
+            })
+        }],
+        emphasis_boxes: vec![EmphasisBox {
+            region: EmphasisBoxRegion::Target {
+                target: FrameTarget::Node {
+                    id: "hero".to_owned(),
+                },
+            },
+            style: EmphasisStyle::Box,
+            stroke_color: Some("#f59e0b".to_owned()),
+            stroke_width: 2.0,
+            fill_color: None,
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 4.0,
+            radius: 4.0,
+            progress: 1.0,
+            opacity: 1.0,
+        }],
+        spotlight: Some(SpotlightSpec {
+            cutouts: vec![SpotlightCutout {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Node {
+                        id: "hero".to_owned(),
+                    },
+                },
+                padding: 4.0,
+                radius: 4.0,
+                weight: 1.0,
+            }],
+            dim_opacity: 0.3,
+            opacity: 1.0,
+        }),
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 0.0,
+                y: 0.0,
+                width: 160.0,
+                height: 90.0,
+            },
+        }),
+    };
+    let to_state = FrameState {
+        overrides: vec![TargetOverride {
+            opacity: Some(0.9),
+            ..ov(FrameTarget::Node {
+                id: "hero".to_owned(),
+            })
+        }],
+        emphasis_boxes: vec![EmphasisBox {
+            region: EmphasisBoxRegion::Target {
+                target: FrameTarget::Node {
+                    id: "hero".to_owned(),
+                },
+            },
+            style: EmphasisStyle::Wash,
+            stroke_color: None,
+            stroke_width: 0.0,
+            fill_color: Some("#38bdf880".to_owned()),
+            fill_blend: EmphasisFillBlend::Auto,
+            padding: 4.0,
+            radius: 4.0,
+            progress: 1.0,
+            opacity: 1.0,
+        }],
+        spotlight: None,
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 120.0,
+                y: 50.0,
+                width: 200.0,
+                height: 112.5,
+            },
+        }),
+    };
+
+    let expected_0 = session.render_frame(&p1(), Some(&from_state)).unwrap();
+    let expected_0_png = session.render_png(&p1(), Some(&from_state)).unwrap();
+    let expected_1 = session.render_frame(&p2(), Some(&to_state)).unwrap();
+    let expected_1_png = session.render_png(&p2(), Some(&to_state)).unwrap();
+
+    let t0 = morph_spec(0.0, Some(from_state.clone()), Some(to_state.clone()));
+    let t50 = morph_spec(0.5, Some(from_state.clone()), Some(to_state.clone()));
+    let t100 = morph_spec(1.0, Some(from_state), Some(to_state));
+
+    let f0 = session.render_transition(&p1(), &p2(), &t0).unwrap();
+    let f0_png = session.render_transition_png(&p1(), &p2(), &t0).unwrap();
+    let f50 = session.render_transition(&p1(), &p2(), &t50).unwrap();
+    let f100 = session.render_transition(&p1(), &p2(), &t100).unwrap();
+    let f100_png = session.render_transition_png(&p1(), &p2(), &t100).unwrap();
+
+    assert_all_opaque(&f0);
+    assert_all_opaque(&f50);
+    assert_all_opaque(&f100);
+    assert_eq!(f0, expected_0);
+    assert_eq!(f0_png, expected_0_png);
+    assert_eq!(f100, expected_1);
+    assert_eq!(f100_png, expected_1_png);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_3_unconditional_zero_match_fade_fast_path() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let doc_json = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#f8fafc" },
+                "root": {
+                    "type": "box",
+                    "width": 120.0,
+                    "height": 80.0,
+                    "fill": { "type": "solid", "color": "#dc2626" }
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#0f172a" },
+                "root": {
+                    "type": "box",
+                    "width": 140.0,
+                    "height": 90.0,
+                    "fill": { "type": "solid", "color": "#2563eb" }
+                }
+            },
+            {
+                "type": "page",
+                "id": "portrait",
+                "size": { "width": 180.0, "height": 320.0 },
+                "fill": { "type": "solid", "color": "#fef3c7" },
+                "root": {
+                    "type": "box",
+                    "width": 100.0,
+                    "height": 160.0,
+                    "fill": { "type": "solid", "color": "#16a34a" }
+                }
+            },
+            {
+                "type": "page",
+                "id": "empty-wrap-a",
+                "fill": { "type": "solid", "color": "#f1f5f9" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "stack",
+                                "id": "empty-wrapper",
+                                "children": [{
+                                    "node": {
+                                        "type": "box",
+                                        "width": 80.0,
+                                        "height": 40.0
+                                    }
+                                }]
+                            }
+                        },
+                        {
+                            "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "empty-wrap-b",
+                "fill": { "type": "solid", "color": "#e2e8f0" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+                            "node": {
+                                "type": "stack",
+                                "id": "empty-wrapper",
+                                "children": [{
+                                    "node": {
+                                        "type": "box",
+                                        "width": 80.0,
+                                        "height": 40.0
+                                    }
+                                }]
+                            }
+                        },
+                        {
+                            "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let compiled = compile(&doc_json.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 320,
+                height: 180,
+            },
+        })
+        .unwrap();
+
+    let pa = PageSelector::Id("a".to_owned());
+    let pb = PageSelector::Id("b".to_owned());
+    let p_portrait = PageSelector::Id("portrait".to_owned());
+    let p_ew_a = PageSelector::Id("empty-wrap-a".to_owned());
+    let p_ew_b = PageSelector::Id("empty-wrap-b".to_owned());
+
+    let assert_matches_fade = |sess: &mut crate::raster::RasterSession,
+                               from: &PageSelector,
+                               to: &PageSelector,
+                               fs_a: Option<FrameState>,
+                               fs_b: Option<FrameState>,
+                               label: &str| {
+        let m = sess
+            .render_transition(from, to, &morph_spec(0.5, fs_a.clone(), fs_b.clone()))
+            .unwrap();
+        let f = sess
+            .render_transition(
+                from,
+                to,
+                &TransitionSpec {
+                    kind: TransitionKind::Fade {},
+                    progress: 0.5,
+                    from_state: fs_a,
+                    to_state: fs_b,
+                },
+            )
+            .unwrap();
+        assert_all_opaque(&m);
+        assert_eq!(
+            m, f,
+            "{label}: zero-match Morph must match Fade byte-for-byte"
+        );
+    };
+
+    // (a) Resting cameras.
+    assert_matches_fade(&mut session, &pa, &pb, None, None, "resting cameras");
+
+    // (b) Active camera on from_state.
+    let cam_from = FrameState {
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 0.0,
+                y: 0.0,
+                width: 160.0,
+                height: 90.0,
+            },
+        }),
+        ..Default::default()
+    };
+    assert_matches_fade(
+        &mut session,
+        &pa,
+        &pb,
+        Some(cam_from),
+        None,
+        "active camera",
+    );
+
+    // (c) Differing page sizes under Canvas.
+    assert_matches_fade(
+        &mut session,
+        &p_portrait,
+        &pb,
+        None,
+        None,
+        "differing-size Canvas",
+    );
+
+    // (d) Elided positive-size matched Stack wrapper with zero unmatched painted descendants
+    //     followed by an unmatched painted sibling (verify strictly positive laid-out dimensions
+    //     so `empty-wrapper` reaches `MorphActorMode::ElidedWrapper` instead of zero-size hiding).
+    let targets = compiled.targets();
+    for page_id in ["empty-wrap-a", "empty-wrap-b"] {
+        let page = targets
+            .pages
+            .iter()
+            .find(|p| p.page_id.as_deref() == Some(page_id))
+            .expect("empty-wrap page target");
+        let wrap = page
+            .nodes
+            .iter()
+            .find(|n| n.id == "empty-wrapper")
+            .expect("empty-wrapper node target");
+        assert!(
+            wrap.rect.width().get() > 0.0 && wrap.rect.height().get() > 0.0,
+            "{page_id}: empty-wrapper must have strictly positive laid-out size, got {:?}",
+            wrap.rect
+        );
+    }
+    assert_matches_fade(
+        &mut session,
+        &p_ew_a,
+        &p_ew_b,
+        None,
+        None,
+        "elided positive-size Stack wrapper",
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_4_identical_page_zero_static_chrome_blink() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let doc_json = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [{
+            "type": "page",
+            "id": "same",
+            "fill": { "type": "solid", "color": "#ffffff" },
+            "root": {
+                "type": "layer",
+                "children": [
+                    {
+                        "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                        "node": {
+                            "type": "box",
+                            "width": 80.0,
+                            "height": 40.0,
+                            "fill": { "type": "solid", "color": "#1d4ed8" }
+                        }
+                    },
+                    {
+                        "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "mover",
+                            "width": 60.0,
+                            "height": 40.0,
+                            "fill": { "type": "solid", "color": "#dc2626" }
+                        }
+                    },
+                    {
+                        "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "fader",
+                            "width": 80.0,
+                            "height": 40.0,
+                            "fill": { "type": "solid", "color": "#16a34a" }
+                        }
+                    }
+                ]
+            }
+        }]
+    });
+    let compiled = compile(&doc_json.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let resting = session.render_frame(&p1(), None).unwrap();
+    assert_eq!(px(&resting, 40, 30), [29, 78, 216, 255]);
+
+    // (a) Matched-node override change only -> zero static-chrome blink, mover at midpoint.
+    let to_move = FrameState {
+        overrides: vec![TargetOverride {
+            transform: Some(Transform2D {
+                translate_x: 100.0,
+                ..Default::default()
+            }),
+            ..ov(FrameTarget::Node {
+                id: "mover".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+    let mid_a = session
+        .render_transition(&p1(), &p1(), &morph_spec(0.5, None, Some(to_move.clone())))
+        .unwrap();
+    assert_all_opaque(&mid_a);
+    assert_eq!(
+        px(&mid_a, 40, 30),
+        [29, 78, 216, 255],
+        "static chrome must stay exact resting blue with zero midpoint blink"
+    );
+    // Mover moved from x=20..80 to x=120..180 -> midpoint x=70..130 (center x=100, y=100).
+    assert_eq!(px(&mid_a, 100, 100), [220, 38, 38, 255]);
+
+    // (b) Second named node hidden on to_state (`opacity: 0.0`) -> still zero chrome blink,
+    //     while `fader` fades cleanly to ~50% over white without snapping.
+    let mut to_move_and_hide = to_move;
+    to_move_and_hide.overrides.push(TargetOverride {
+        opacity: Some(0.0),
+        ..ov(FrameTarget::Node {
+            id: "fader".to_owned(),
+        })
+    });
+    let mid_b = session
+        .render_transition(&p1(), &p1(), &morph_spec(0.5, None, Some(to_move_and_hide)))
+        .unwrap();
+    assert_all_opaque(&mid_b);
+    assert_eq!(
+        px(&mid_b, 40, 30),
+        [29, 78, 216, 255],
+        "static chrome must remain exact resting blue when unmatched override triggers two-buffer blend"
+    );
+    // `fader` (#16a34a = [22, 163, 74]) blended 50% over #ffffff -> ~[138, 209, 164, 255].
+    let fader_px = px(&mid_b, 240, 30);
+    assert!(
+        fader_px[0] > 120 && fader_px[0] < 160 && fader_px[1] > 195 && fader_px[1] < 225,
+        "hidden-on-to_state node must fade smoothly at p=0.5, got {fader_px:?}"
+    );
+    // `mover` still sits cleanly at midpoint.
+    assert_eq!(px(&mid_b, 100, 100), [220, 38, 38, 255]);
+
+    // (c) Identical `SpotlightSpec` and `EmphasisBox` overlays on `from_state` and `to_state`
+    //     when `from_idx == to_idx` must stay at steady full intensity at p=0.5 (no midpoint dip).
+    let shared_spot = SpotlightSpec {
+        cutouts: vec![SpotlightCutout {
+            region: EmphasisBoxRegion::Target {
+                target: FrameTarget::Node {
+                    id: "fader".to_owned(),
+                },
+            },
+            padding: 2.0,
+            radius: 0.0,
+            weight: 1.0,
+        }],
+        dim_opacity: 0.25,
+        opacity: 1.0,
+    };
+    let shared_emph = EmphasisBox {
+        region: EmphasisBoxRegion::Rect {
+            x: 100.0,
+            y: 130.0,
+            width: 80.0,
+            height: 40.0,
+        },
+        style: EmphasisStyle::Wash,
+        stroke_color: None,
+        stroke_width: 0.0,
+        fill_color: Some("#ef444480".to_owned()),
+        fill_blend: EmphasisFillBlend::SourceOver,
+        padding: 0.0,
+        radius: 0.0,
+        progress: 1.0,
+        opacity: 1.0,
+    };
+    let from_same_overlays = FrameState {
+        spotlight: Some(shared_spot.clone()),
+        emphasis_boxes: vec![shared_emph.clone()],
+        ..Default::default()
+    };
+    let to_same_overlays = FrameState {
+        overrides: vec![TargetOverride {
+            transform: Some(Transform2D {
+                translate_x: 100.0,
+                ..Default::default()
+            }),
+            ..ov(FrameTarget::Node {
+                id: "mover".to_owned(),
+            })
+        }],
+        spotlight: Some(shared_spot),
+        emphasis_boxes: vec![shared_emph],
+        ..Default::default()
+    };
+    let ref_overlay = session
+        .render_frame(&p1(), Some(&from_same_overlays))
+        .unwrap();
+    let mid_c = session
+        .render_transition(
+            &p1(),
+            &p1(),
+            &morph_spec(0.5, Some(from_same_overlays), Some(to_same_overlays)),
+        )
+        .unwrap();
+    assert_all_opaque(&mid_c);
+    // Static chrome outside spotlight cutout must hold exact steady spotlight intensity (dimmed
+    // identically to resting overlay frame, strictly lighter than undimmed [29, 78, 216, 255]).
+    assert_ne!(px(&ref_overlay, 40, 30), [29, 78, 216, 255]);
+    assert_eq!(
+        px(&mid_c, 40, 30),
+        px(&ref_overlay, 40, 30),
+        "identical same-page SpotlightSpec must stay at exact steady intensity at p=0.5"
+    );
+    // `fader` inside spotlight cutout stays exact undimmed green.
+    assert_eq!(px(&mid_c, 240, 30), [22, 163, 74, 255]);
+    // Identical `EmphasisBox` wash stays at exact steady intensity at p=0.5 (strictly distinct from white).
+    assert_ne!(px(&ref_overlay, 140, 150), [255, 255, 255, 255]);
+    assert_eq!(
+        px(&mid_c, 140, 150),
+        px(&ref_overlay, 140, 150),
+        "identical same-page EmphasisBox must stay at exact steady intensity at p=0.5"
+    );
+    // `mover` still advances to midpoint (dimmed by the steady spotlight wash).
+    assert_ne!(px(&mid_c, 100, 100), [255, 255, 255, 255]);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_5_exact_fixed_point_crossfade_zero_midpoint_alpha_dip() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let doc_json = json!({
+        "defaultPageSize": { "width": 160.0, "height": 160.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "red-page",
+                "fill": { "type": "solid", "color": "#00ff00" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "card",
+                            "width": 100.0,
+                            "height": 100.0,
+                            "fill": { "type": "solid", "color": "#ff0000" }
+                        }
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "blue-page",
+                "fill": { "type": "solid", "color": "#00ff00" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "card",
+                            "width": 100.0,
+                            "height": 100.0,
+                            "fill": { "type": "solid", "color": "#0000ff" }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let compiled = compile(&doc_json.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let mid = session
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    assert_all_opaque(&mid);
+    // Exterior stays pure #00ff00.
+    assert_eq!(px(&mid, 5, 5), [0, 255, 0, 255]);
+    // Overlapping actor interior equals exact [128, 0, 128, 255] with G == 0 (zero background bleed!).
+    for y in [30_u32, 70, 110] {
+        for x in [30_u32, 70, 110] {
+            assert_eq!(
+                px(&mid, x, y),
+                [128, 0, 128, 255],
+                "pixel ({x}, {y}) must have exact fixed-point blend with zero midpoint alpha dip"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_6_z_order_foreground_split_box_and_reparented_child() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Foreground Layer badge above matched actor + behind-sibling non-duplication.
+    let fg_doc_json = json!({
+        "defaultPageSize": { "width": 300.0, "height": 160.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#0000ff80" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hero",
+                                "width": 60.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#facc15" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hero",
+                                "width": 60.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#facc15" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let fg_compiled = compile(&fg_doc_json.to_string(), &fonts, &images).unwrap();
+    let mut fg_sess = fg_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    // Use p = 0.25 (alpha_a = 1 - 0.25/0.65 = 0.6154, alpha_b = 0.0) and p = 0.5 (hero directly under badge at x=120..180).
+    let fg_mid = fg_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    assert_all_opaque(&fg_mid);
+    // At p=0.5, hero occupies x=120..180, y=70..130; badge occupies x=120..180, y=80..120.
+    // Above the badge (y=74), hero red is visible.
+    assert_eq!(px(&fg_mid, 150, 74), [220, 38, 38, 255]);
+    // Inside the badge (y=100), foreground yellow badge paints OVER hero red (strong green channel from #facc15 = [250, 204, 21]).
+    let badge_px = px(&fg_mid, 150, 100);
+    assert!(
+        badge_px[1] > 100 && badge_px[0] > 220,
+        "foreground badge must paint above matched actor at (150, 100), got {badge_px:?}"
+    );
+    // Behind-only semi-transparent blue box at (30, 30) on Page A only: at p=0.25, alpha_a = 0.6154,
+    // effective blue alpha over white = 0.5 * 0.6154 = 0.3077 -> R = G ≈ 255 * (1 - 0.3077) = 177.
+    // If painted TWICE (both Behind and Foreground), effective alpha would be ~0.52 -> R = G ≈ 122!
+    let fg_early = fg_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.25, None, None))
+        .unwrap();
+    let behind_px = px(&fg_early, 30, 30);
+    assert!(
+        behind_px[0] >= 165 && behind_px[0] <= 190 && behind_px[2] == 255,
+        "behind-only sibling under foreground Layer must paint exactly once (not duplicated), got {behind_px:?}"
+    );
+
+    // (b) Split stroked Box: fill behind matched child, inset stroke IN FRONT of matched child.
+    let split_doc_json = json!({
+        "defaultPageSize": { "width": 240.0, "height": 160.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "frame",
+                            "width": 120.0,
+                            "height": 100.0,
+                            "fill": { "type": "solid", "color": "#e2e8f0" },
+                            "stroke": {
+                                "top": { "weight": 12.0, "color": "#dc2626" },
+                                "right": { "weight": 12.0, "color": "#dc2626" },
+                                "bottom": { "weight": 12.0, "color": "#dc2626" },
+                                "left": { "weight": 12.0, "color": "#dc2626" }
+                            },
+                            "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                            "child": {
+                                "type": "box",
+                                "id": "inner",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        }
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "frame",
+                            "width": 120.0,
+                            "height": 100.0,
+                            "fill": { "type": "solid", "color": "#e2e8f0" },
+                            "stroke": {
+                                "top": { "weight": 12.0, "color": "#dc2626" },
+                                "right": { "weight": 12.0, "color": "#dc2626" },
+                                "bottom": { "weight": 12.0, "color": "#dc2626" },
+                                "left": { "weight": 12.0, "color": "#dc2626" }
+                            },
+                            "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                            "child": {
+                                "type": "box",
+                                "id": "inner",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let split_compiled = compile(&split_doc_json.to_string(), &fonts, &images).unwrap();
+    let mut split_sess = split_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    // Shift `"inner"` up by -18pt on both endpoints so it overlaps `"frame"`'s 12pt top stroke!
+    let overlap_state = FrameState {
+        overrides: vec![TargetOverride {
+            transform: Some(Transform2D {
+                translate_y: -18.0,
+                ..Default::default()
+            }),
+            ..ov(FrameTarget::Node {
+                id: "inner".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+    let split_mid = split_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.5, Some(overlap_state.clone()), Some(overlap_state)),
+        )
+        .unwrap();
+    assert_all_opaque(&split_mid);
+    // At p=0.5, `"frame"` is at x=50..170, y=30..130; its 12pt top stroke is y=30..42.
+    // With 12pt stroke + 12pt padding, `"inner"` rests at y=54..94 -> shifted -18pt => y=36..76
+    // (overlapping top stroke y=36..42 AND interior y=42..76).
+    // On the stroke overlap (100, 38): stroke red `#dc2626` MUST paint in front of blue `"inner"`!
+    assert_eq!(
+        px(&split_mid, 100, 38),
+        [220, 38, 38, 255],
+        "split Box stroke must paint IN FRONT of matched child overlapping stroke edge"
+    );
+    // Inside interior (100, 56): blue `"inner"` MUST paint in front of `"frame"` fill!
+    assert_eq!(
+        px(&split_mid, 100, 56),
+        [37, 99, 235, 255],
+        "matched child must paint IN FRONT of split Box fill"
+    );
+
+    // (c) Reparented matched child inside 0.5-opacity matched Box on Page A, outside at 1.0 on Page B.
+    let reparent_doc_json = json!({
+        "defaultPageSize": { "width": 300.0, "height": 160.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "parent",
+                            "width": 100.0,
+                            "height": 100.0,
+                            "opacity": 0.5,
+                            "fill": { "type": "solid", "color": "#0000ff" },
+                            "padding": { "top": 20.0, "right": 20.0, "bottom": 20.0, "left": 20.0 },
+                            "child": {
+                                "type": "box",
+                                "id": "child",
+                                "width": 60.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#ff0000" }
+                            }
+                        }
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "parent",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "opacity": 0.5,
+                                "fill": { "type": "solid", "color": "#0000ff" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "child",
+                                "width": 60.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#ff0000" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let reparent_compiled = compile(&reparent_doc_json.to_string(), &fonts, &images).unwrap();
+    let mut reparent_sess = reparent_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let rep_mid = reparent_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    assert_all_opaque(&rep_mid);
+    // Inside `"parent"` at (70, 70): NO ghost copy of red `"child"`! Pure 0.5-opacity blue over white -> [128, 128, 255, 255].
+    let parent_center = px(&rep_mid, 70, 70);
+    assert!(
+        parent_center[0] == parent_center[1]
+            && parent_center[2] == 255
+            && parent_center[0] >= 126
+            && parent_center[0] <= 129,
+        "reparented child must leave zero ghost copy inside parent, got {parent_center:?}"
+    );
+    // `"child"` moved from x=40..100 to x=220..280 -> midpoint x=130..190, y=40..100 (outside parent!).
+    // Effective opacity = lerp(0.5, 1.0, 0.5) = 0.75 -> #ff0000 at 0.75 over #ffffff = [255, 63..=65, 63..=65, 255].
+    // (Double-applied parent opacity 0.25 would produce lerp(0.25, 1.0, 0.5) = 0.625 -> G, B ≈ 96.)
+    let child_mid = px(&rep_mid, 160, 70);
+    assert!(
+        child_mid[0] == 255
+            && (62..=66).contains(&child_mid[1])
+            && (62..=66).contains(&child_mid[2]),
+        "reparented child must have exact 0.75 linear effective opacity (no double parent opacity), got {child_mid:?}"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_7_visibility_gating_and_topology_cache_isolation() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let doc_json = json!({
+        "defaultPageSize": { "width": 360.0, "height": 220.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "anchor-mover",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#111827" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hide-op",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 150.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hide-anc-wrap",
+                                "width": 40.0,
+                                "height": 30.0,
+                                "child": {
+                                    "type": "box",
+                                    "id": "hide-anc-child",
+                                    "width": 40.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "#0891b2" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 150.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hide-scale",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "rule",
+                                    "id": "hide-rule",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#16a34a"
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "zero-w",
+                                "width": 50.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#9333ea" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 160.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "enter-zero-h",
+                                "width": 36.0,
+                                "height": 0.0,
+                                "fill": { "type": "solid", "color": "#ea580c" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 300.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "anchor-mover",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#111827" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 160.0, "right": 0.0, "bottom": 0.0, "left": 280.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hide-op",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 100.0, "right": 0.0, "bottom": 0.0, "left": 300.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hide-anc-wrap-b",
+                                "width": 40.0,
+                                "height": 30.0,
+                                "child": {
+                                    "type": "box",
+                                    "id": "hide-anc-child",
+                                    "width": 40.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "#0891b2" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 160.0, "right": 0.0, "bottom": 0.0, "left": 110.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hide-scale",
+                                "width": 40.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 100.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "rule",
+                                    "id": "hide-rule",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#16a34a"
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "zero-w",
+                                "width": 0.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#9333ea" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 160.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "enter-zero-h",
+                                "width": 36.0,
+                                "height": 20.0,
+                                "fill": { "type": "solid", "color": "#ea580c" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let compiled = compile(&doc_json.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Hide `hide-op` (opacity=0), `hide-scale` (scale_x=0), and `hide-rule` (stroke_reveal=0) on Page B.
+    let to_hidden = FrameState {
+        overrides: vec![
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::Node {
+                    id: "hide-op".to_owned(),
+                })
+            },
+            TargetOverride {
+                opacity: Some(0.0),
+                ..ov(FrameTarget::Node {
+                    id: "hide-anc-wrap-b".to_owned(),
+                })
+            },
+            TargetOverride {
+                transform: Some(Transform2D {
+                    scale_x: 0.0,
+                    ..Default::default()
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "hide-scale".to_owned(),
+                })
+            },
+            TargetOverride {
+                stroke_reveal: Some(stroke_rev(0.0)),
+                ..ov(FrameTarget::Node {
+                    id: "hide-rule".to_owned(),
+                })
+            },
+        ],
+        ..Default::default()
+    };
+
+    // At p = 0.2: exiting hidden-on-B nodes are still visible in place on Page A; entering `enter-zero-h` is NOT yet visible on Page B.
+    let f20 = session
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.2, None, Some(to_hidden.clone())),
+        )
+        .unwrap();
+    assert_ne!(
+        px(&f20, 100, 30),
+        [255, 255, 255, 255],
+        "hide-op exits in place on A at p=0.2"
+    );
+    assert_ne!(
+        px(&f20, 170, 75),
+        [255, 255, 255, 255],
+        "ancestor-opacity-hidden child exits in place on A at p=0.2"
+    );
+    assert_ne!(
+        px(&f20, 170, 30),
+        [255, 255, 255, 255],
+        "hide-scale exits in place on A at p=0.2"
+    );
+    assert_ne!(
+        px(&f20, 70, 85),
+        [255, 255, 255, 255],
+        "hide-rule exits in place on A at p=0.2"
+    );
+    assert_ne!(
+        px(&f20, 45, 135),
+        [255, 255, 255, 255],
+        "zero-w exits in place on A at p=0.2"
+    );
+    assert_eq!(
+        px(&f20, 158, 170),
+        [255, 255, 255, 255],
+        "enter-zero-h enters only after p=0.35"
+    );
+
+    // At p = 0.35: entering `enter-zero-h` still has alpha_b == 0.0!
+    let f35 = session
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.35, None, Some(to_hidden.clone())),
+        )
+        .unwrap();
+    assert_eq!(
+        px(&f35, 158, 170),
+        [255, 255, 255, 255],
+        "enter-zero-h absent at p=0.35"
+    );
+
+    // At p = 0.65: all exiting hidden-on-B nodes have completely vanished (`alpha_a == 0.0`), while
+    // `enter-zero-h` is now fading in at its Page B position!
+    let f65 = session
+        .render_transition(&p1(), &p2(), &morph_spec(0.65, None, Some(to_hidden)))
+        .unwrap();
+    assert_eq!(
+        px(&f65, 100, 30),
+        [255, 255, 255, 255],
+        "hide-op vanished by p=0.65"
+    );
+    assert_eq!(
+        px(&f65, 170, 75),
+        [255, 255, 255, 255],
+        "ancestor-opacity-hidden child vanished by p=0.65"
+    );
+    assert_eq!(
+        px(&f65, 170, 30),
+        [255, 255, 255, 255],
+        "hide-scale vanished by p=0.65"
+    );
+    assert_eq!(
+        px(&f65, 70, 85),
+        [255, 255, 255, 255],
+        "hide-rule vanished by p=0.65"
+    );
+    assert_eq!(
+        px(&f65, 45, 135),
+        [255, 255, 255, 255],
+        "zero-w vanished by p=0.65"
+    );
+    assert_ne!(
+        px(&f65, 158, 170),
+        [255, 255, 255, 255],
+        "enter-zero-h appears in place on B by p=0.65"
+    );
+
+    // Topology cache stays at 1 entry across repeated renders with different FrameStates.
+    assert_eq!(session.morph_topology_cache_len(), 1);
+
+    // Subsequent render with NO hiding overrides morphs both `hide-op` (midpoint x=180..220, y=85..125)
+    // and `hide-scale` (midpoint x=130..170, y=85..125) cleanly with zero stale state!
+    let f50_visible = session
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    assert_eq!(session.morph_topology_cache_len(), 1);
+    assert_eq!(
+        px(&f50_visible, 200, 105),
+        [220, 38, 38, 255],
+        "previously opacity-hidden pair must morph cleanly once visible with zero stale state"
+    );
+    assert_eq!(
+        px(&f50_visible, 150, 105),
+        [37, 99, 235, 255],
+        "previously scale-hidden pair must morph cleanly once visible with zero stale state"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_8_non_unit_endpoint_transform_and_partial_reveal_convergence() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let doc_json = json!({
+        "defaultPageSize": { "width": 360.0, "height": 260.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "scaled",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 230.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "rule",
+                                    "id": "bar",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#dc2626"
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "scaled",
+                                "width": 100.0,
+                                "height": 100.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 230.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 10.0,
+                                "child": {
+                                    "type": "rule",
+                                    "id": "bar",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#dc2626"
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let compiled = compile(&doc_json.to_string(), &fonts, &images).unwrap();
+    let mut session = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Resting box A: [20, 20, 120, 120] (center 70, 70).
+    // With scale 0.5 + translate (20, 10) around Center -> effective_rect_a = [65, 55, 115, 105] (50x50).
+    // Effective_rect_b = [220, 120, 320, 220] (100x100).
+    // Exact p=0.5 midpoint: [142.5, 87.5, 217.5, 162.5] (75x75).
+    let from_state = FrameState {
+        overrides: vec![
+            TargetOverride {
+                transform: Some(Transform2D {
+                    translate_x: 20.0,
+                    translate_y: 10.0,
+                    scale_x: 0.5,
+                    scale_y: 0.5,
+                    anchor: TransformAnchor::Center {},
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "scaled".to_owned(),
+                })
+            },
+            TargetOverride {
+                stroke_reveal: Some(stroke_rev(0.5)),
+                ..ov(FrameTarget::Node {
+                    id: "bar".to_owned(),
+                })
+            },
+        ],
+        ..Default::default()
+    };
+
+    let f0 = session
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.0, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f01 = session
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.01, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f50 = session
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.5, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f99 = session
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.99, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f100 = session
+        .render_transition(&p1(), &p2(), &morph_spec(1.0, Some(from_state), None))
+        .unwrap();
+
+    // At p=0.01, resting top-left (30, 30) stays white (actor starts from transformed [65,55,115,105], not resting [20,20,120,120]!).
+    assert_eq!(px(&f0, 30, 30), [255, 255, 255, 255]);
+    assert_eq!(px(&f01, 30, 30), [255, 255, 255, 255]);
+    assert_eq!(px(&f01, 90, 80), [37, 99, 235, 255]);
+
+    // At p=0.5, exact midpoint rect is [142.5, 87.5, 217.5, 162.5].
+    assert_eq!(px(&f50, 180, 125), [37, 99, 235, 255]);
+    assert_eq!(px(&f50, 145, 90), [37, 99, 235, 255]);
+    assert_eq!(px(&f50, 215, 160), [37, 99, 235, 255]);
+    assert_eq!(px(&f50, 138, 125), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 222, 125), [255, 255, 255, 255]);
+
+    // At p=0.99, actor converges smoothly to effective_rect_b [220, 120, 320, 220].
+    assert_eq!(px(&f99, 270, 170), [37, 99, 235, 255]);
+    assert_eq!(px(&f100, 270, 170), [37, 99, 235, 255]);
+
+    // Rule right half (x=180, y=235) converges smoothly from white at p=0.0 -> faint at 0.01 -> mid at 0.5 -> near-full at 0.99 -> full red at 1.0.
+    let g0 = px(&f0, 180, 235)[1];
+    let g01 = px(&f01, 180, 235)[1];
+    let g50 = px(&f50, 180, 235)[1];
+    let g99 = px(&f99, 180, 235)[1];
+    let g100 = px(&f100, 180, 235)[1];
+    assert_eq!(g0, 255);
+    assert!(g0 > g01 && g01 > g50 && g50 > g99 && g99 > g100);
+    assert_eq!(g100, 38);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_9_camera_mediabox_spotlight_and_light_dark_emphasis_auto() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Portrait 360x640 page inside 640x360 16:9 Canvas with zoomed from_state.camera + SpotlightSpec,
+    //     plus:
+    //     - `edge-clip` shifted across the portrait left MediaBox edge (`x = [-30, 30]`) to verify
+    //       exact `mediabox_clip_rect(p)` clipping at every `p`, and
+    //     - `dim-target` inside the portrait page outside the spotlight cutout to verify `SpotlightSpec`
+    //       dimming toward `#e2e8f0` at `p = 0.2` (while `card` stays undimmed) and full restoration by `p = 0.8`.
+    let portrait_json = json!({
+        "defaultPageSize": { "width": 360.0, "height": 640.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#e2e8f0" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 85.0, "right": 0.0, "bottom": 0.0, "left": 0.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "edge-clip",
+                                "width": 60.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#16a34a" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 85.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "dim-target",
+                                "width": 80.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#111827" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 120.0, "right": 0.0, "bottom": 0.0, "left": 40.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "card",
+                                "width": 280.0,
+                                "height": 180.0,
+                                "fill": { "type": "solid", "color": "#1d4ed8" }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "p2",
+                "fill": { "type": "solid", "color": "#e2e8f0" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 85.0, "right": 0.0, "bottom": 0.0, "left": 0.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "edge-clip",
+                                "width": 60.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#16a34a" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 85.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "dim-target",
+                                "width": 80.0,
+                                "height": 30.0,
+                                "fill": { "type": "solid", "color": "#111827" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 320.0, "right": 0.0, "bottom": 0.0, "left": 40.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "card",
+                                "width": 280.0,
+                                "height": 180.0,
+                                "fill": { "type": "solid", "color": "#dc2626" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let portrait_compiled = compile(&portrait_json.to_string(), &fonts, &images).unwrap();
+    assert!(
+        !portrait_compiled.has_errors(),
+        "{:?}",
+        portrait_compiled.diagnostics()
+    );
+    let mut portrait_sess = portrait_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 640,
+                height: 360,
+            },
+        })
+        .unwrap();
+
+    // Shift `edge-clip` across `x = 0` (`x = [-30, +30], y = [85, 115]`) on both endpoints.
+    let shift_edge_clip = TargetOverride {
+        transform: Some(Transform2D {
+            translate_x: -30.0,
+            ..Default::default()
+        }),
+        ..ov(FrameTarget::Node {
+            id: "edge-clip".to_owned(),
+        })
+    };
+
+    // Framing `180x320` centered at `(180, 240)` gives exact `zoom_a = 2.0`, `view_y_a = 80.0` ->
+    // resting `zoom_b = 1.0`, `view_y_b = 0.0`.
+    let from_cam_spot = FrameState {
+        overrides: vec![shift_edge_clip.clone()],
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 90.0,
+                y: 80.0,
+                width: 180.0,
+                height: 320.0,
+            },
+        }),
+        spotlight: Some(SpotlightSpec {
+            cutouts: vec![SpotlightCutout {
+                region: EmphasisBoxRegion::Target {
+                    target: FrameTarget::Node {
+                        id: "card".to_owned(),
+                    },
+                },
+                padding: 4.0,
+                radius: 4.0,
+                weight: 1.0,
+            }],
+            dim_opacity: 0.2,
+            opacity: 1.0,
+        }),
+        ..Default::default()
+    };
+    let to_shifted_edge = FrameState {
+        overrides: vec![shift_edge_clip],
+        ..Default::default()
+    };
+
+    // Closed-form optical-dolly projection for `(zoom_a = 2.0, view_y_a = 80.0) -> (zoom_b = 1.0, view_y_b = 0.0)`
+    // centered on `x = 180pt` inside `640x360` Canvas (`rest_scale = 0.5625`).
+    let dolly_project = |p: f64, page_x: f64, page_y: f64| -> (f64, f64) {
+        let zoom = 2.0_f64.powf(1.0 - p);
+        let eff_scale = 0.5625_f64 * zoom;
+        let alpha = 2.0_f64.powf(p) - 1.0;
+        let view_y = 80.0_f64 * (1.0 - alpha);
+        let px_x = 320.0_f64 + (page_x - 180.0_f64) * eff_scale;
+        let px_y = (page_y - view_y) * eff_scale;
+        (px_x, px_y)
+    };
+
+    let f20_p = portrait_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(
+                0.2,
+                Some(from_cam_spot.clone()),
+                Some(to_shifted_edge.clone()),
+            ),
+        )
+        .unwrap();
+    let f50_p = portrait_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(
+                0.5,
+                Some(from_cam_spot.clone()),
+                Some(to_shifted_edge.clone()),
+            ),
+        )
+        .unwrap();
+    let f80_p = portrait_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.8, Some(from_cam_spot), Some(to_shifted_edge)),
+        )
+        .unwrap();
+
+    let matte_bg = [226, 232, 240, 255]; // `#e2e8f0`
+    for (p, frame) in [(0.2_f64, &f20_p), (0.5, &f50_p), (0.8, &f80_p)] {
+        assert_all_opaque(frame);
+        // Outer resting matte columns remain exact `#e2e8f0` with zero spill.
+        assert_eq!(px(frame, 5, 180), matte_bg, "left matte spill at p={p}");
+        assert_eq!(px(frame, 635, 180), matte_bg, "right matte spill at p={p}");
+
+        // 2. MediaBox clipping on `edge-clip` (`x = [-30, +30], y = [85, 115]`):
+        //    Just outside `x = 0` (`page_x = -12pt`, still well inside shifted box) MUST clip to
+        //    exact `#e2e8f0`; just inside (`page_x = +12pt`) MUST show green `edge-clip`!
+        let (out_x, edge_y) = dolly_project(p, -12.0, 100.0);
+        let (in_x, _) = dolly_project(p, 12.0, 100.0);
+        assert_eq!(
+            px(frame, out_x.round() as u32, edge_y.round() as u32),
+            matte_bg,
+            "shifted box outside portrait MediaBox x=0 must be clipped to #e2e8f0 at p={p}"
+        );
+        let inside_edge = px(frame, in_x.round() as u32, edge_y.round() as u32);
+        assert!(
+            inside_edge[1] > inside_edge[0] + 40 && inside_edge != matte_bg,
+            "shifted box inside portrait MediaBox x=0 must remain visible green at p={p}, got {inside_edge:?}"
+        );
+    }
+
+    // 1. Zoomed mid-dolly geometry of `card` at `p = 0.5`:
+    //    `zoom(0.5) = sqrt(2)` -> card midpoint `[40..320, 220..400]` projects to:
+    //    `x = [208.63..431.37]`, `y = [137.73..280.92]`.
+    //    Compare against resting (`x = [241.25..398.75], y = [123.75..225.00]`) and linear zoom
+    //    1.5 (`x = [201.88..438.13], y = [151.88..303.75]`).
+    //    Note: at `p = 0.5`, outgoing spotlight (`alpha_a = 0.2308`) still dims pixels outside
+    //    p1's cutout (`y_page in [116..304]` -> `px_y <= 204.5`).
+    let card_mid_color = [125, 58, 127, 255]; // exact 50/50 fixed-point blend of #1d4ed8 & #dc2626
+    // Just inside optical-dolly left/right/top edges (inside p1 spotlight cutout at px_y=175 / 144):
+    assert_eq!(
+        px(&f50_p, 214, 175),
+        card_mid_color,
+        "p=0.5 left edge must expand past resting x=241.25 to optical dolly x=208.63"
+    );
+    assert_eq!(
+        px(&f50_p, 426, 175),
+        card_mid_color,
+        "p=0.5 right edge must expand past resting x=398.75 to optical dolly x=431.37"
+    );
+    assert_eq!(
+        px(&f50_p, 320, 144),
+        card_mid_color,
+        "p=0.5 top edge must sit above linear-zoom y=151.88 at optical dolly y=137.73"
+    );
+    // Just inside optical-dolly bottom edge (`y=275 < 280.92`, outside resting `y=225.00`;
+    // dimmed by outgoing spotlight `0.8 * 0.2308` toward `#e2e8f0` -> ~[144, 91, 149]):
+    let bottom_inside = px(&f50_p, 320, 275);
+    assert!(
+        (140..=148).contains(&bottom_inside[0])
+            && (87..=95).contains(&bottom_inside[1])
+            && (145..=153).contains(&bottom_inside[2]),
+        "p=0.5 bottom edge must extend past resting y=225.00 to optical dolly y=280.92, got {bottom_inside:?}"
+    );
+    // Just outside optical-dolly left/right/bottom edges (would be INSIDE under linear zoom 1.5!):
+    assert_eq!(
+        px(&f50_p, 204, 175),
+        matte_bg,
+        "p=0.5 x=204 must sit outside optical-dolly card (ruling out linear zoom x=201.88)"
+    );
+    assert_eq!(
+        px(&f50_p, 436, 175),
+        matte_bg,
+        "p=0.5 x=436 must sit outside optical-dolly card (ruling out linear zoom x=438.13)"
+    );
+    assert_eq!(
+        px(&f50_p, 320, 286),
+        matte_bg,
+        "p=0.5 y=286 must sit outside optical-dolly card (ruling out linear zoom y=303.75)"
+    );
+
+    // 3. Spotlight dimming at p = 0.2 vs undimmed restoration at p = 0.8:
+    //    `dim-target` (`#111827` = [17, 24, 39], centered at page (260, 100)) sits outside cutout ->
+    //    visibly dimmed toward `#e2e8f0` at p=0.2 (~[133, 139, 150]), while `card` inside p1's
+    //    spotlight cutout (page (180, 230)) stays exact undimmed blend `[67, 70, 180, 255]`.
+    let (dim20_x, dim20_y) = dolly_project(0.2, 260.0, 100.0);
+    let dim20_px = px(&f20_p, dim20_x.round() as u32, dim20_y.round() as u32);
+    assert!(
+        dim20_px[0] > 100 && dim20_px[0] < 170 && dim20_px[2] > 115 && dim20_px[2] < 185,
+        "un-cutout dim-target must be visibly dimmed toward #e2e8f0 at p=0.2, got {dim20_px:?}"
+    );
+    let (card20_x, card20_y) = dolly_project(0.2, 180.0, 230.0);
+    assert_eq!(
+        px(&f20_p, card20_x.round() as u32, card20_y.round() as u32),
+        [67, 70, 180, 255],
+        "card inside spotlight cutout must stay completely undimmed at p=0.2"
+    );
+    // By p = 0.8 (`alpha_a == 0`), outgoing spotlight has vanished -> `dim-target` is exact `#111827`.
+    let (dim80_x, dim80_y) = dolly_project(0.8, 260.0, 100.0);
+    assert_eq!(
+        px(&f80_p, dim80_x.round() as u32, dim80_y.round() as u32),
+        [17, 24, 39, 255],
+        "dim-target must be completely undimmed #111827 by p=0.8"
+    );
+
+    // (b) Light `#f8fafc` Page A -> dark `#0f172a` Page B with `EmphasisBox { Wash, Auto }` on both endpoints.
+    let theme_json = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "light",
+                "fill": { "type": "solid", "color": "#f8fafc" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "dot",
+                            "width": 20.0,
+                            "height": 20.0,
+                            "fill": { "type": "solid", "color": "#16a34a" }
+                        }
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "dark",
+                "fill": { "type": "solid", "color": "#0f172a" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 280.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "dot",
+                            "width": 20.0,
+                            "height": 20.0,
+                            "fill": { "type": "solid", "color": "#16a34a" }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let theme_compiled = compile(&theme_json.to_string(), &fonts, &images).unwrap();
+    let mut theme_sess = theme_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let wash_box = EmphasisBox {
+        region: EmphasisBoxRegion::Rect {
+            x: 100.0,
+            y: 60.0,
+            width: 120.0,
+            height: 60.0,
+        },
+        style: EmphasisStyle::Wash,
+        stroke_color: None,
+        stroke_width: 0.0,
+        fill_color: Some("#808080cc".to_owned()),
+        fill_blend: EmphasisFillBlend::Auto,
+        padding: 0.0,
+        radius: 0.0,
+        progress: 1.0,
+        opacity: 1.0,
+    };
+    let emph_state = FrameState {
+        emphasis_boxes: vec![wash_box],
+        ..Default::default()
+    };
+
+    // At p=0.2 (`alpha_a > 0, alpha_b == 0`): outgoing Auto resolves against `#f8fafc` -> Multiply (darkens!).
+    let f20 = theme_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.2, Some(emph_state.clone()), Some(emph_state.clone())),
+        )
+        .unwrap();
+    let bg20 = px(&f20, 10, 160);
+    let wash20 = px(&f20, 160, 90);
+    assert!(
+        wash20[0] < bg20[0] && wash20[1] < bg20[1] && wash20[2] < bg20[2],
+        "outgoing Auto wash on light Page A must Multiply (darken): wash={wash20:?}, bg={bg20:?}"
+    );
+
+    // At p=0.8 (`alpha_a == 0, alpha_b > 0`): incoming Auto resolves against `#0f172a` -> Screen (brightens!).
+    let f80 = theme_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.8, Some(emph_state.clone()), Some(emph_state.clone())),
+        )
+        .unwrap();
+    let bg80 = px(&f80, 10, 160);
+    let wash80 = px(&f80, 160, 90);
+    assert!(
+        wash80[0] > bg80[0] && wash80[1] > bg80[1] && wash80[2] > bg80[2],
+        "incoming Auto wash on dark Page B must Screen (brighten): wash={wash80:?}, bg={bg80:?}"
+    );
+
+    let f50 = theme_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.5, Some(emph_state.clone()), Some(emph_state)),
+        )
+        .unwrap();
+    assert_all_opaque(&f50);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_scenario_10_differing_size_canvas_and_gradient_page_fill_crossfade() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) 360x640 portrait Page A -> 640x360 landscape Page B under Canvas 640x360.
+    let diff_json = json!({
+        "defaultPageSize": { "width": 640.0, "height": 360.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "portrait",
+                "size": { "width": 360.0, "height": 640.0 },
+                "fill": { "type": "solid", "color": "#f8fafc" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 200.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "card",
+                            "width": 320.0,
+                            "height": 200.0,
+                            "fill": { "type": "solid", "color": "#dc2626" }
+                        }
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "landscape",
+                "size": { "width": 640.0, "height": 360.0 },
+                "fill": { "type": "solid", "color": "#f8fafc" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "card",
+                            "width": 600.0,
+                            "height": 200.0,
+                            "fill": { "type": "solid", "color": "#2563eb" }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let diff_compiled = compile(&diff_json.to_string(), &fonts, &images).unwrap();
+    let mut diff_sess = diff_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Canvas {
+                width: 640,
+                height: 360,
+            },
+        })
+        .unwrap();
+
+    let exp0 = diff_sess.render_frame(&p1(), None).unwrap();
+    let exp1 = diff_sess.render_frame(&p2(), None).unwrap();
+    let f0 = diff_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.0, None, None))
+        .unwrap();
+    let f50 = diff_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    let f100 = diff_sess
+        .render_transition(&p1(), &p2(), &morph_spec(1.0, None, None))
+        .unwrap();
+
+    assert_eq!(f0, exp0);
+    assert_eq!(f100, exp1);
+    assert_all_opaque(&f50);
+    // At p=0.5, center (320, 180) is strictly inside interpolated card (red/blue blend).
+    let center_px = px(&f50, 320, 180);
+    assert!(
+        center_px[0] > 100 && center_px[2] > 100 && center_px[1] < 100,
+        "differing-size Canvas actor midpoint must cross-fade cleanly at center, got {center_px:?}"
+    );
+    // Also verify differing-size interpolated MediaBox clip (`[109.375, 0, 421.25, 360]` at p=0.5)
+    // actively clips a card shifted left of x=109.375 while painting inside x >= 112.
+    let shift_left_from = FrameState {
+        overrides: vec![TargetOverride {
+            transform: Some(Transform2D {
+                translate_x: -240.0,
+                ..Default::default()
+            }),
+            ..ov(FrameTarget::Node {
+                id: "card".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+    let clipped_mid = diff_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, Some(shift_left_from), None))
+        .unwrap();
+    assert_all_opaque(&clipped_mid);
+    assert_eq!(
+        px(&clipped_mid, 100, 180),
+        [248, 250, 252, 255],
+        "differing-size MediaBox clip must clip actor pixels left of x=109.375"
+    );
+    let inside_clip_px = px(&clipped_mid, 120, 180);
+    assert!(
+        inside_clip_px != [248, 250, 252, 255],
+        "actor pixels inside interpolated MediaBox clip must remain visible, got {inside_clip_px:?}"
+    );
+
+    // (b) Same-size solid-to-linearGradient Page.fill cross-fade.
+    let grad_json = json!({
+        "defaultPageSize": { "width": 200.0, "height": 100.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "solid",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "badge",
+                            "width": 40.0,
+                            "height": 20.0,
+                            "fill": { "type": "solid", "color": "#111827" }
+                        }
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "gradient",
+                "fill": {
+                    "type": "linearGradient",
+                    "start": { "x": 0.0, "y": 0.0 },
+                    "end": { "x": 1.0, "y": 0.0 },
+                    "stops": [
+                        { "offset": 0.0, "color": "#ff0000" },
+                        { "offset": 1.0, "color": "#0000ff" }
+                    ]
+                },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "badge",
+                            "width": 40.0,
+                            "height": 20.0,
+                            "fill": { "type": "solid", "color": "#111827" }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let grad_compiled = compile(&grad_json.to_string(), &fonts, &images).unwrap();
+    let mut grad_sess = grad_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let g0 = grad_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.0, None, None))
+        .unwrap();
+    let g50 = grad_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    let g100 = grad_sess
+        .render_transition(&p1(), &p2(), &morph_spec(1.0, None, None))
+        .unwrap();
+    assert_eq!(g0, grad_sess.render_frame(&p1(), None).unwrap());
+    assert_eq!(g100, grad_sess.render_frame(&p2(), None).unwrap());
+    assert_all_opaque(&g50);
+    // Left edge (0, 50): 50% #ffffff + 50% #ff0000 -> [~255, ~128, ~128, 255].
+    let left_bg = px(&g50, 0, 50);
+    assert!(
+        left_bg[0] >= 253 && (124..=132).contains(&left_bg[1]) && (124..=132).contains(&left_bg[2]),
+        "left gradient cross-fade mismatch: {left_bg:?}"
+    );
+    // Right edge (199, 50): 50% #ffffff + 50% #0000ff -> [~128, ~128, ~255, 255].
+    let right_bg = px(&g50, 199, 50);
+    assert!(
+        right_bg[2] >= 253
+            && (124..=132).contains(&right_bg[0])
+            && (124..=132).contains(&right_bg[1]),
+        "right gradient cross-fade mismatch: {right_bg:?}"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_diagram_foreground_connectors_and_matched_label_knockout() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // (1) Unmatched `Diagram` whose `child` contains matched `Box` (`hero`), with an unmatched
+    //     red `Edge` connector crossing `hero` along `y = 70` and an unmatched green label pill
+    //     over `hero` at `(160, 70)` (plus an unmatched `Bus` connector with trunk & branch labels):
+    //     both connectors and unmatched labels must paint ONCE in `Foreground` above `hero`
+    //     with zero double-painting in `Behind` + `Foreground`.
+    let fg_diag_json = json!({
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "diag-a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "diagram",
+                    "id": "diag-a",
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "inset": { "top": 45.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                                "node": { "type": "box", "anchor": "a", "width": 40.0, "height": 50.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 45.0, "right": 0.0, "bottom": 0.0, "left": 270.0 },
+                                "node": { "type": "box", "anchor": "b", "width": 40.0, "height": 50.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 135.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                                "node": { "type": "box", "anchor": "hub", "width": 40.0, "height": 30.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 250.0 },
+                                "node": { "type": "box", "anchor": "t0", "width": 40.0, "height": 24.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 175.0, "right": 0.0, "bottom": 0.0, "left": 250.0 },
+                                "node": { "type": "box", "anchor": "t1", "width": 40.0, "height": 24.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 90.0 },
+                                "node": {
+                                    "type": "box",
+                                    "id": "hero",
+                                    "width": 140.0,
+                                    "height": 80.0,
+                                    "fill": { "type": "solid", "color": "#2563eb" }
+                                }
+                            }
+                        ]
+                    },
+                    "connectors": [
+                        {
+                            "type": "edge",
+                            "from": { "anchor": "a", "side": "right" },
+                            "to": { "anchor": "b", "side": "left" },
+                            "stroke": { "weight": 8.0, "color": "#dc2626", "style": "solid" },
+                            "labels": [{
+                                "at": 0.5,
+                                "node": {
+                                    "type": "box",
+                                    "width": 44.0,
+                                    "height": 26.0,
+                                    "fill": { "type": "solid", "color": "#16a34a" }
+                                }
+                            }]
+                        },
+                        {
+                            "type": "bus",
+                            "from": { "anchor": "hub", "side": "right" },
+                            "bend": { "type": "offset", "value": 60.0 },
+                            "stroke": { "weight": 6.0, "color": "#dc2626", "style": "solid" },
+                            "labels": [{
+                                "at": 0.5,
+                                "node": {
+                                    "type": "box",
+                                    "width": 24.0,
+                                    "height": 14.0,
+                                    "fill": { "type": "solid", "color": "#16a34a" }
+                                }
+                            }],
+                            "branches": [
+                                {
+                                    "to": { "anchor": "t0", "side": "left" },
+                                    "labels": [{
+                                        "at": 0.5,
+                                        "node": {
+                                            "type": "box",
+                                            "width": 24.0,
+                                            "height": 14.0,
+                                            "fill": { "type": "solid", "color": "#16a34a" }
+                                        }
+                                    }]
+                                },
+                                { "to": { "anchor": "t1", "side": "left" } }
+                            ]
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "plain-b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [{
+                        "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 90.0 },
+                        "node": {
+                            "type": "box",
+                            "id": "hero",
+                            "width": 140.0,
+                            "height": 80.0,
+                            "fill": { "type": "solid", "color": "#2563eb" }
+                        }
+                    }]
+                }
+            }
+        ]
+    });
+    let fg_compiled = compile(&fg_diag_json.to_string(), &fonts, &images).unwrap();
+    assert!(!fg_compiled.has_errors(), "{:?}", fg_compiled.diagnostics());
+    let mut fg_sess = fg_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // At p = 0.2: `alpha_a = 1 - 0.2/0.65 = 0.6923`, `alpha_b = 0.0`.
+    let fg20 = fg_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.2, None, None))
+        .unwrap();
+    assert_all_opaque(&fg20);
+
+    // Connector outside `hero` over white (70, 70): single-pass `alpha_a = 0.6923` of #dc2626
+    // (`[220, 38, 38]`) over white -> G ~= 105 (double-painting would drop G to ~59!).
+    let conn_white = px(&fg20, 70, 70);
+    assert!(
+        (100..=110).contains(&conn_white[1]) && (100..=110).contains(&conn_white[2]),
+        "unmatched diagram connector over white must paint once (no Behind+Foreground double-paint), got {conn_white:?}"
+    );
+
+    // Connector crossing matched blue `hero` (115, 70): paints in Foreground ABOVE `hero`
+    // (`0.6923 * [220, 38, 38] + 0.3077 * [37, 99, 235] ~= [164, 57, 99]`).
+    let conn_over_hero = px(&fg20, 115, 70);
+    assert!(
+        (158..=170).contains(&conn_over_hero[0]) && (93..=105).contains(&conn_over_hero[2]),
+        "unmatched diagram connector must paint in Foreground above matched Box, got {conn_over_hero:?}"
+    );
+
+    // Unmatched green label pill over `hero` (160, 70): paints ONCE in Foreground above `hero`
+    // (`0.6923 * [22, 163, 74] + 0.3077 * [37, 99, 235] ~= [27, 143, 124]`).
+    let lbl_over_hero = px(&fg20, 160, 70);
+    assert!(
+        (138..=148).contains(&lbl_over_hero[1]) && (119..=129).contains(&lbl_over_hero[2]),
+        "unmatched diagram label must paint once in Foreground above matched Box, got {lbl_over_hero:?}"
+    );
+
+    // Unmatched anchor `a` (`#cbd5e1` = [203, 213, 225]) in Diagram.child (25, 70): paints ONCE
+    // in Behind (`0.6923 * 203 + 0.3077 * 255 ~= 219`; double-paint would drop R to ~208).
+    let anchor_px = px(&fg20, 25, 70);
+    assert!(
+        (216..=222).contains(&anchor_px[0]),
+        "unmatched anchor inside Diagram.child must paint once in Behind, got {anchor_px:?}"
+    );
+
+    // (2) Unmatched `Diagram` whose `child` contains matched `hero` AND whose connector carries a
+    //     matched opaque label pill (`matched-pill`, dimmed to `opacity: 0.5` on `from_state` so
+    //     `collect_label_knockouts` would punch a knockout hole if it were not excluded!) flying
+    //     away to `(160, 193)` on Page B, plus an unmatched amber label pill at `at: 0.85`:
+    //     - `any_label_matched` MUST keep the connector in `Behind` (never striking through `hero`
+    //       or the flying `matched-pill`).
+    //     - `collect_label_knockouts` MUST omit excluded `matched-pill` (leaving ZERO ghostly
+    //       knockout hole in the red connector at `(160, 70)` once `matched-pill` flies away).
+    let ko_diag_json = json!({
+        "defaultPageSize": { "width": 320.0, "height": 220.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "ko-a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "diagram",
+                    "id": "diag-ko",
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "inset": { "top": 45.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                                "node": { "type": "box", "anchor": "a", "width": 40.0, "height": 50.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 45.0, "right": 0.0, "bottom": 0.0, "left": 270.0 },
+                                "node": { "type": "box", "anchor": "b", "width": 40.0, "height": 50.0, "fill": { "type": "solid", "color": "#cbd5e1" } }
+                            },
+                            {
+                                "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                                "node": {
+                                    "type": "box",
+                                    "id": "hero",
+                                    "width": 40.0,
+                                    "height": 60.0,
+                                    "fill": { "type": "solid", "color": "#2563eb" }
+                                }
+                            }
+                        ]
+                    },
+                    "connectors": [{
+                        "type": "edge",
+                        "from": { "anchor": "a", "side": "right" },
+                        "to": { "anchor": "b", "side": "left" },
+                        "stroke": { "weight": 8.0, "color": "#dc2626", "style": "solid" },
+                        "labels": [
+                            {
+                                "at": 0.5,
+                                "node": {
+                                    "type": "box",
+                                    "id": "matched-pill",
+                                    "width": 44.0,
+                                    "height": 26.0,
+                                    "fill": { "type": "solid", "color": "#16a34a" }
+                                }
+                            },
+                            {
+                                "at": 0.85,
+                                "node": {
+                                    "type": "box",
+                                    "width": 24.0,
+                                    "height": 20.0,
+                                    "fill": { "type": "solid", "color": "#f59e0b" }
+                                }
+                            }
+                        ]
+                    }]
+                }
+            },
+            {
+                "type": "page",
+                "id": "ko-b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 80.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "hero",
+                                "width": 40.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#2563eb" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 138.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "matched-pill",
+                                "width": 44.0,
+                                "height": 26.0,
+                                "fill": { "type": "solid", "color": "#16a34a" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let ko_compiled = compile(&ko_diag_json.to_string(), &fonts, &images).unwrap();
+    assert!(!ko_compiled.has_errors(), "{:?}", ko_compiled.diagnostics());
+    let mut ko_sess = ko_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let from_dim_pill = FrameState {
+        overrides: vec![TargetOverride {
+            opacity: Some(0.5),
+            ..ov(FrameTarget::Node {
+                id: "matched-pill".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+
+    // At p = 0.05: `matched-pill` still overlaps the connector centerline at `(160, 70)`.
+    let ko05 = ko_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.05, Some(from_dim_pill.clone()), None),
+        )
+        .unwrap();
+    assert_all_opaque(&ko05);
+    // `any_label_matched` keeps the red connector in Behind: `hero` at (100, 70) is pure blue!
+    assert_eq!(
+        px(&ko05, 100, 70),
+        [37, 99, 235, 255],
+        "any_label_matched must keep connector in Behind underneath matched hero"
+    );
+    // Flying `matched-pill` paints ABOVE the Behind connector at (160, 70) (`G > 95 && R < 140`;
+    // a Foreground connector striking through `matched-pill` would yield R > 190 && G < 65!).
+    let pill_over_conn = px(&ko05, 160, 70);
+    assert!(
+        pill_over_conn[1] > 95 && pill_over_conn[0] < 140,
+        "Behind connector must not strike through flying matched label pill at p=0.05, got {pill_over_conn:?}"
+    );
+
+    // At p = 0.3: `matched-pill` has flown down to y ~= [94..120], completely clear of `(160, 70)`.
+    let ko30 = ko_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.3, Some(from_dim_pill), None))
+        .unwrap();
+    assert_all_opaque(&ko30);
+    assert_eq!(
+        px(&ko30, 100, 70),
+        [37, 99, 235, 255],
+        "hero must remain unobstructed pure blue above Behind connector at p=0.3"
+    );
+    // Former resting site `(160, 70)` of dimmed `matched-pill` MUST match unobstructed connector
+    // pixel `(200, 70)` bit-for-bit (proving `collect_label_knockouts` omitted excluded `matched-pill`
+    // and left zero ghostly knockout hole!).
+    let former_pill_site = px(&ko30, 160, 70);
+    let clear_conn_site = px(&ko30, 200, 70);
+    assert!(
+        clear_conn_site[0] > 220 && clear_conn_site[1] < 155,
+        "expected visible fading red connector at (200, 70), got {clear_conn_site:?}"
+    );
+    assert_eq!(
+        former_pill_site, clear_conn_site,
+        "excluded dimmed matched label must leave zero ghostly knockout hole in connector (site={former_pill_site:?}, clear={clear_conn_site:?})"
+    );
+    // Unmatched amber label pill (`#f59e0b` = [245, 158, 11]) at `at: 0.85` (`x = 237, y = 70`)
+    // paints cleanly in Foreground at `alpha_a = 0.5385` over the Behind red connector `[236, 138, 138]`
+    // -> `[241, 149, 70, 255]` (distinctly amber: `G > B + 70`, whereas bare connector has `G == B`).
+    let amber_px = px(&ko30, 237, 70);
+    assert!(
+        (238..=244).contains(&amber_px[0])
+            && (146..=152).contains(&amber_px[1])
+            && (67..=73).contains(&amber_px[2]),
+        "sibling unmatched diagram label must still render cleanly in Foreground, got {amber_px:?}"
+    );
+}
+
+#[cfg(feature = "raster")]
+fn make_four_stripe_png(width: u32, height: u32) -> Vec<u8> {
+    // Crisp 4-quadrant/stripe 2:1 test image:
+    //   left quarter  [0..w/4):   #ff0000 (red)
+    //   mid-left      [w/4..w/2): #00ff00 (green)
+    //   mid-right     [w/2..3w/4):#0000ff (blue)
+    //   right quarter [3w/4..w):  #facc15 (yellow)
+    // Bottom half darkens each stripe by 50% so vertical aspect cropping is also measurable.
+    let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+    for y in 0..height {
+        let bottom = y >= height / 2;
+        for x in 0..width {
+            let base: [u8; 3] = if x < width / 4 {
+                [255, 0, 0]
+            } else if x < width / 2 {
+                [0, 255, 0]
+            } else if x < (width * 3) / 4 {
+                [0, 0, 255]
+            } else {
+                [250, 204, 21]
+            };
+            if bottom {
+                rgb.extend_from_slice(&[base[0] / 2, base[1] / 2, base[2] / 2]);
+            } else {
+                rgb.extend_from_slice(&base);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&rgb).unwrap();
+    }
+    out
+}
+
+#[cfg(feature = "raster")]
+fn ink_vertical_centroid(frame: &RasterFrame, x0: u32, y0: u32, x1: u32, y1: u32) -> f64 {
+    let mut sum_y = 0.0_f64;
+    let mut sum_w = 0.0_f64;
+    for y in y0.min(frame.height())..y1.min(frame.height()) {
+        for x in x0.min(frame.width())..x1.min(frame.width()) {
+            let p = px(frame, x, y);
+            let darkness =
+                (255.0 - (f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2])) / 3.0).max(0.0);
+            if darkness > 4.0 {
+                sum_y += f64::from(y) * darkness;
+                sum_w += darkness;
+            }
+        }
+    }
+    assert!(
+        sum_w > 0.0,
+        "expected visible ink inside ({x0}..{x1}, {y0}..{y1})"
+    );
+    sum_y / sum_w
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_vector_scenario_1_strict_gating_and_fallback_convergence() {
+    let fonts = default_latin_fonts();
+    let img_a = make_four_stripe_png(80, 40);
+    let img_b = make_asymmetric_jpeg(JpegColorMode::Rgb, TiffByteOrder::Big, 1);
+    let mut images = ImageAssets::new();
+    images.insert("img_a", img_a);
+    images.insert("img_b", img_b);
+    #[cfg(feature = "svg")]
+    images.insert(
+        "badge_svg",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">
+          <rect id="panel" x="0" y="0" width="40" height="40" fill="#2563eb"/>
+        </svg>"##
+            .as_slice(),
+    );
+
+    let page_a_children = vec![
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "id": "scaled-box",
+                "width": 60.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": "#dc2626" }
+            }
+        }),
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 110.0 },
+            "node": {
+                "type": "box",
+                "width": 60.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "diff-asset", "key": "img_a", "fit": "fill" }
+            }
+        }),
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 190.0 },
+            "node": {
+                "type": "box",
+                "width": 60.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "fit-mismatch", "key": "img_a", "fit": "fill" }
+            }
+        }),
+        json!({
+            "inset": { "top": 100.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "width": 160.0,
+                "height": 10.0,
+                "child": {
+                    "type": "rule",
+                    "id": "partial-rule",
+                    "direction": "horizontal",
+                    "weight": 6.0,
+                    "color": "#16a34a"
+                }
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "svg-ov", "key": "badge_svg", "fit": "contain" }
+            }
+        }),
+    ];
+    let page_b_children = vec![
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "id": "scaled-box",
+                "width": 60.0,
+                "height": 40.0,
+                "fill": { "type": "solid", "color": "#2563eb" }
+            }
+        }),
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 110.0 },
+            "node": {
+                "type": "box",
+                "width": 60.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "diff-asset", "key": "img_b", "fit": "fill" }
+            }
+        }),
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 190.0 },
+            "node": {
+                "type": "box",
+                "width": 60.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "fit-mismatch", "key": "img_a", "fit": "cover" }
+            }
+        }),
+        json!({
+            "inset": { "top": 100.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "width": 160.0,
+                "height": 10.0,
+                "child": {
+                    "type": "rule",
+                    "id": "partial-rule",
+                    "direction": "horizontal",
+                    "weight": 6.0,
+                    "color": "#16a34a"
+                }
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "child": { "type": "image", "id": "svg-ov", "key": "badge_svg", "fit": "contain" }
+            }
+        }),
+    ];
+
+    let spec = json!({
+        "defaultPageSize": { "width": 280.0, "height": 160.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "a", "fill": { "type": "solid", "color": "#ffffff" }, "root": { "type": "layer", "children": page_a_children } },
+            { "type": "page", "id": "b", "fill": { "type": "solid", "color": "#ffffff" }, "root": { "type": "layer", "children": page_b_children } }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let from_ovs = vec![
+        TargetOverride {
+            transform: Some(Transform2D {
+                scale_x: 0.5,
+                scale_y: 0.5,
+                ..Default::default()
+            }),
+            ..ov(FrameTarget::Node {
+                id: "scaled-box".to_owned(),
+            })
+        },
+        TargetOverride {
+            stroke_reveal: Some(stroke_rev(0.5)),
+            ..ov(FrameTarget::Node {
+                id: "partial-rule".to_owned(),
+            })
+        },
+        #[cfg(feature = "svg")]
+        TargetOverride {
+            opacity: Some(0.25),
+            ..ov(FrameTarget::SvgElement {
+                id: "svg-ov".to_owned(),
+                element_id: "panel".to_owned(),
+            })
+        },
+    ];
+    let from_state = FrameState {
+        overrides: from_ovs,
+        ..Default::default()
+    };
+
+    let f0 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.0, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f01 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.01, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f50 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.5, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f99 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.99, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f100 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(1.0, Some(from_state.clone()), None),
+        )
+        .unwrap();
+
+    assert_eq!(f0, sess.render_frame(&p1(), Some(&from_state)).unwrap());
+    assert_eq!(f100, sess.render_frame(&p2(), None).unwrap());
+    for frame in [&f01, &f50, &f99] {
+        assert_all_opaque(frame);
+    }
+
+    // Scaled box starts at 30x20 centered at (50, 40) -> [35..65, 30..50]; at p=0.01, (22, 22) is still white.
+    assert_eq!(px(&f01, 22, 22), [255, 255, 255, 255]);
+    assert!(px(&f99, 22, 22)[2] > 200);
+    // Partial rule right half (150, 105): white at p=0, green at p=1, monotonically greening.
+    assert_eq!(px(&f0, 150, 105), [255, 255, 255, 255]);
+    assert!(px(&f01, 150, 105)[0] > px(&f50, 150, 105)[0]);
+    assert!(px(&f50, 150, 105)[0] > px(&f99, 150, 105)[0]);
+    // SVG with active svg_overrides (0.25 opacity -> 1.0) fades smoothly from pale blue to full blue.
+    #[cfg(feature = "svg")]
+    {
+        let r01 = px(&f01, 220, 110)[0];
+        let r50 = px(&f50, 220, 110)[0];
+        let r99 = px(&f99, 220, 110)[0];
+        assert!(
+            r01 > r50 && r50 > r99,
+            "SVG with active svg_overrides must cross-fade smoothly via ViewTransition: r=({r01}, {r50}, {r99})"
+        );
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_vector_scenario_2_box_geometry_fills_strokes_interior_and_split_z_order() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // (a) Pill-to-rectangle corner circularity, uniform border thickness, semi-transparent fill+stroke
+    //     atomic opacity, and zero full-canvas transition scratch allocation.
+    let geom_spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 200.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "pill",
+                                "width": 60.0,
+                                "height": 60.0,
+                                "radius": 30.0,
+                                "fill": { "type": "solid", "color": "#dbeafe" },
+                                "stroke": {
+                                    "top": { "weight": 2.0, "color": "#ff0000" },
+                                    "right": { "weight": 2.0, "color": "#ff0000" },
+                                    "bottom": { "weight": 2.0, "color": "#ff0000" },
+                                    "left": { "weight": 2.0, "color": "#ff0000" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "semi-both",
+                                "width": 100.0,
+                                "height": 80.0,
+                                "opacity": 0.5,
+                                "fill": { "type": "solid", "color": "#ff0000" },
+                                "stroke": {
+                                    "top": { "weight": 12.0, "color": "#0000ff" },
+                                    "right": { "weight": 12.0, "color": "#0000ff" },
+                                    "bottom": { "weight": 12.0, "color": "#0000ff" },
+                                    "left": { "weight": 12.0, "color": "#0000ff" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 150.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "none-to-solid",
+                                "width": 80.0,
+                                "height": 80.0
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "pill",
+                                "width": 260.0,
+                                "height": 60.0,
+                                "radius": 0.0,
+                                "fill": { "type": "solid", "color": "#dbeafe" },
+                                "stroke": {
+                                    "top": { "weight": 10.0, "color": "#0000ff" },
+                                    "right": { "weight": 10.0, "color": "#0000ff" },
+                                    "bottom": { "weight": 10.0, "color": "#0000ff" },
+                                    "left": { "weight": 10.0, "color": "#0000ff" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "semi-both",
+                                "width": 100.0,
+                                "height": 80.0,
+                                "opacity": 0.5,
+                                "fill": { "type": "solid", "color": "#ff0000" },
+                                "stroke": {
+                                    "top": { "weight": 12.0, "color": "#0000ff" },
+                                    "right": { "weight": 12.0, "color": "#0000ff" },
+                                    "bottom": { "weight": 12.0, "color": "#0000ff" },
+                                    "left": { "weight": 12.0, "color": "#0000ff" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 150.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "none-to-solid",
+                                "width": 80.0,
+                                "height": 80.0,
+                                "fill": { "type": "solid", "color": "#ff0000" }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let geom_compiled = compile(&geom_spec.to_string(), &fonts, &images).unwrap();
+    let mut geom_sess = geom_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let g50 = geom_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    assert_all_opaque(&g50);
+    // Zero full-canvas transition scratch buffers allocated for matched-only solid boxes!
+    assert_eq!(
+        geom_sess.transition_scratch_allocated(),
+        (false, false),
+        "matched-only VectorBox transition must allocate zero full-canvas transition scratch buffers"
+    );
+
+    // Pill midpoint: rect = [20..180, 10..70] (160x60), exact circular r_p = 15pt, stroke weight = 6pt,
+    // stroke color = [128, 0, 128, 255].
+    // Corner outside circular r=15 at (22, 12): pure white!
+    assert_eq!(px(&g50, 22, 12), [255, 255, 255, 255]);
+    // Point at (20 + 25, 10 + 3) = (45, 13): strictly inside top stroke of circular r=15 box!
+    // (A stretched ViewTransition ellipse with rx=80, ry=30 would cut off (45, 13)!)
+    assert_eq!(
+        px(&g50, 45, 13),
+        [128, 0, 128, 255],
+        "circular r=15 top edge at (45, 13) must be crisp stroke purple (not stretched elliptical arc)"
+    );
+    // Both top border (100, 13) AND right border (177, 40) have exact 6pt thickness (not stretched to 16pt):
+    // 3pt inside right edge (177, 40) is stroke purple, 8pt inside right edge (172, 40) is interior fill #dbeafe!
+    assert_eq!(px(&g50, 100, 13), [128, 0, 128, 255]);
+    assert_eq!(px(&g50, 177, 40), [128, 0, 128, 255]);
+    assert_eq!(
+        px(&g50, 172, 40),
+        [219, 234, 254, 255],
+        "vertical border thickness must be exact 6pt (not non-uniformly stretched)"
+    );
+
+    // Semi-transparent box (`opacity: 0.5`) with BOTH `#ff0000` fill and `12pt` `#0000ff` stroke:
+    // Top border pixel (70, 96) MUST be pure 50% blue over white [128, 128, 255, 255] with R == G (zero red fill bleed!).
+    let border_semi = px(&g50, 70, 96);
+    assert_eq!(border_semi[2], 255);
+    assert!(
+        (i16::from(border_semi[0]) - i16::from(border_semi[1])).abs() <= 1
+            && (126..=130).contains(&border_semi[0]),
+        "semi-transparent filled+stroked VectorBox must isolate in one opacity layer with zero fill bleed, got {border_semi:?}"
+    );
+    // Center interior pixel (70, 130) is pure 50% red over white [255, 128, 128, 255].
+    let fill_semi = px(&g50, 70, 130);
+    assert_eq!(fill_semi[0], 255);
+    assert!((126..=130).contains(&fill_semi[1]) && (126..=130).contains(&fill_semi[2]));
+
+    // `None` <-> `Solid(#ff0000)` over white at p=0.5 -> [255, 127..=128, 127..=128, 255] (zero dark fringe!).
+    let fade_in_px = px(&g50, 190, 130);
+    assert_eq!(
+        fade_in_px[0], 255,
+        "None <-> Solid fade must preserve pure red channel with zero dark fringe, got {fade_in_px:?}"
+    );
+    assert!((126..=130).contains(&fade_in_px[1]) && (126..=130).contains(&fade_in_px[2]));
+
+    // (b) Gradient fills (`None <-> LinearGradient`, `LinearGradient <-> Solid`) + stroke modes
+    //     (`Uniform <-> PerSide` promotion, missing sides, `Solid <-> Dashed` cross-fade,
+    //     rounded `Uniform <-> PerSide` cross-fade, semi-transparent `PerSide` corner uniformity)
+    //     over vivid `#00ff00` background to catch any midpoint alpha dip!
+    let surf_spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 220.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#00ff00" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "grad-solid",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "fill": {
+                                    "type": "linearGradient",
+                                    "start": { "x": 0.0, "y": 0.0 },
+                                    "end": { "x": 1.0, "y": 0.0 },
+                                    "stops": [
+                                        { "offset": 0.0, "color": "#ff0000" },
+                                        { "offset": 1.0, "color": "#0000ff" }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 100.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "none-grad",
+                                "width": 80.0,
+                                "height": 60.0
+                            }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 190.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "uni-to-perside",
+                                "width": 70.0,
+                                "height": 60.0,
+                                "stroke": {
+                                    "top": { "weight": 4.0, "color": "#ff0000" },
+                                    "right": { "weight": 4.0, "color": "#ff0000" },
+                                    "bottom": { "weight": 4.0, "color": "#ff0000" },
+                                    "left": { "weight": 4.0, "color": "#ff0000" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 270.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "solid-to-dashed",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "stroke": {
+                                    "top": { "weight": 8.0, "color": "#ff0000", "style": "solid" },
+                                    "right": { "weight": 8.0, "color": "#ff0000", "style": "solid" },
+                                    "bottom": { "weight": 8.0, "color": "#ff0000", "style": "solid" },
+                                    "left": { "weight": 8.0, "color": "#ff0000", "style": "solid" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "rounded-uni-ps",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "radius": 14.0,
+                                "stroke": {
+                                    "top": { "weight": 6.0, "color": "#ff0000" },
+                                    "right": { "weight": 6.0, "color": "#ff0000" },
+                                    "bottom": { "weight": 6.0, "color": "#ff0000" },
+                                    "left": { "weight": 6.0, "color": "#ff0000" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 110.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "semi-perside",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "opacity": 0.5,
+                                "stroke": {
+                                    "top": { "weight": 10.0, "color": "#0000ff" },
+                                    "left": { "weight": 10.0, "color": "#0000ff" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#00ff00" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "grad-solid",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "fill": { "type": "solid", "color": "#0000ff" }
+                            }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 100.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "none-grad",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "fill": {
+                                    "type": "linearGradient",
+                                    "start": { "x": 0.0, "y": 0.0 },
+                                    "end": { "x": 1.0, "y": 0.0 },
+                                    "stops": [
+                                        { "offset": 0.0, "color": "#ff0000" },
+                                        { "offset": 1.0, "color": "#0000ff" }
+                                    ]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 190.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "uni-to-perside",
+                                "width": 70.0,
+                                "height": 60.0,
+                                "stroke": {
+                                    "top": { "weight": 12.0, "color": "#0000ff" },
+                                    "left": { "weight": 4.0, "color": "#0000ff" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 270.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "solid-to-dashed",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "stroke": {
+                                    "top": { "weight": 8.0, "color": "#0000ff", "style": "dashed" },
+                                    "right": { "weight": 8.0, "color": "#0000ff", "style": "dashed" },
+                                    "bottom": { "weight": 8.0, "color": "#0000ff", "style": "dashed" },
+                                    "left": { "weight": 8.0, "color": "#0000ff", "style": "dashed" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "rounded-uni-ps",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "stroke": {
+                                    "top": { "weight": 6.0, "color": "#0000ff" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 110.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "semi-perside",
+                                "width": 80.0,
+                                "height": 60.0,
+                                "opacity": 0.5,
+                                "stroke": {
+                                    "top": { "weight": 10.0, "color": "#0000ff" },
+                                    "left": { "weight": 10.0, "color": "#0000ff" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let surf_compiled = compile(&surf_spec.to_string(), &fonts, &images).unwrap();
+    let mut surf_sess = surf_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let s50 = surf_sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    assert_all_opaque(&s50);
+
+    // `grad-solid` left edge (12, 40) blends red gradient stop <-> solid blue over `#00ff00` bg:
+    // ZERO green background bleed (`G == 0`)!
+    let gs_left = px(&s50, 12, 40);
+    assert_eq!(
+        gs_left[1], 0,
+        "LinearGradient <-> Solid cross-fade must have zero midpoint alpha dip (G == 0), got {gs_left:?}"
+    );
+    assert!(gs_left[0] > 110 && gs_left[2] > 120);
+
+    // `none-grad` fades in over `#00ff00`: left side has R > 110, right side has B > 110.
+    let ng_left = px(&s50, 102, 40);
+    let ng_right = px(&s50, 178, 40);
+    assert!(
+        ng_left[0] > 110 && ng_left[2] < 20,
+        "none-grad left: {ng_left:?}"
+    );
+    assert!(
+        ng_right[2] > 110 && ng_right[0] < 20,
+        "none-grad right: {ng_right:?}"
+    );
+
+    // `uni-to-perside` promoted to DirectPerSide: top border (225, 16) is 8pt thick purple [128, 0, 128] (G == 0!).
+    assert_eq!(px(&s50, 225, 16), [128, 0, 128, 255]);
+    // Bottom border thinned from 4pt to 2pt transparent-fading red over `#00ff00` at (225, 69): pure red+green, B == 0!
+    let uni_bot = px(&s50, 225, 69);
+    assert_eq!(uni_bot[2], 0);
+    assert!(uni_bot[0] > 110);
+
+    // `solid-to-dashed` cross-fade over `#00ff00`: on an ON-dash top pixel (280, 14), both strokes
+    // cover pixel -> ZERO green bleed (G == 0)!
+    let sd_on = px(&s50, 280, 14);
+    assert_eq!(
+        sd_on[1], 0,
+        "Solid <-> Dashed stroke cross-fade must have zero midpoint alpha dip on ON dash, got {sd_on:?}"
+    );
+    assert_eq!(sd_on, [128, 0, 128, 255]);
+
+    // `rounded-uni-ps` cross-fade over `#00ff00`: top straight center (50, 93) overlaps both strokes -> G == 0!
+    assert_eq!(px(&s50, 50, 93), [128, 0, 128, 255]);
+
+    // `semi-perside` (`opacity: 0.5`, top+left 10pt `#0000ff` over `#00ff00`):
+    // Top-left overlap corner (115, 95) MUST match non-overlapping top edge (150, 95) bit-for-bit!
+    assert_eq!(
+        px(&s50, 115, 95),
+        px(&s50, 150, 95),
+        "semi-transparent PerSide corners must never double-darken relative to straight edges"
+    );
+
+    // (c) Unmatched interior children:
+    //     - one-sided `clip: true -> false` (`card-clip`),
+    //     - moving & resizing `clip: true -> true` stroked box with unmatched interior `text`
+    //       (`moving-text-clip`, falsifying `clip_ts` vs `child_ts` double-transform and cache reuse),
+    //     - single-sided moving unmatched interior boxes (`single-int-out` `(Some(ea), None)` and
+    //       `single-int-in` `(None, Some(eb))`),
+    //     - split stroked box enclosing a matched child at `opacity: 0.5` (`split-semi`).
+    let mut int_themes = base_themes();
+    int_themes["light"]["textStyles"]["bigIntA"] = json!({
+        "fontRole": "sans",
+        "size": 40.0,
+        "weight": 700,
+        "leading": 42.0,
+        "color": "#111827"
+    });
+    int_themes["light"]["textStyles"]["bigIntB"] = json!({
+        "fontRole": "sans",
+        "size": 64.0,
+        "weight": 700,
+        "leading": 66.0,
+        "color": "#111827"
+    });
+    let int_spec = json!({
+        "defaultPageSize": { "width": 340.0, "height": 330.0 },
+        "themes": int_themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "card-clip",
+                                "width": 80.0,
+                                "height": 80.0,
+                                "radius": 28.0,
+                                "clip": true,
+                                "fill": { "type": "solid", "color": "#f1f5f9" },
+                                "stroke": {
+                                    "top": { "weight": 4.0, "color": "#dc2626" },
+                                    "right": { "weight": 4.0, "color": "#dc2626" },
+                                    "bottom": { "weight": 4.0, "color": "#dc2626" },
+                                    "left": { "weight": 4.0, "color": "#dc2626" }
+                                },
+                                "child": {
+                                    "type": "box",
+                                    "width": 72.0,
+                                    "height": 72.0,
+                                    "fill": { "type": "solid", "color": "#111827" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "split-semi",
+                                "width": 120.0,
+                                "height": 100.0,
+                                "opacity": 0.5,
+                                "fill": { "type": "solid", "color": "#e2e8f0" },
+                                "stroke": {
+                                    "top": { "weight": 12.0, "color": "#dc2626" },
+                                    "right": { "weight": 12.0, "color": "#dc2626" },
+                                    "bottom": { "weight": 12.0, "color": "#dc2626" },
+                                    "left": { "weight": 12.0, "color": "#dc2626" }
+                                },
+                                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                                "child": {
+                                    "type": "box",
+                                    "id": "split-child",
+                                    "width": 60.0,
+                                    "height": 40.0,
+                                    "fill": { "type": "solid", "color": "#2563eb" }
+                                }
+                            }
+                        },
+                        // Moving & resizing `clip: true -> true` stroked box with unmatched interior `text`.
+                        // Page A: [20..140, 140..200] (120x60, r=28, stroke=4).
+                        {
+                            "inset": { "top": 140.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "moving-text-clip",
+                                "width": 120.0,
+                                "height": 60.0,
+                                "radius": 28.0,
+                                "clip": true,
+                                "fill": { "type": "solid", "color": "#f1f5f9" },
+                                "stroke": {
+                                    "top": { "weight": 4.0, "color": "#dc2626" },
+                                    "right": { "weight": 4.0, "color": "#dc2626" },
+                                    "bottom": { "weight": 4.0, "color": "#dc2626" },
+                                    "left": { "weight": 4.0, "color": "#dc2626" }
+                                },
+                                "child": {
+                                    "type": "text",
+                                    "id": "moving-text-a",
+                                    "textStyle": "bigIntA",
+                                    "runs": [{ "type": "text", "text": "MMM" }]
+                                }
+                            }
+                        },
+                        // Single-sided unmatched interior: Page A has dark interior, Page B has none -> (Some(ea), None).
+                        {
+                            "inset": { "top": 270.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "single-int-out",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#ffffff" },
+                                "stroke": {
+                                    "top": { "weight": 2.0, "color": "#111827" },
+                                    "right": { "weight": 2.0, "color": "#111827" },
+                                    "bottom": { "weight": 2.0, "color": "#111827" },
+                                    "left": { "weight": 2.0, "color": "#111827" }
+                                },
+                                "child": {
+                                    "type": "box",
+                                    "width": 56.0,
+                                    "height": 36.0,
+                                    "fill": { "type": "solid", "color": "#111827" }
+                                }
+                            }
+                        },
+                        // Single-sided unmatched interior: Page A has none, Page B has dark interior -> (None, Some(eb)).
+                        {
+                            "inset": { "top": 270.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "single-int-in",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#ffffff" },
+                                "stroke": {
+                                    "top": { "weight": 2.0, "color": "#111827" },
+                                    "right": { "weight": 2.0, "color": "#111827" },
+                                    "bottom": { "weight": 2.0, "color": "#111827" },
+                                    "left": { "weight": 2.0, "color": "#111827" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "card-clip",
+                                "width": 80.0,
+                                "height": 80.0,
+                                "radius": 28.0,
+                                "clip": false,
+                                "fill": { "type": "solid", "color": "#f1f5f9" },
+                                "stroke": {
+                                    "top": { "weight": 4.0, "color": "#dc2626" },
+                                    "right": { "weight": 4.0, "color": "#dc2626" },
+                                    "bottom": { "weight": 4.0, "color": "#dc2626" },
+                                    "left": { "weight": 4.0, "color": "#dc2626" }
+                                },
+                                "child": {
+                                    "type": "box",
+                                    "width": 72.0,
+                                    "height": 72.0,
+                                    "fill": { "type": "solid", "color": "#111827" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "split-semi",
+                                "width": 120.0,
+                                "height": 100.0,
+                                "opacity": 0.5,
+                                "fill": { "type": "solid", "color": "#e2e8f0" },
+                                "stroke": {
+                                    "top": { "weight": 12.0, "color": "#dc2626" },
+                                    "right": { "weight": 12.0, "color": "#dc2626" },
+                                    "bottom": { "weight": 12.0, "color": "#dc2626" },
+                                    "left": { "weight": 12.0, "color": "#dc2626" }
+                                },
+                                "padding": { "top": 12.0, "right": 12.0, "bottom": 12.0, "left": 12.0 },
+                                "child": {
+                                    "type": "box",
+                                    "id": "split-child",
+                                    "width": 60.0,
+                                    "height": 40.0,
+                                    "fill": { "type": "solid", "color": "#2563eb" }
+                                }
+                            }
+                        },
+                        // Page B: [120..320, 160..260] (200x100, r=44, stroke=12).
+                        // Midpoint rect_p = [70..230, 150..230] (160x80, r_p=36, stroke_p=8).
+                        {
+                            "inset": { "top": 160.0, "right": 0.0, "bottom": 0.0, "left": 120.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "moving-text-clip",
+                                "width": 200.0,
+                                "height": 100.0,
+                                "radius": 44.0,
+                                "clip": true,
+                                "fill": { "type": "solid", "color": "#f1f5f9" },
+                                "stroke": {
+                                    "top": { "weight": 12.0, "color": "#dc2626" },
+                                    "right": { "weight": 12.0, "color": "#dc2626" },
+                                    "bottom": { "weight": 12.0, "color": "#dc2626" },
+                                    "left": { "weight": 12.0, "color": "#dc2626" }
+                                },
+                                "child": {
+                                    "type": "text",
+                                    "id": "moving-text-b",
+                                    "textStyle": "bigIntB",
+                                    "runs": [{ "type": "text", "text": "MMM" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 270.0, "right": 0.0, "bottom": 0.0, "left": 60.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "single-int-out",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#ffffff" },
+                                "stroke": {
+                                    "top": { "weight": 2.0, "color": "#111827" },
+                                    "right": { "weight": 2.0, "color": "#111827" },
+                                    "bottom": { "weight": 2.0, "color": "#111827" },
+                                    "left": { "weight": 2.0, "color": "#111827" }
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 270.0, "right": 0.0, "bottom": 0.0, "left": 220.0 },
+                            "node": {
+                                "type": "box",
+                                "id": "single-int-in",
+                                "width": 60.0,
+                                "height": 40.0,
+                                "fill": { "type": "solid", "color": "#ffffff" },
+                                "stroke": {
+                                    "top": { "weight": 2.0, "color": "#111827" },
+                                    "right": { "weight": 2.0, "color": "#111827" },
+                                    "bottom": { "weight": 2.0, "color": "#111827" },
+                                    "left": { "weight": 2.0, "color": "#111827" }
+                                },
+                                "child": {
+                                    "type": "box",
+                                    "width": 56.0,
+                                    "height": 36.0,
+                                    "fill": { "type": "solid", "color": "#111827" }
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+    let int_compiled = compile(&int_spec.to_string(), &fonts, &images).unwrap();
+    assert!(
+        !int_compiled.has_errors(),
+        "{:?}",
+        int_compiled.diagnostics()
+    );
+    let mut int_sess = int_compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+    let int_from_ov = FrameState {
+        overrides: vec![
+            TargetOverride {
+                transform: Some(Transform2D {
+                    translate_y: -18.0,
+                    ..Default::default()
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "split-child".to_owned(),
+                })
+            },
+            // Shift unmatched text up-left so stems extend across the top-left rounded corner and
+            // directly under the top red stroke on Page A.
+            TargetOverride {
+                transform: Some(Transform2D {
+                    translate_x: -6.0,
+                    translate_y: -14.0,
+                    ..Default::default()
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "moving-text-a".to_owned(),
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    let int_to_ov = FrameState {
+        overrides: vec![
+            TargetOverride {
+                transform: Some(Transform2D {
+                    translate_y: -18.0,
+                    ..Default::default()
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "split-child".to_owned(),
+                })
+            },
+            // Shift unmatched text up-left so stems extend across the top-left rounded corner and
+            // directly under the top red stroke on Page B.
+            TargetOverride {
+                transform: Some(Transform2D {
+                    translate_x: -14.0,
+                    translate_y: -22.0,
+                    ..Default::default()
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "moving-text-b".to_owned(),
+                })
+            },
+        ],
+        ..Default::default()
+    };
+
+    // Warm resting endpoints so cache_stats().0 measures only resting endpoint glyph instances.
+    let _i0 = int_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.0, Some(int_from_ov.clone()), Some(int_to_ov.clone())),
+        )
+        .unwrap();
+    let _i100 = int_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(1.0, Some(int_from_ov.clone()), Some(int_to_ov.clone())),
+        )
+        .unwrap();
+    let int_resting_instances = int_sess.cache_stats().0;
+
+    let i01 = int_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.01, Some(int_from_ov.clone()), Some(int_to_ov.clone())),
+        )
+        .unwrap();
+    let _i25 = int_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.25, Some(int_from_ov.clone()), Some(int_to_ov.clone())),
+        )
+        .unwrap();
+    let i50 = int_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.5, Some(int_from_ov.clone()), Some(int_to_ov.clone())),
+        )
+        .unwrap();
+    let _i75 = int_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.75, Some(int_from_ov.clone()), Some(int_to_ov.clone())),
+        )
+        .unwrap();
+    let i99 = int_sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.99, Some(int_from_ov), Some(int_to_ov)),
+        )
+        .unwrap();
+
+    for frame in [&i01, &i50, &i99] {
+        assert_all_opaque(frame);
+    }
+
+    // Zero GlyphOutlineCache instance churn across resizing unmatched-interior text frames.
+    assert_eq!(
+        int_sess.cache_stats().0,
+        int_resting_instances,
+        "resizing VectorBox unmatched interior text must keep GlyphOutlineCache bounded to resting endpoints"
+    );
+
+    // `card-clip` one-sided `clip: true -> false`: dark 72x72 inner child occupies [24..96, 24..96].
+    // Corner (25, 25) is strictly inside the child (dx=23, dy=23 from center (48,48) => dist=32.5 > r=28):
+    // goes from pure white at p=0.01 -> mid-gray at p=0.5 -> dark `#111827` at p=0.99,
+    // while stroke on top edge (60, 22) stays red ABOVE dark interior!
+    assert!(px(&i01, 25, 25)[0] > 245);
+    assert!((120..=150).contains(&px(&i50, 25, 25)[0]));
+    assert!(px(&i99, 25, 25)[0] < 30);
+    assert_eq!(px(&i50, 60, 22), [220, 38, 38, 255]);
+
+    // `moving-text-clip` at p=0.5: rect_p = [70..230, 150..230] (160x80), r_p = 36, stroke_p = 8.
+    // 1. Translated & scaled dark text ink appears inside BOTH left and right halves of rect_p.
+    let left_ink = count_color_in_rect(&i50, 82, 162, 126, 218, |p| {
+        p[0] < 100 && p[1] < 100 && p[2] < 100
+    });
+    let right_ink = count_color_in_rect(&i50, 160, 162, 214, 218, |p| {
+        p[0] < 100 && p[1] < 100 && p[2] < 100
+    });
+    assert!(
+        left_ink > 80 && right_ink > 80,
+        "moving-text-clip must render translated/scaled interior text across rect_p: left={left_ink}, right={right_ink}"
+    );
+    // 2. Rounded corners strictly outside r_p=36 (including top-left corner where unclipped 'M'
+    //    stems pass through `(74, 154)` / `(76, 158)`) MUST remain pure white `#ffffff` background!
+    //    Passing `child_ts` instead of `clip_ts` shifts Endpoint B's clip up-left and leaks ink here.
+    let box_region_non_bg =
+        count_color_in_rect(&i50, 68, 148, 232, 232, |p| p != [255, 255, 255, 255]);
+    // Explicitly scan every pixel in [68..232, 148..232] whose distance outside the rounded rect
+    // [70..230, 150..230], r=36 exceeds 2px (strictly outside AA fringe) and assert pure white.
+    assert!(box_region_non_bg > 0, "sanity check: box exists in region");
+    for y in 148_u32..232 {
+        for x in 68_u32..232 {
+            let fx = x as f64 + 0.5;
+            let fy = y as f64 + 0.5;
+            // Signed distance outside rounded rect [70..230, 150..230] with radius 36:
+            // inner core rect is [106..194, 186..194].
+            let dx = (106.0 - fx).max(0.0).max(fx - 194.0);
+            let dy = (186.0 - fy).max(0.0).max(fy - 194.0);
+            let dist_outside = dx.hypot(dy) - 36.0;
+            if dist_outside > 2.0 {
+                assert_eq!(
+                    px(&i50, x, y),
+                    [255, 255, 255, 255],
+                    "moving-text-clip corner pixel ({x}, {y}) outside r_p=36 must stay clipped to pure white"
+                );
+            }
+        }
+    }
+    // 3. Top red stroke band (y=153, x in 110..190) paints pure red ABOVE dark text ink
+    //    that directly touches the underside of the stroke (y in 159..168).
+    let under_top_stroke_ink = count_color_in_rect(&i50, 108, 159, 192, 170, |p| {
+        p[0] < 100 && p[1] < 100 && p[2] < 100
+    });
+    assert!(
+        under_top_stroke_ink > 40,
+        "text stems must reach right beneath top stroke for stroke-above-interior falsifiability (got {under_top_stroke_ink})"
+    );
+    for x in 110_u32..190 {
+        assert_eq!(
+            px(&i50, x, 153),
+            [220, 38, 38, 255],
+            "moving-text-clip top stroke at ({x}, 153) must paint pure red ABOVE interior text"
+        );
+    }
+
+    // Single-sided unmatched interior boxes:
+    // `single-int-out` ((Some(ea), None)): moves [20..80] -> [60..120], dark child fades out smoothly.
+    assert!(
+        px(&i01, 50, 290)[0] < 30,
+        "single-int-out at p=0.01 must stay dark without popping: {:?}",
+        px(&i01, 50, 290)
+    );
+    assert!(
+        (120..=150).contains(&px(&i50, 70, 290)[0]),
+        "single-int-out at p=0.5 must glide to [40..100] and fade to mid-gray: {:?}",
+        px(&i50, 70, 290)
+    );
+    assert!(
+        px(&i99, 90, 290)[0] > 240,
+        "single-int-out at p=0.99 must fade cleanly to white: {:?}",
+        px(&i99, 90, 290)
+    );
+    // `single-int-in` ((None, Some(eb))): moves [180..240] -> [220..280], dark child fades in smoothly.
+    assert!(
+        px(&i01, 210, 290)[0] > 240,
+        "single-int-in at p=0.01 must stay near-white without popping: {:?}",
+        px(&i01, 210, 290)
+    );
+    assert!(
+        (120..=150).contains(&px(&i50, 230, 290)[0]),
+        "single-int-in at p=0.5 must glide to [200..260] and fade to mid-gray: {:?}",
+        px(&i50, 230, 290)
+    );
+    assert!(
+        px(&i99, 250, 290)[0] < 30,
+        "single-int-in at p=0.99 must reach dark ink cleanly: {:?}",
+        px(&i99, 250, 290)
+    );
+
+    // `split-semi` at opacity 0.5: on top stroke overlap (190, 28), red stroke paints ABOVE blue child!
+    let split_overlap = px(&i50, 190, 28);
+    assert!(
+        split_overlap[0] > split_overlap[2] + 30,
+        "split VectorBox stroke at opacity 0.5 must paint ABOVE matched child, got {split_overlap:?}"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_vector_scenario_3_image_aspect_cover_contain_exif_and_svg() {
+    let fonts = default_latin_fonts();
+    let stripe_png = make_four_stripe_png(80, 40);
+    let exif6_jpeg = make_asymmetric_jpeg(JpegColorMode::Rgb, TiffByteOrder::Little, 6);
+    let mut images = ImageAssets::new();
+    images.insert("stripes", stripe_png);
+    images.insert("exif6", exif6_jpeg);
+    #[cfg(feature = "svg")]
+    images.insert(
+        "sharp_svg",
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" viewBox="0 0 80 40">
+          <rect x="0" y="0" width="20" height="40" fill="#ff0000"/>
+          <rect x="20" y="0" width="20" height="40" fill="#00ff00"/>
+          <rect x="40" y="0" width="20" height="40" fill="#0000ff"/>
+          <rect x="60" y="0" width="20" height="40" fill="#facc15"/>
+        </svg>"##
+            .as_slice(),
+    );
+
+    let page_a_children = vec![
+        // (a) Cover -> Cover with differing slot aspects: 40x40 (draw 80x40) -> 80x20 (draw 80x40).
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "cover-cover", "key": "stripes", "fit": "cover" }
+            }
+        }),
+        // (b) Cover -> Contain crop expansion: 40x40 Cover (draw 80x40) -> 120x60 Contain (draw 120x60).
+        json!({
+            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "cover-contain", "key": "stripes", "fit": "cover" }
+            }
+        }),
+        // (c) EXIF-6 (Rotate90Cw) JPEG morphing size + translation + opacity.
+        json!({
+            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 160.0 },
+            "node": {
+                "type": "box",
+                "width": 32.0,
+                "height": 48.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "exif-img", "key": "exif6", "fit": "contain" }
+            }
+        }),
+        // (d) Fill -> Fill.
+        json!({
+            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 160.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "fill-fill", "key": "stripes", "fit": "fill" }
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "inset": { "top": 170.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "width": 20.0,
+                "height": 10.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "svg-upscale", "key": "sharp_svg", "fit": "contain" }
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "inset": { "top": 170.0, "right": 0.0, "bottom": 0.0, "left": 260.0 },
+            "node": {
+                "type": "box",
+                "width": 40.0,
+                "height": 40.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "svg-cover-contain", "key": "sharp_svg", "fit": "cover" }
+            }
+        }),
+    ];
+    let page_b_children = vec![
+        json!({
+            "inset": { "top": 30.0, "right": 0.0, "bottom": 0.0, "left": 0.0 },
+            "node": {
+                "type": "box",
+                "width": 80.0,
+                "height": 20.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "cover-cover", "key": "stripes", "fit": "cover" }
+            }
+        }),
+        json!({
+            "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 0.0 },
+            "node": {
+                "type": "box",
+                "width": 120.0,
+                "height": 60.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "cover-contain", "key": "stripes", "fit": "contain" }
+            }
+        }),
+        json!({
+            "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 200.0 },
+            "node": {
+                "type": "box",
+                "width": 48.0,
+                "height": 72.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "exif-img", "key": "exif6", "fit": "contain" }
+            }
+        }),
+        json!({
+            "inset": { "top": 90.0, "right": 0.0, "bottom": 0.0, "left": 160.0 },
+            "node": {
+                "type": "box",
+                "width": 80.0,
+                "height": 20.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "fill-fill", "key": "stripes", "fit": "fill" }
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "inset": { "top": 170.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+            "node": {
+                "type": "box",
+                "width": 220.0,
+                "height": 110.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "svg-upscale", "key": "sharp_svg", "fit": "contain" }
+            }
+        }),
+        #[cfg(feature = "svg")]
+        json!({
+            "inset": { "top": 170.0, "right": 0.0, "bottom": 0.0, "left": 250.0 },
+            "node": {
+                "type": "box",
+                "width": 80.0,
+                "height": 40.0,
+                "align": "stretch",
+                "valign": "stretch",
+                "child": { "type": "image", "id": "svg-cover-contain", "key": "sharp_svg", "fit": "contain" }
+            }
+        }),
+    ];
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 300.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            { "type": "page", "id": "a", "fill": { "type": "solid", "color": "#ffffff" }, "root": { "type": "layer", "children": page_a_children } },
+            { "type": "page", "id": "b", "fill": { "type": "solid", "color": "#ffffff" }, "root": { "type": "layer", "children": page_b_children } }
+        ]
+    });
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let from_state = FrameState {
+        overrides: vec![TargetOverride {
+            opacity: Some(0.5),
+            transform: Some(Transform2D {
+                translate_x: 10.0,
+                ..Default::default()
+            }),
+            ..ov(FrameTarget::Node {
+                id: "exif-img".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+
+    let f0 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.0, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f01 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.01, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f50 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.5, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f99 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.99, Some(from_state.clone()), None),
+        )
+        .unwrap();
+    let f100 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(1.0, Some(from_state.clone()), None),
+        )
+        .unwrap();
+
+    assert_eq!(f0, sess.render_frame(&p1(), Some(&from_state)).unwrap());
+    assert_eq!(f100, sess.render_frame(&p2(), None).unwrap());
+    for frame in [&f01, &f50, &f99] {
+        assert_all_opaque(frame);
+    }
+
+    // (a) `cover-cover` at p=0.5: vis_p = [10..70, 25..55] (60x30), draw_p = [0..80, 20..60] (exact 2:1!).
+    // Outside vis_p at (5, 40) -> pure white!
+    assert_eq!(px(&f50, 5, 40), [255, 255, 255, 255]);
+    // Inside vis_p: x=15 falls in red stripe [0..20) of draw_p, x=30 in green [20..40), x=50 in blue [40..60), x=65 in yellow [60..80)!
+    assert!(px(&f50, 15, 32)[0] > 220 && px(&f50, 15, 32)[1] < 30);
+    assert!(px(&f50, 30, 32)[1] > 220 && px(&f50, 30, 32)[0] < 30);
+    assert!(px(&f50, 50, 32)[2] > 220 && px(&f50, 50, 32)[0] < 30);
+    assert!(px(&f50, 65, 32)[0] > 220 && px(&f50, 65, 32)[1] > 180 && px(&f50, 65, 32)[2] < 40);
+
+    // (b) `cover-contain` at p=0.5: vis_p = [10..90, 85..135] (80x50), draw_p = [0..100, 85..135] (exact 2:1!).
+    // Every pixel strictly inside vis_p [12..88, 87..133] must be non-white (zero empty gaps!).
+    let white_gaps = count_color_in_rect(&f50, 12, 87, 88, 133, |p| {
+        p[0] > 245 && p[1] > 245 && p[2] > 245
+    });
+    assert_eq!(
+        white_gaps, 0,
+        "Cover <-> Contain must never expose empty white gaps inside interpolated vis_p"
+    );
+    // Red stripe occupies [0..25) of draw_p -> (15, 95) inside vis_p is pure red!
+    assert!(px(&f50, 15, 95)[0] > 220 && px(&f50, 15, 95)[1] < 30);
+    // Green/blue boundary sits at draw_p center x=50 -> (45, 95) is green, (55, 95) is blue!
+    assert!(px(&f50, 45, 95)[1] > 220 && px(&f50, 55, 95)[2] > 220);
+
+    // (c) EXIF-6 JPEG at p=0.5: shifted x_a = 170 -> x_b = 200 (mid x=185, y=15, w=40, h=60),
+    // opacity = 0.75. Corner hues match resting EXIF-6 orientation (f100 TL vs TR vs BL vs BR)!
+    let ref_tl = px(&f100, 206, 16);
+    let ref_br = px(&f100, 242, 76);
+    let mid_tl = px(&f50, 191, 21);
+    let mid_br = px(&f50, 219, 69);
+    // Dominant channel ordering preserved identically at both TL and BR corners!
+    let max_ch = |c: [u8; 4]| {
+        if c[0] >= c[1] && c[0] >= c[2] {
+            0
+        } else if c[1] >= c[2] {
+            1
+        } else {
+            2
+        }
+    };
+    assert_eq!(max_ch(mid_tl), max_ch(ref_tl));
+    assert_eq!(max_ch(mid_br), max_ch(ref_br));
+
+    // (d) `fill-fill` at p=0.5: interpolated rect [160..220, 90..120] (60x30).
+    assert!(px(&f50, 168, 98)[0] > 220);
+    assert_eq!(px(&f50, 168, 125), [255, 255, 255, 255]);
+
+    // (e) Whole-SVG vector sharpness at p=0.5 (`svg-upscale`: 20x10 -> 220x110 => exact 120x60 at p=0.5!).
+    // Stripes split cleanly at x = 20 + 30 = 50, x = 20 + 60 = 80, x = 20 + 90 = 110.
+    // Re-rasterizing `usvg::Tree` at 120x60 produces a razor-sharp 1px transition at x=49 (pure red) -> x=50 (pure green)!
+    // (Upscaling a 20x10 resting pixmap would smear a 6px-wide blurry red/green ramp across x=47..53!)
+    #[cfg(feature = "svg")]
+    {
+        assert_eq!(
+            px(&f50, 49, 200),
+            [255, 0, 0, 255],
+            "whole-SVG VectorImage upscale must stay razor-sharp right up to stripe boundary x=49"
+        );
+        assert_eq!(
+            px(&f50, 50, 200),
+            [0, 255, 0, 255],
+            "whole-SVG VectorImage upscale must stay razor-sharp immediately after boundary x=50"
+        );
+        assert_eq!(px(&f50, 79, 200), [0, 255, 0, 255]);
+        assert_eq!(px(&f50, 80, 200), [0, 0, 255, 255]);
+
+        // `svg-cover-contain` at p=0.5: vis_p = [255..315, 170..210] (60x40), draw_p = [245..325, 170..210] (80x40).
+        // Zero white gaps inside vis_p, crisp stripe at center x=285!
+        let svg_gaps = count_color_in_rect(&f50, 257, 172, 313, 208, |p| {
+            p[0] > 245 && p[1] > 245 && p[2] > 245
+        });
+        assert_eq!(svg_gaps, 0);
+        assert_eq!(px(&f50, 284, 190), [0, 255, 0, 255]);
+        assert_eq!(px(&f50, 285, 190), [0, 0, 255, 255]);
+        assert_eq!(px(&f50, 250, 190), [255, 255, 255, 255]);
+    }
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_vector_scenario_4_text_direct_motion_color_link_spans_and_cache() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = base_themes();
+    themes["light"]["textStyles"]["linkBody"] = json!({
+        "fontRole": "sans",
+        "size": 16.0,
+        "weight": 400,
+        "leading": 20.0,
+        "color": "#ff0000",
+        "linkColor": "#ff0000",
+        "linkUnderline": true
+    });
+    themes["light"]["textStyles"]["linkBodyB"] = json!({
+        "fontRole": "sans",
+        "size": 16.0,
+        "weight": 400,
+        "leading": 28.0,
+        "color": "#0000ff",
+        "linkColor": "#0000ff",
+        "linkUnderline": true
+    });
+
+    // Multi-word link with 6 trailing spaces clipped by `line.link_spans`, moving vertically by 2pt
+    // (subpixel progression) and changing alignment `start -> end` and color `#ff0000 -> #0000ff`.
+    let spec = json!({
+        "defaultPageSize": { "width": 320.0, "height": 180.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 20.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 260.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "text",
+                                    "id": "subpixel-txt",
+                                    "textStyle": "linkBody",
+                                    "align": "start",
+                                    "runs": [{ "type": "text", "text": "MMMMMM" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 64.0,
+                                "height": 72.0,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "text",
+                                    "id": "link-txt",
+                                    "textStyle": "linkBody",
+                                    "align": "start",
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "https://example.com",
+                                        "runs": [{ "type": "text", "text": "Go      Next" }]
+                                    }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 22.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 260.0,
+                                "height": 40.0,
+                                "child": {
+                                    "type": "text",
+                                    "id": "subpixel-txt",
+                                    "textStyle": "linkBodyB",
+                                    "align": "start",
+                                    "runs": [{ "type": "text", "text": "MMMMMM" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 80.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 64.0,
+                                "height": 72.0,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "text",
+                                    "id": "link-txt",
+                                    "textStyle": "linkBodyB",
+                                    "align": "end",
+                                    "runs": [{
+                                        "type": "link",
+                                        "href": "https://example.com",
+                                        "runs": [{ "type": "text", "text": "Go      Next" }]
+                                    }]
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Warm endpoint glyph cache at p=0.0 and p=1.0.
+    let _ = sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.0, None, None))
+        .unwrap();
+    let _ = sess
+        .render_transition(&p1(), &p2(), &morph_spec(1.0, None, None))
+        .unwrap();
+    let instances_after_endpoints = sess.cache_stats().0;
+    assert!(instances_after_endpoints >= 1);
+
+    let mut centroids = Vec::new();
+    for p in [0.01_f32, 0.25, 0.5, 0.75, 0.99] {
+        let frame = sess
+            .render_transition(&p1(), &p2(), &morph_spec(p, None, None))
+            .unwrap();
+        assert_all_opaque(&frame);
+        centroids.push(ink_vertical_centroid(&frame, 15, 10, 150, 55));
+
+        if (p - 0.5).abs() < 1e-6 {
+            // Color at p=0.5 is linear purple (#ff0000 <-> #0000ff): find darkest ink pixel of `subpixel-txt`.
+            let mut found_purple = false;
+            for y in 20..50 {
+                for x in 20..120 {
+                    let c = px(&frame, x, y);
+                    if c[1] < 40 && (i16::from(c[0]) - i16::from(c[2])).abs() <= 4 && c[0] > 90 {
+                        found_purple = true;
+                        break;
+                    }
+                }
+            }
+            assert!(
+                found_purple,
+                "VectorTextDirect color interpolation at p=0.5 must produce balanced purple ink"
+            );
+
+            // `link-txt` ("Go      Next" wrapped into 2 lines inside 64pt tight box, align start->end):
+            // Line 1 ("Go      ") has 6 trailing spaces clipped by `line.link_spans` so ONLY "Go" (~21pt wide)
+            // is underlined, NOT the trailing spaces (~42pt)! At p=0.5 it sits horizontally centered in [20..84]
+            // (~[41..63]), with zero underline pixels extending past x=66 (which unclipped spaces would reach to ~85)!
+            let mut ul_min_x = u32::MAX;
+            let mut ul_max_x = 0_u32;
+            for y in 97..104 {
+                for x in 15..95 {
+                    let c = px(&frame, x, y);
+                    if c[1] < 230 {
+                        ul_min_x = ul_min_x.min(x);
+                        ul_max_x = ul_max_x.max(x);
+                    }
+                }
+            }
+            assert!(
+                ul_max_x > ul_min_x,
+                "expected visible link underline on wrapped line 1 at p=0.5"
+            );
+            assert!(
+                ul_min_x >= 36 && ul_max_x - ul_min_x <= 26,
+                "link_spans clipping must align and clip underline strictly to visible \"Go\" without trailing spaces (span={ul_min_x}..{ul_max_x})"
+            );
+        }
+    }
+
+    // Strictly monotonic vertical centroid across 2pt subpixel travel (rules out 1px stair-stepping!).
+    for w in centroids.windows(2) {
+        assert!(
+            w[1] > w[0] + 0.05,
+            "VectorTextDirect vertical motion must advance monotonically without stair-stepping: {centroids:?}"
+        );
+    }
+
+    // Zero GlyphOutlineCache instance churn across intermediate frames!
+    assert_eq!(
+        sess.cache_stats().0,
+        instances_after_endpoints,
+        "VectorTextDirect must not create new GlyphOutlineCache instances across 0 < p < 1"
+    );
+
+    // Also verify active CameraSpec zoom adds ZERO new GlyphOutlineCache instances!
+    let cam_from = FrameState {
+        camera: Some(CameraSpec {
+            rect: CameraRect {
+                x: 0.0,
+                y: 0.0,
+                width: 160.0,
+                height: 90.0,
+            },
+        }),
+        ..Default::default()
+    };
+    for p in [0.2_f32, 0.5, 0.8] {
+        let frame = sess
+            .render_transition(&p1(), &p2(), &morph_spec(p, Some(cam_from.clone()), None))
+            .unwrap();
+        assert_all_opaque(&frame);
+    }
+    assert_eq!(
+        sess.cache_stats().0,
+        instances_after_endpoints,
+        "VectorTextDirect under optical-dolly CameraSpec zoom must still add zero GlyphOutlineCache instances"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_vector_scenario_5_text_crossfade_opsz_wrap_rtl_empty_and_cache() {
+    use crate::fonts::FontSet;
+    use crate::test_support::font_fixtures::{
+        build_format4_cmap, build_sfnt, build_utf16_name_table, read_sfnt_tables,
+        strip_variation_tables,
+    };
+
+    let mut fonts: FontSet = default_latin_fonts();
+    // Register synthetic Arabic RTL font so we test `is_rtl: true` physical alignment end-to-end.
+    let (version, mut tables) = read_sfnt_tables(f10_fonts::DEFAULT_LATIN_FONTS[2].bytes);
+    strip_variation_tables(&mut tables);
+    tables.retain(|(tag, _)| tag != b"name" && tag != b"cmap");
+    tables.push((
+        *b"name",
+        build_utf16_name_table("Test RTL", "Regular", "TestRTL-Regular"),
+    ));
+    tables.push((
+        *b"cmap",
+        build_format4_cmap(&[(0x0020, 3), (0x0627, 4), (0x0628, 5), (0x062A, 6)]),
+    ));
+    fonts.register(build_sfnt(version, tables)).unwrap();
+
+    let images = ImageAssets::new();
+    let mut themes = base_themes();
+    themes["light"]["fonts"]["serif"] = json!(["Newsreader"]);
+    themes["light"]["fonts"]["rtl"] = json!(["Test RTL"]);
+    themes["light"]["textStyles"]["nrSmall"] = json!({
+        "fontRole": "serif",
+        "size": 14.0,
+        "weight": 400,
+        "leading": 18.0,
+        "color": "#111827"
+    });
+    themes["light"]["textStyles"]["nrLarge"] = json!({
+        "fontRole": "serif",
+        "size": 36.0,
+        "weight": 700,
+        "leading": 42.0,
+        "color": "#111827"
+    });
+    themes["light"]["textStyles"]["wrapStyle"] = json!({
+        "fontRole": "sans",
+        "size": 14.0,
+        "weight": 700,
+        "leading": 18.0,
+        "color": "#111827"
+    });
+    themes["light"]["textStyles"]["rtlSmall"] = json!({
+        "fontRole": "rtl",
+        "size": 14.0,
+        "weight": 400,
+        "leading": 18.0,
+        "color": "#111827"
+    });
+    themes["light"]["textStyles"]["rtlLarge"] = json!({
+        "fontRole": "rtl",
+        "size": 24.0,
+        "weight": 400,
+        "leading": 28.0,
+        "color": "#111827"
+    });
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 260.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#00ff00" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        // (a) Newsreader opsz 14pt -> 36pt bold.
+                        {
+                            "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 48.0,
+                                "child": {
+                                    "type": "text",
+                                    "id": "opsz-heading",
+                                    "textStyle": "nrSmall",
+                                    "align": "start",
+                                    "runs": [{ "type": "text", "text": "MM" }]
+                                }
+                            }
+                        },
+                        // (c) 1-line -> 2-line wrap at identical 14pt font size (scale stays 1.0!).
+                        {
+                            "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 180.0,
+                                "height": 44.0,
+                                "child": {
+                                    "type": "text",
+                                    "id": "wrap-txt",
+                                    "textStyle": "wrapStyle",
+                                    "align": "start",
+                                    "runs": [{ "type": "text", "text": "Alpha Beta" }]
+                                }
+                            }
+                        },
+                        // (d) RTL Start-aligned (physical Right) text growing 14pt -> 24pt.
+                        {
+                            "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 140.0,
+                                "height": 40.0,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "text",
+                                    "id": "rtl-txt",
+                                    "textStyle": "rtlSmall",
+                                    "align": "start",
+                                    "runs": [{ "type": "text", "text": "\u{0627}\u{0628}\u{062A}" }]
+                                }
+                            }
+                        },
+                        // (e1) Stretched empty `""` -> `"Hello"` in positive-sized stretched box (`lines = []`, `ink = None`!).
+                        {
+                            "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 28.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": {
+                                    "type": "text",
+                                    "id": "empty-stretched",
+                                    "textStyle": "wrapStyle",
+                                    "align": "center",
+                                    "runs": [{ "type": "text", "text": "" }]
+                                }
+                            }
+                        },
+                        // (e1b) Stretched whitespace-only `"   "` -> `"World"` in stretched stack.
+                        {
+                            "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 28.0,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "stack",
+                                    "align": "stretch",
+                                    "children": [{
+                                        "node": {
+                                            "type": "text",
+                                            "id": "ws-stretched",
+                                            "textStyle": "wrapStyle",
+                                            "align": "center",
+                                            "runs": [{ "type": "text", "text": "   " }]
+                                        }
+                                    }]
+                                }
+                            }
+                        },
+                        // (e2) Loose empty `""` -> `"Hi"` (culls cleanly via hidden_by_geometry).
+                        {
+                            "inset": { "top": 220.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "text",
+                                "id": "empty-loose",
+                                "textStyle": "wrapStyle",
+                                "runs": [{ "type": "text", "text": "" }]
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#00ff00" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 12.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 200.0,
+                                "height": 48.0,
+                                "child": {
+                                    "type": "text",
+                                    "id": "opsz-heading",
+                                    "textStyle": "nrLarge",
+                                    "align": "start",
+                                    "runs": [{ "type": "text", "text": "MM" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 56.0,
+                                "height": 44.0,
+                                "child": {
+                                    "type": "text",
+                                    "id": "wrap-txt",
+                                    "textStyle": "wrapStyle",
+                                    "align": "start",
+                                    "runs": [{ "type": "text", "text": "Alpha Beta" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 140.0,
+                                "height": 40.0,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "text",
+                                    "id": "rtl-txt",
+                                    "textStyle": "rtlLarge",
+                                    "align": "start",
+                                    "runs": [{ "type": "text", "text": "\u{0627}\u{0628}\u{062A}\u{0627}\u{0628}" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 28.0,
+                                "align": "stretch",
+                                "valign": "stretch",
+                                "child": {
+                                    "type": "text",
+                                    "id": "empty-stretched",
+                                    "textStyle": "wrapStyle",
+                                    "align": "center",
+                                    "runs": [{ "type": "text", "text": "Hello" }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 180.0, "right": 0.0, "bottom": 0.0, "left": 180.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 28.0,
+                                "align": "stretch",
+                                "child": {
+                                    "type": "stack",
+                                    "align": "stretch",
+                                    "children": [{
+                                        "node": {
+                                            "type": "text",
+                                            "id": "ws-stretched",
+                                            "textStyle": "wrapStyle",
+                                            "align": "center",
+                                            "runs": [{ "type": "text", "text": "World" }]
+                                        }
+                                    }]
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 220.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "text",
+                                "id": "empty-loose",
+                                "textStyle": "wrapStyle",
+                                "runs": [{ "type": "text", "text": "Hi" }]
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Warm resting endpoints first so cache_stats().0 reflects resting endpoint instances only.
+    let f0 = sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.0, None, None))
+        .unwrap();
+    let f100 = sess
+        .render_transition(&p1(), &p2(), &morph_spec(1.0, None, None))
+        .unwrap();
+    let resting_instances = sess.cache_stats().0;
+
+    let f01 = sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.01, None, None))
+        .unwrap();
+    let f50 = sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, None, None))
+        .unwrap();
+    let f99 = sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.99, None, None))
+        .unwrap();
+
+    for frame in [&f01, &f50, &f99] {
+        assert_all_opaque(frame);
+    }
+
+    // Zero GlyphOutlineCache instance churn across intermediate frames (Newsreader opsz 14pt -> 36pt!).
+    assert_eq!(
+        sess.cache_stats().0,
+        resting_instances,
+        "VectorTextCrossFade must reuse resting endpoint GlyphOutlineCache instances without opsz churn"
+    );
+
+    // Smooth convergence at p=0.01 and p=0.99 on Newsreader opsz heading region [15..120, 8..60]:
+    let mean_abs_diff = |a: &RasterFrame, b: &RasterFrame, x0: u32, y0: u32, x1: u32, y1: u32| {
+        let mut diff = 0_u64;
+        let mut n = 0_u64;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let pa = px(a, x, y);
+                let pb = px(b, x, y);
+                diff += (i32::from(pa[1]) - i32::from(pb[1])).unsigned_abs() as u64;
+                n += 1;
+            }
+        }
+        (diff as f64) / (n as f64)
+    };
+    let d01 = mean_abs_diff(&f0, &f01, 15, 8, 120, 60);
+    let d50_a = mean_abs_diff(&f0, &f50, 15, 8, 120, 60);
+    let d99 = mean_abs_diff(&f100, &f99, 15, 8, 120, 60);
+    let d50_b = mean_abs_diff(&f100, &f50, 15, 8, 120, 60);
+    assert!(
+        d01 < 4.0 && d99 < 6.0 && d50_a > d01 * 4.0 && d50_b > d99 * 4.0,
+        "Newsreader opsz 14pt->36pt must converge smoothly at p=0.01/0.99 without snap: d01={d01}, d50_a={d50_a}, d99={d99}, d50_b={d50_b}"
+    );
+
+    // Overlapping dark ink on `wrap-txt` ("Alpha" at identical 14pt size on both pages) over `#00ff00`:
+    // Zero midpoint alpha dip -> solid dark ink pixels (`G <= 30`) exist at p=0.5!
+    // AND first-line height stays unscaled (`1.0`), so no ink escapes below y=114!
+    let dark_overlap = count_color_in_rect(&f50, 18, 70, 80, 92, |p| p[1] <= 30);
+    assert!(
+        dark_overlap > 10,
+        "overlapping identical-size VectorTextCrossFade strokes must exhibit zero midpoint alpha dip (dark px={dark_overlap})"
+    );
+    let below_wrap = count_color_in_rect(&f50, 18, 114, 180, 126, |p| p[1] < 245);
+    assert_eq!(
+        below_wrap, 0,
+        "1-line -> 2-line wrap at same font_size must use first_line_h (scale=1.0) without spurious zoom-up"
+    );
+
+    // RTL Start-aligned (physical Right): right ink edge stays pinned near x=320 across p=0, 0.5, 1!
+    let right_ink_x = |f: &RasterFrame| {
+        let mut mx = 0_u32;
+        for y in 128..172 {
+            for x in 175..325 {
+                if px(f, x, y)[1] < 200 {
+                    mx = mx.max(x);
+                }
+            }
+        }
+        mx
+    };
+    let rtl_r0 = right_ink_x(&f0);
+    let rtl_r50 = right_ink_x(&f50);
+    let rtl_r100 = right_ink_x(&f100);
+    assert!(rtl_r0 > 300 && rtl_r100 > 300);
+    assert!(
+        rtl_r50.abs_diff(rtl_r0) <= 2,
+        "RTL start-aligned text must pin its physical right ink edge: r0={rtl_r0}, r50={rtl_r50}, r100={rtl_r100}"
+    );
+
+    // Stretched `""` -> `"Hello"` AND stretched `"   "` -> `"World"` both fade in monotonically without crashing!
+    let ink_score = |f: &RasterFrame, x0: u32, x1: u32| -> u64 {
+        let mut s = 0_u64;
+        for y in 178..210 {
+            for x in x0..x1 {
+                s += u64::from(255_u8.saturating_sub(px(f, x, y)[1]));
+            }
+        }
+        s
+    };
+    let s01 = ink_score(&f01, 20, 140);
+    let s50 = ink_score(&f50, 20, 140);
+    let s99 = ink_score(&f99, 20, 140);
+    assert!(
+        s01 < s50 && s50 < s99 && s50 > 500,
+        "stretched empty \"\" text must fade in smoothly: s01={s01}, s50={s50}, s99={s99}"
+    );
+    let ws01 = ink_score(&f01, 180, 300);
+    let ws50 = ink_score(&f50, 180, 300);
+    let ws99 = ink_score(&f99, 180, 300);
+    assert!(
+        ws01 < ws50 && ws50 < ws99 && ws50 > 500,
+        "stretched whitespace \"   \" text must fade in smoothly: ws01={ws01}, ws50={ws50}, ws99={ws99}"
+    );
+
+    // Loose empty `""` -> `"Hi"` (`empty-loose` at [20..80, 220..244]):
+    // Culled on from_page via `hidden_by_geometry`, so it enters via unmatched `alpha_b = 0.0`
+    // for `p <= 0.35` (zero ink at p=0.01!) and renders dark `"Hi"` ink at p=0.99.
+    let loose_01 = count_color_in_rect(&f01, 18, 218, 80, 246, |p| p != [0, 255, 0, 255]);
+    assert_eq!(
+        loose_01, 0,
+        "empty-loose must be culled on from_page and have zero ink at p=0.01 (got {loose_01} non-bg px)"
+    );
+    let loose_99_dark = count_color_in_rect(&f99, 18, 218, 80, 246, |p| p[1] <= 40);
+    assert!(
+        loose_99_dark > 20,
+        "empty-loose must render dark \"Hi\" ink at p=0.99 (got {loose_99_dark} dark px)"
+    );
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_vector_scenario_6_rule_direct_diagonal_rotation_and_crossfade() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    let spec = json!({
+        "defaultPageSize": { "width": 360.0, "height": 240.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [
+            {
+                "type": "page",
+                "id": "a",
+                "fill": { "type": "solid", "color": "#00ff00" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        // (a) Horizontal arrowed rule resizing + weight 2 -> 10 + color #ff0000 -> #0000ff.
+                        {
+                            "inset": { "top": 15.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 30.0,
+                                "align": "stretch",
+                                "valign": "center",
+                                "child": {
+                                    "type": "rule",
+                                    "id": "h-arrow",
+                                    "direction": "horizontal",
+                                    "weight": 2.0,
+                                    "color": "#ff0000",
+                                    "startArrow": "triangle",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        // (b) Horizontal -> Vertical direction rotation with triangle endArrow.
+                        //     Segment A: (40, 70) -> (180, 70); Segment B: (40, 70) -> (40, 210).
+                        //     Midpoint at p=0.5: crisp 45-deg diagonal (40, 70) -> (110, 140)!
+                        {
+                            "inset": { "top": 60.0, "right": 0.0, "bottom": 0.0, "left": 40.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 140.0,
+                                "height": 20.0,
+                                "align": "stretch",
+                                "valign": "center",
+                                "child": {
+                                    "type": "rule",
+                                    "id": "rot-rule",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#111827",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        // (c) Mismatched style (Solid <-> Dashed) & arrow (None <-> Triangle) over `#00ff00`.
+                        {
+                            "inset": { "top": 68.0, "right": 0.0, "bottom": 0.0, "left": 210.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 20.0,
+                                "align": "stretch",
+                                "valign": "center",
+                                "child": {
+                                    "type": "rule",
+                                    "id": "xfade-rule",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#ff0000",
+                                    "style": "solid",
+                                    "endArrow": "none"
+                                }
+                            }
+                        },
+                        // (d) Partial stroke_reveal fallback rule.
+                        {
+                            "inset": { "top": 150.0, "right": 0.0, "bottom": 0.0, "left": 210.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 12.0,
+                                "align": "stretch",
+                                "valign": "center",
+                                "child": {
+                                    "type": "rule",
+                                    "id": "reveal-rule",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#2563eb"
+                                }
+                            }
+                        }
+                    ]
+                }
+            },
+            {
+                "type": "page",
+                "id": "b",
+                "fill": { "type": "solid", "color": "#00ff00" },
+                "root": {
+                    "type": "layer",
+                    "children": [
+                        {
+                            "inset": { "top": 15.0, "right": 0.0, "bottom": 0.0, "left": 20.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 240.0,
+                                "height": 30.0,
+                                "align": "stretch",
+                                "valign": "center",
+                                "child": {
+                                    "type": "rule",
+                                    "id": "h-arrow",
+                                    "direction": "horizontal",
+                                    "weight": 10.0,
+                                    "color": "#0000ff",
+                                    "startArrow": "triangle",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 70.0, "right": 0.0, "bottom": 0.0, "left": 30.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 20.0,
+                                "height": 140.0,
+                                "align": "center",
+                                "valign": "stretch",
+                                "child": {
+                                    "type": "rule",
+                                    "id": "rot-rule",
+                                    "direction": "vertical",
+                                    "weight": 6.0,
+                                    "color": "#111827",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 68.0, "right": 0.0, "bottom": 0.0, "left": 210.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 20.0,
+                                "align": "stretch",
+                                "valign": "center",
+                                "child": {
+                                    "type": "rule",
+                                    "id": "xfade-rule",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#0000ff",
+                                    "style": "dashed",
+                                    "endArrow": "triangle"
+                                }
+                            }
+                        },
+                        {
+                            "inset": { "top": 150.0, "right": 0.0, "bottom": 0.0, "left": 210.0 },
+                            "node": {
+                                "type": "box",
+                                "width": 120.0,
+                                "height": 12.0,
+                                "align": "stretch",
+                                "valign": "center",
+                                "child": {
+                                    "type": "rule",
+                                    "id": "reveal-rule",
+                                    "direction": "horizontal",
+                                    "weight": 6.0,
+                                    "color": "#2563eb"
+                                }
+                            }
+                        }
+                    ]
+                }
+            }
+        ]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    let from_sr = FrameState {
+        overrides: vec![TargetOverride {
+            stroke_reveal: Some(stroke_rev(0.5)),
+            ..ov(FrameTarget::Node {
+                id: "reveal-rule".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+
+    let f01 = sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.01, Some(from_sr.clone()), None))
+        .unwrap();
+    let f50 = sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.5, Some(from_sr.clone()), None))
+        .unwrap();
+    let f99 = sess
+        .render_transition(&p1(), &p2(), &morph_spec(0.99, Some(from_sr), None))
+        .unwrap();
+    for f in [&f01, &f50, &f99] {
+        assert_all_opaque(f);
+    }
+
+    // (a) `h-arrow` at p=0.5: x=20..200, y=30, weight=6pt, color=[128, 0, 128, 255].
+    // Mid-shaft (110, 30) is solid purple; y=27..33 is 6pt thick; y=25 & y=35 are pure green `#00ff00`!
+    assert_eq!(px(&f50, 110, 30), [128, 0, 128, 255]);
+    assert_eq!(px(&f50, 110, 25), [0, 255, 0, 255]);
+    assert_eq!(px(&f50, 110, 35), [0, 255, 0, 255]);
+    // End triangle arrowhead tip at (200, 30): base at x ~= 182 is wider than shaft (`y=24` & `y=36` are purple!).
+    assert_eq!(
+        px(&f50, 184, 24),
+        [128, 0, 128, 255],
+        "triangle arrowhead base must protrude symmetrically above shaft"
+    );
+    assert_eq!(px(&f50, 184, 36), [128, 0, 128, 255]);
+
+    // (b) `rot-rule` at p=0.5: crisp 45-deg diagonal (40, 70) -> (110, 140)!
+    // On diagonal midpoint (75, 105): exact `#111827`!
+    assert_eq!(px(&f50, 75, 105), [17, 24, 39, 255]);
+    // Off diagonal on resting horizontal/vertical paths (110, 70) & (40, 140): pure green `#00ff00`!
+    assert_eq!(
+        px(&f50, 110, 70),
+        [0, 255, 0, 255],
+        "Horizontal -> Vertical VectorRule must rotate as a diagonal (not ghost-blend H and V)"
+    );
+    assert_eq!(px(&f50, 40, 140), [0, 255, 0, 255]);
+    // 45-deg arrowhead near tip (110, 140): base corner at ~13pt back along (-1,-1)/sqrt2 + 7pt perp -> unclipped dark pixels!
+    let arrow_ink = count_color_in_rect(&f50, 92, 122, 112, 142, |p| p[1] < 50);
+    assert!(
+        arrow_ink > 60,
+        "45-degree rotated arrowhead must render crisply without clipping, got {arrow_ink} dark px"
+    );
+
+    // (c) `xfade-rule` (Solid red <-> Dashed blue + None <-> Triangle) at p=0.5 over `#00ff00`:
+    // First dash covers x=210..234 -> (220, 78) overlaps both solid and dash -> ZERO green bleed!
+    assert_eq!(
+        px(&f50, 220, 78),
+        [128, 0, 128, 255],
+        "mismatched VectorRule cross-fade must exhibit zero midpoint alpha dip on overlapping shaft"
+    );
+    // Arrowhead wing above shaft at (315, 72): 50% blue over green -> [0, 127..=128, 127..=128, 255].
+    let wing = px(&f50, 315, 72);
+    assert!(
+        wing[2] > 110 && wing[0] < 10,
+        "mismatched arrow cross-fade must fade undistorted arrowhead at tip, got {wing:?}"
+    );
+
+    // (d) `reveal-rule` with partial stroke_reveal=0.5 converges smoothly on right half (300, 156).
+    assert!(px(&f01, 300, 156)[2] < 15);
+    assert!(px(&f50, 300, 156)[2] > 100 && px(&f50, 300, 156)[2] < 150);
+    assert!(px(&f99, 300, 156)[2] > 220);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn morph_vector_scenario_7_clip_container_continuity() {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+    let mut themes = base_themes();
+    themes["light"]["tableStyles"]["solidTbl"] = json!({
+        "cellPadding": { "top": 4.0, "right": 4.0, "bottom": 4.0, "left": 4.0 },
+        "headerPadding": { "top": 4.0, "right": 4.0, "bottom": 4.0, "left": 4.0 },
+        "valign": "center",
+        "textStyle": "body",
+        "headerTextStyle": "body",
+        "sectionTextStyle": "body",
+        "subtotalTextStyle": "body",
+        "totalTextStyle": "body",
+        "baseFill": { "type": "solid", "color": "#2563eb" },
+        "headerFill": { "type": "solid", "color": "#2563eb" },
+        "stripeFill": { "type": "solid", "color": "#2563eb" },
+        "sectionFill": { "type": "solid", "color": "#2563eb" },
+        "subtotalFill": { "type": "solid", "color": "#2563eb" },
+        "totalFill": { "type": "solid", "color": "#2563eb" },
+        "topRule": { "type": "solid", "weight": 0.5, "color": "#2563eb" },
+        "headerBottom": { "type": "solid", "weight": 0.5, "color": "#2563eb" },
+        "rowRule": { "type": "solid", "weight": 0.5, "color": "#2563eb" },
+        "totalTop": { "type": "solid", "weight": 0.5, "color": "#2563eb" },
+        "bottomRule": { "type": "solid", "weight": 0.5, "color": "#2563eb" },
+        "colRule": { "type": "solid", "weight": 0.5, "color": "#2563eb" }
+    });
+
+    let tbl_card = json!({
+        "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 140.0 },
+        "node": {
+            "type": "box",
+            "id": "tbl-card",
+            "width": 120.0,
+            "height": 100.0,
+            "radius": 20.0,
+            "clip": true,
+            "child": {
+                "type": "table",
+                "id": "clipped-tbl",
+                "tableStyle": "solidTbl",
+                "columns": [{ "width": { "type": "fr", "weight": 1.0 } }],
+                "rows": [
+                    { "cells": [{ "runs": [{ "type": "text", "text": "R1" }] }] },
+                    { "cells": [{ "runs": [{ "type": "text", "text": "R2" }] }] },
+                    { "cells": [{ "runs": [{ "type": "text", "text": "R3" }] }] }
+                ]
+            }
+        }
+    });
+
+    let page_a = json!({
+        "type": "page",
+        "id": "a",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                // (a) Moving & resizing matched rounded stroked card:
+                //     Page A: [10..90, 10..90] (80x80, r=20, clip=true, stroke=4), child 72x72.
+                {
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "card",
+                        "width": 80.0,
+                        "height": 80.0,
+                        "radius": 20.0,
+                        "clip": true,
+                        "stroke": {
+                            "top": { "weight": 4.0, "color": "#111827" },
+                            "right": { "weight": 4.0, "color": "#111827" },
+                            "bottom": { "weight": 4.0, "color": "#111827" },
+                            "left": { "weight": 4.0, "color": "#111827" }
+                        },
+                        "child": {
+                            "type": "box",
+                            "id": "card-fill",
+                            "width": 72.0,
+                            "height": 72.0,
+                            "fill": { "type": "solid", "color": "#dc2626" }
+                        }
+                    }
+                },
+                // (b) Contained unmatched `Box(clip: true)` promoting cleanly to page space.
+                {
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 250.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 80.0,
+                        "height": 80.0,
+                        "radius": 10.0,
+                        "clip": true,
+                        "padding": { "top": 18.0, "right": 18.0, "bottom": 18.0, "left": 18.0 },
+                        "child": {
+                            "type": "box",
+                            "id": "contained-box",
+                            "width": 40.0,
+                            "height": 40.0,
+                            "fill": { "type": "solid", "color": "#7c3aed" }
+                        }
+                    }
+                },
+                // (c1) One-sided rect-overlap crop: 60x60 clip box at [130..190], child shifted +30pt on from_state
+                //      so [190..220] is cropped on Page A and unclipped [160..220] on Page B.
+                {
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 130.0 },
+                    "node": {
+                        "type": "box",
+                        "width": 60.0,
+                        "height": 60.0,
+                        "clip": true,
+                        "child": {
+                            "type": "box",
+                            "id": "rect-crop-child",
+                            "width": 60.0,
+                            "height": 60.0,
+                            "fill": { "type": "solid", "color": "#16a34a" }
+                        }
+                    }
+                },
+                // (c2) Matched-box `clip: true (r=28) -> false` corner-only crop toggle.
+                {
+                    "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "toggle-card",
+                        "width": 100.0,
+                        "height": 100.0,
+                        "radius": 28.0,
+                        "clip": true,
+                        "child": {
+                            "type": "box",
+                            "id": "toggle-child",
+                            "width": 100.0,
+                            "height": 100.0,
+                            "fill": { "type": "solid", "color": "#f59e0b" }
+                        }
+                    }
+                },
+                // (d) Matched Table (ViewTransition) inside matched Box(clip: true, r=20).
+                tbl_card.clone(),
+                // (e) Nested moving & resizing matched `clip: true` boxes:
+                //     Page A: outer [350..440, 110..200] (90x90, r=26), inner [350..420, 110..180] (70x70, r=6).
+                {
+                    "inset": { "top": 110.0, "right": 0.0, "bottom": 0.0, "left": 350.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "nested-outer",
+                        "width": 90.0,
+                        "height": 90.0,
+                        "radius": 26.0,
+                        "clip": true,
+                        "child": {
+                            "type": "box",
+                            "id": "nested-inner",
+                            "width": 70.0,
+                            "height": 70.0,
+                            "radius": 6.0,
+                            "clip": true,
+                            "child": {
+                                "type": "box",
+                                "id": "nested-leaf",
+                                "width": 70.0,
+                                "height": 70.0,
+                                "fill": { "type": "solid", "color": "#0284c7" }
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+    let page_b = json!({
+        "type": "page",
+        "id": "b",
+        "fill": { "type": "solid", "color": "#ffffff" },
+        "root": {
+            "type": "layer",
+            "children": [
+                // (a) Page B: [26..122, 22..118] (96x96, r=36, clip=true, stroke=4), child 88x88.
+                //     Midpoint: [18..106, 16..104] (88x88, r_p=28).
+                {
+                    "inset": { "top": 22.0, "right": 0.0, "bottom": 0.0, "left": 26.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "card",
+                        "width": 96.0,
+                        "height": 96.0,
+                        "radius": 36.0,
+                        "clip": true,
+                        "stroke": {
+                            "top": { "weight": 4.0, "color": "#111827" },
+                            "right": { "weight": 4.0, "color": "#111827" },
+                            "bottom": { "weight": 4.0, "color": "#111827" },
+                            "left": { "weight": 4.0, "color": "#111827" }
+                        },
+                        "child": {
+                            "type": "box",
+                            "id": "card-fill",
+                            "width": 88.0,
+                            "height": 88.0,
+                            "fill": { "type": "solid", "color": "#dc2626" }
+                        }
+                    }
+                },
+                {
+                    "inset": { "top": 40.0, "right": 0.0, "bottom": 0.0, "left": 290.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "contained-box",
+                        "width": 40.0,
+                        "height": 40.0,
+                        "fill": { "type": "solid", "color": "#7c3aed" }
+                    }
+                },
+                {
+                    "inset": { "top": 10.0, "right": 0.0, "bottom": 0.0, "left": 160.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "rect-crop-child",
+                        "width": 60.0,
+                        "height": 60.0,
+                        "fill": { "type": "solid", "color": "#16a34a" }
+                    }
+                },
+                {
+                    "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 10.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "toggle-card",
+                        "width": 100.0,
+                        "height": 100.0,
+                        "radius": 0.0,
+                        "clip": false,
+                        "child": {
+                            "type": "box",
+                            "id": "toggle-child",
+                            "width": 100.0,
+                            "height": 100.0,
+                            "fill": { "type": "solid", "color": "#f59e0b" }
+                        }
+                    }
+                },
+                tbl_card,
+                // (e) Page B: outer [360..470, 130..240] (110x110, r=46), inner [360..450, 130..220] (90x90, r=22).
+                //     Midpoint: outer [355..455, 120..220] (100x100, r=36), inner [355..435, 120..200] (80x80, r=14).
+                {
+                    "inset": { "top": 130.0, "right": 0.0, "bottom": 0.0, "left": 360.0 },
+                    "node": {
+                        "type": "box",
+                        "id": "nested-outer",
+                        "width": 110.0,
+                        "height": 110.0,
+                        "radius": 46.0,
+                        "clip": true,
+                        "child": {
+                            "type": "box",
+                            "id": "nested-inner",
+                            "width": 90.0,
+                            "height": 90.0,
+                            "radius": 22.0,
+                            "clip": true,
+                            "child": {
+                                "type": "box",
+                                "id": "nested-leaf",
+                                "width": 90.0,
+                                "height": 90.0,
+                                "fill": { "type": "solid", "color": "#0284c7" }
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    });
+    let spec = json!({
+        "defaultPageSize": { "width": 480.0, "height": 260.0 },
+        "themes": themes,
+        "defaultTheme": "light",
+        "pages": [page_a, page_b]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics());
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 1.0 },
+        })
+        .unwrap();
+
+    // Shift `rect-crop-child` +30pt on Page A so it sits at [160..220] inside the [130..190] clip box,
+    // and shift `card-fill` -4pt up/left on both pages so it overlaps the card's 4pt dark top stroke!
+    let from_state = FrameState {
+        overrides: vec![
+            TargetOverride {
+                transform: Some(Transform2D {
+                    translate_x: 30.0,
+                    ..Default::default()
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "rect-crop-child".to_owned(),
+                })
+            },
+            TargetOverride {
+                transform: Some(Transform2D {
+                    translate_x: -4.0,
+                    translate_y: -4.0,
+                    ..Default::default()
+                }),
+                ..ov(FrameTarget::Node {
+                    id: "card-fill".to_owned(),
+                })
+            },
+        ],
+        ..Default::default()
+    };
+    let to_state = FrameState {
+        overrides: vec![TargetOverride {
+            transform: Some(Transform2D {
+                translate_x: -4.0,
+                translate_y: -4.0,
+                ..Default::default()
+            }),
+            ..ov(FrameTarget::Node {
+                id: "card-fill".to_owned(),
+            })
+        }],
+        ..Default::default()
+    };
+
+    let f01 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.01, Some(from_state.clone()), Some(to_state.clone())),
+        )
+        .unwrap();
+    let f50 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.5, Some(from_state.clone()), Some(to_state.clone())),
+        )
+        .unwrap();
+    let f99 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &morph_spec(0.99, Some(from_state), Some(to_state)),
+        )
+        .unwrap();
+
+    for f in [&f01, &f50, &f99] {
+        assert_all_opaque(f);
+    }
+
+    // (a) Moving & resizing matched rounded stroked card:
+    //     Page A [10..90, 10..90] (r=20) -> Page B [26..122, 22..118] (r=36).
+    //     Midpoint [18..106, 16..104] (r_p=28, top-left center (46, 44)):
+    //     - Corner (22, 20) is inside card-fill [18..98, 16..96] AND inside Page A's resting r=20,
+    //       but strictly outside interpolated r_p=28 (dist=33.94 > 28) -> clipped pure white!
+    //     - Just inside r_p (32, 30) and interior (62, 60) are red `#dc2626`.
+    //     - Top stroke (62, 18) paints unclipped dark `#111827` ABOVE shifted child!
+    assert_eq!(px(&f01, 12, 12), [255, 255, 255, 255]);
+    assert_eq!(px(&f01, 100, 100), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 22, 20), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 32, 30), [220, 38, 38, 255]);
+    assert_eq!(px(&f50, 62, 60), [220, 38, 38, 255]);
+    assert_eq!(px(&f50, 62, 18), [17, 24, 39, 255]);
+    assert_eq!(px(&f99, 30, 26), [255, 255, 255, 255]);
+    assert_eq!(px(&f99, 105, 100), [220, 38, 38, 255]);
+
+    // (b) Contained one-sided clip promotes cleanly: midpoint [279..319, 34..74] is solid purple at all corners!
+    assert_eq!(px(&f50, 281, 36), [124, 58, 237, 255]);
+    assert_eq!(px(&f50, 317, 72), [124, 58, 237, 255]);
+
+    // (c1) One-sided rect-overlap crop ([130..190] -> [160..220] on child at [160..220]):
+    // At p=0.01: x=195 is still clipped to white (zero pop!);
+    // At p=0.5: clip expanded to [145..205] -> x=198 is green, x=212 is clipped white;
+    // At p=0.99: x=216 is green (zero edge trim)!
+    assert_eq!(px(&f01, 195, 40), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 198, 40), [22, 163, 74, 255]);
+    assert_eq!(px(&f50, 212, 40), [255, 255, 255, 255]);
+    assert_eq!(px(&f99, 216, 40), [22, 163, 74, 255]);
+
+    // (c2) Matched-box `clip: true (r=28) -> false` corner-only toggle on [10..110, 130..230]:
+    // At p=0.01 (r ~= 27.7): corner (12, 132) is clipped white!
+    assert_eq!(px(&f01, 12, 132), [255, 255, 255, 255]);
+    // At p=0.5 (r = 14): corner (12, 132) is STILL clipped white (dist=16.97 > 14),
+    // while (18, 138) is inside (dist=8.49 < 14) -> amber `#f59e0b`!
+    assert_eq!(px(&f50, 12, 132), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 18, 138), [245, 158, 11, 255]);
+    // At p=0.99 (r ~= 0.28): corner (12, 132) is unclipped amber `#f59e0b`!
+    assert_eq!(px(&f99, 12, 132), [245, 158, 11, 255]);
+
+    // (d) Matched Table (ViewTransition) inside matched Box(clip: true, r=20) at [140..260, 130..230]:
+    // Top-left corner (142, 132) outside r=20 stays pure white, interior (200, 150) is table blue!
+    assert_eq!(px(&f50, 142, 132), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 200, 150), [37, 99, 235, 255]);
+
+    // (e) Nested moving & resizing matched `clip: true` boxes at p=0.5:
+    //     outer [355..455, 120..220] (r=36), inner [355..435, 120..200] (r=14), leaf [355..435, 120..200].
+    //     - Top-left (363, 128) is strictly INSIDE inner (dist=8.49 < 14) but OUTSIDE outer (dist=39.6 > 36)
+    //       -> pure white (proves outer matched clip applies!).
+    //     - Bottom-right (433, 198) is strictly INSIDE outer (dist=19.8 < 36) but OUTSIDE inner (dist=16.97 > 14)
+    //       -> pure white (proves inner matched clip ALSO applies!).
+    //     - Interior (395, 160) and inner-corner (426, 191) are inside BOTH clips -> blue `#0284c7`!
+    assert_eq!(px(&f01, 355, 115), [255, 255, 255, 255]);
+    assert_eq!(px(&f01, 419, 179), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 363, 128), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 433, 198), [255, 255, 255, 255]);
+    assert_eq!(px(&f50, 395, 160), [2, 132, 199, 255]);
+    assert_eq!(px(&f50, 426, 191), [2, 132, 199, 255]);
+    assert_eq!(px(&f99, 370, 140), [255, 255, 255, 255]);
+    assert_eq!(px(&f99, 446, 216), [255, 255, 255, 255]);
+    assert_eq!(px(&f99, 405, 175), [2, 132, 199, 255]);
+}
+
+#[cfg(feature = "raster")]
+#[test]
+fn diagram_short_stub_z_elbow_trims_cleanly_across_pdf_static_reveal_and_morph_with_zero_pixel_jump()
+ {
+    let fonts = default_latin_fonts();
+    let images = ImageAssets::new();
+
+    // Two identical pages with a Z-elbow connector whose final horizontal leg (3pt) is shorter
+    // than its triangle arrowhead length (6pt at weight 1.0):
+    //   `src` right center: (50, 30)
+    //   `dst` left center:  (100, 90)
+    //   `bend: { type: "offset", value: 47.0 }` -> elbow x = 50 + 47 = 97 -> final horizontal stub
+    //   is (97, 90) -> (100, 90) = 3pt (< 6pt arrowhead trim)!
+    let make_page = |id: &str| {
+        json!({
+            "type": "page",
+            "id": id,
+            "fill": { "type": "solid", "color": "#ffffff" },
+            "root": {
+                "type": "diagram",
+                "id": "diag",
+                "child": {
+                    "type": "box",
+                    "width": 160.0,
+                    "height": 120.0,
+                    "child": {
+                        "type": "layer",
+                        "children": [
+                            {
+                                "inset": { "top": 15.0, "left": 10.0, "right": 0.0, "bottom": 0.0 },
+                                "node": {
+                                    "type": "box",
+                                    "anchor": "src",
+                                    "width": 40.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "#cbd5e1" }
+                                }
+                            },
+                            {
+                                "inset": { "top": 75.0, "left": 100.0, "right": 0.0, "bottom": 0.0 },
+                                "node": {
+                                    "type": "box",
+                                    "anchor": "dst",
+                                    "width": 40.0,
+                                    "height": 30.0,
+                                    "fill": { "type": "solid", "color": "#cbd5e1" }
+                                }
+                            }
+                        ]
+                    }
+                },
+                "connectors": [{
+                    "type": "edge",
+                    "from": { "anchor": "src", "side": "right" },
+                    "to": { "anchor": "dst", "side": "left" },
+                    "route": {
+                        "type": "elbow",
+                        "bend": { "type": "offset", "value": 47.0 }
+                    },
+                    "stroke": { "weight": 1.0, "color": "#dc2626" },
+                    "endArrow": "triangle"
+                }]
+            }
+        })
+    };
+
+    let spec = json!({
+        "defaultPageSize": { "width": 160.0, "height": 120.0 },
+        "themes": base_themes(),
+        "defaultTheme": "light",
+        "pages": [make_page("p1"), make_page("p2")]
+    });
+
+    let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+    assert!(!compiled.has_errors());
+    // PDF emission succeeds cleanly on the same trimmed geometry.
+    let pdf_bytes = compiled.emit_pdf().unwrap();
+    assert!(pdf_bytes.starts_with(b"%PDF-1.7"));
+
+    let mut sess = compiled
+        .raster_session(&RasterOptions {
+            size: RasterSize::Scale { scale: 2.0 },
+        })
+        .unwrap();
+    let resting = sess.render_frame(&p1(), None).unwrap();
+    let reveal_full = sess
+        .render_frame(
+            &p1(),
+            Some(&FrameState {
+                overrides: vec![TargetOverride {
+                    stroke_reveal: Some(stroke_rev(1.0)),
+                    ..ov(FrameTarget::DiagramConnector {
+                        id: "diag".to_owned(),
+                        index: 0,
+                    })
+                }],
+                ..FrameState::default()
+            }),
+        )
+        .unwrap();
+    let morph_001 = sess
+        .render_transition(
+            &p1(),
+            &p2(),
+            &TransitionSpec {
+                kind: TransitionKind::Morph {
+                    exclude: Vec::new(),
+                    pairs: Vec::new(),
+                },
+                progress: 0.001,
+                from_state: None,
+                to_state: None,
+            },
+        )
+        .unwrap();
+
+    // 1. Resting t=0 vs stroke_reveal=1.0 vs morph t=0.001 must have ZERO differing pixels.
+    let diff_reveal = resting
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(reveal_full.pixels().as_chunks::<4>().0.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(diff_reveal, 0, "resting vs reveal=1.0 differed");
+
+    let diff_morph = resting
+        .pixels()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(morph_001.pixels().as_chunks::<4>().0.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        diff_morph, 0,
+        "identical-page resting t=0 vs morph t=0.001 had {diff_morph} differing pixels"
+    );
+
+    // 2. Verify vertical shaft stops cleanly at y = 87pt (2*87 = 174px) rather than continuing
+    //    down into the 3pt elbow corner at y = 90pt (180px): at scale=2.0, x=97pt (194px),
+    //    the arrowhead base is at x=94pt (188px) with half-width 2.8pt (5.6px -> y in [87.2..92.8pt]
+    //    at x=94pt, tapering linearly to y=90pt at x=100pt, so at x=97pt the arrowhead spans only
+    //    y in [88.6..91.4pt] -> py in [177.2..182.8px]). At y=87.8pt (py=175px) on x=97pt (px=194px),
+    //    old single-vertex trimming drew red shaft right through (194, 176), whereas multi-segment
+    //    trimming ends at y=87pt (174px) leaving (194, 176) pure white!
+    assert_eq!(
+        px(&resting, 194, 176),
+        [255, 255, 255, 255],
+        "shaft must terminate at y=87pt (174px) and not protrude through (194, 176) into the arrowhead"
+    );
+    // Shaft above y=87pt (e.g. y=60pt -> py=120px) is solid red, and arrowhead body at (97, 90) -> (194, 180) is red.
+    assert!(px(&resting, 194, 120)[0] > 180 && px(&resting, 194, 120)[2] < 80);
+    assert!(px(&resting, 194, 180)[0] > 180 && px(&resting, 194, 180)[2] < 80);
+}
+
+#[cfg(all(feature = "raster", feature = "svg"))]
+#[test]
+fn svg_nested_clip_path_unions_cleanly_across_static_animated_embedded_doubly_nested_and_chained() {
+    use crate::test_support::image_fixtures::encode_base64;
+
+    let fonts = default_latin_fonts();
+
+    // 1. Single-nested `<clipPath>`: rect [0..60] U (<use href="#r2" clip-path="#inner"> = [20..80]) = [0..80].
+    let single_nested_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs>
+            <rect id="r2" x="20" y="0" width="60" height="100"/>
+            <clipPath id="inner"><rect x="20" y="0" width="60" height="100"/></clipPath>
+            <clipPath id="outer">
+                <rect x="0" y="0" width="60" height="100"/>
+                <use href="#r2" clip-path="url(#inner)"/>
+            </clipPath>
+        </defs>
+        <rect id="target" x="0" y="0" width="100" height="100" fill="#ff0000" clip-path="url(#outer)"/>
+    </svg>"##;
+
+    // 2. Embedded `<image href="data:image/svg+xml,...">` wrapping the single-nested SVG.
+    let single_b64 = encode_base64(single_nested_svg.as_bytes());
+    let embedded_nested_svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+            <g id="wrap"><image width="100" height="100" href="data:image/svg+xml;base64,{single_b64}"/></g>
+        </svg>"##
+    );
+
+    // 3. `usvg`-valid doubly-nested clip fixture:
+    //    `r3` ([20..80] clipped by `c3` [30..80] => [30..80]) referenced by `<use href="#r3" clip-path="#c2">`
+    //    (`c2` [25..75] => [30..75]), inside `c1` alongside `<rect x="0..40"/>` => union [0..75].
+    //    - x=15: c1 rect only
+    //    - x=35: DestinationOut overlap of [0..40] and [30..75] (catches Xor hole)
+    //    - x=45, x=70: SourceOver doubly-nested inner region [40..75] (catches hardcoded DestinationOut erasing inner buffer)
+    //    - x=78: clipped out by c2 ([25..75])
+    //    - x=90: outside everything
+    let doubly_nested_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs>
+            <clipPath id="c3"><rect x="30" y="0" width="50" height="100"/></clipPath>
+            <clipPath id="c2"><rect x="25" y="0" width="50" height="100"/></clipPath>
+            <rect id="r3" x="20" y="0" width="60" height="100" clip-path="url(#c3)"/>
+            <clipPath id="c1">
+                <rect x="0" y="0" width="40" height="100"/>
+                <use href="#r3" clip-path="url(#c2)"/>
+            </clipPath>
+        </defs>
+        <rect id="target" x="0" y="0" width="100" height="100" fill="#ff0000" clip-path="url(#c1)"/>
+    </svg>"##;
+
+    // 4. Chained `<clipPath id="child" clip-path="url(#parent)">`: [0..50] ∩ [20..80] = [20..50].
+    let chained_clip_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+        <defs>
+            <clipPath id="parent"><rect x="20" y="0" width="60" height="100"/></clipPath>
+            <clipPath id="child" clip-path="url(#parent)"><rect x="0" y="0" width="50" height="100"/></clipPath>
+        </defs>
+        <rect id="target" x="0" y="0" width="100" height="100" fill="#ff0000" clip-path="url(#child)"/>
+    </svg>"##;
+
+    let mut images = ImageAssets::new();
+    images.insert("single", single_nested_svg.as_bytes().to_vec());
+    images.insert("embedded", embedded_nested_svg.as_bytes().to_vec());
+    images.insert("doubly", doubly_nested_svg.as_bytes().to_vec());
+    images.insert("chained", chained_clip_svg.as_bytes().to_vec());
+
+    let render_svg = |key: &str, anim_elem: Option<&str>| -> RasterFrame {
+        let spec = json!({
+            "defaultPageSize": { "width": 100.0, "height": 100.0 },
+            "themes": base_themes(),
+            "defaultTheme": "light",
+            "pages": [{
+                "type": "page",
+                "id": "p1",
+                "fill": { "type": "solid", "color": "#ffffff" },
+                "root": {
+                    "type": "image",
+                    "id": "hero",
+                    "key": key,
+                    "fit": "fill"
+                }
+            }]
+        });
+        let compiled = compile(&spec.to_string(), &fonts, &images).unwrap();
+        assert!(!compiled.has_errors(), "SVG `{key}` had compile errors");
+        let mut sess = compiled
+            .raster_session(&RasterOptions {
+                size: RasterSize::Scale { scale: 1.0 },
+            })
+            .unwrap();
+        let state = anim_elem.map(|elem_id| FrameState {
+            overrides: vec![TargetOverride {
+                opacity: Some(0.99),
+                ..ov(FrameTarget::SvgElement {
+                    id: "hero".to_owned(),
+                    element_id: elem_id.to_owned(),
+                })
+            }],
+            ..FrameState::default()
+        });
+        sess.render_frame(&p1(), state.as_ref()).unwrap()
+    };
+
+    let assert_solid_red = |frame: &RasterFrame, x: u32, label: &str, animated: bool| {
+        let c = px(frame, x, 50);
+        if animated {
+            assert!(
+                c[0] >= 250 && c[1] <= 5 && c[2] <= 5 && c[3] == 255,
+                "{label} (animated) at x={x}: expected animated red, got {c:?}"
+            );
+        } else {
+            assert_eq!(
+                c,
+                [255, 0, 0, 255],
+                "{label} (static) at x={x}: expected solid red, got {c:?}"
+            );
+        }
+    };
+    let assert_white = |frame: &RasterFrame, x: u32, label: &str| {
+        assert_eq!(
+            px(frame, x, 50),
+            [255, 255, 255, 255],
+            "{label} at x={x}: expected clipped white"
+        );
+    };
+
+    // Single-nested (static & animated) and embedded sub-SVG (static & animated).
+    for (key, elem_id) in [("single", "target"), ("embedded", "wrap")] {
+        for (animated, anim_arg) in [(false, None), (true, Some(elem_id))] {
+            let f = render_svg(key, anim_arg);
+            assert_solid_red(&f, 10, key, animated);
+            assert_solid_red(&f, 40, key, animated);
+            assert_solid_red(&f, 70, key, animated);
+            assert_white(&f, 90, key);
+        }
+    }
+
+    // Doubly-nested clip (static & animated): both DestinationOut overlap (x=35) and SourceOver
+    // inner region (x=45, x=70) must render solid red, while x=78 and x=90 stay clipped white.
+    for (animated, anim_arg) in [(false, None), (true, Some("target"))] {
+        let f = render_svg("doubly", anim_arg);
+        assert_solid_red(&f, 15, "doubly", animated);
+        assert_solid_red(&f, 35, "doubly-overlap", animated);
+        assert_solid_red(&f, 45, "doubly-inner-45", animated);
+        assert_solid_red(&f, 70, "doubly-inner-70", animated);
+        assert_white(&f, 78, "doubly-clipped-by-c2");
+        assert_white(&f, 90, "doubly-outside");
+    }
+
+    // Chained clipPath intersection (static & animated): only [20..50] is red.
+    for (animated, anim_arg) in [(false, None), (true, Some("target"))] {
+        let f = render_svg("chained", anim_arg);
+        assert_white(&f, 10, "chained-left");
+        assert_solid_red(&f, 35, "chained-inside", animated);
+        assert_white(&f, 65, "chained-right");
+    }
 }

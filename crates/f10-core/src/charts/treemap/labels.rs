@@ -3,14 +3,14 @@
 
 use crate::charts::legend::ViewportDensity;
 use crate::charts::marks::Aabb;
-use crate::charts::multi_scenario_lines::cap_center_offsets;
 use crate::charts::scene::{
-    ChartError, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline, TextBoxMetrics,
-    chart_text_aabb, point_from_f64, pt_non_neg_from_f64,
+    ChartError, ChartNumericText, ChartPrimitive, ChartText, ChartTextAnchor, ChartTextBaseline,
+    NumericSlot, ResolvedChartLabelText, TextBoxMetrics, cap_center_offsets, chart_text_aabb,
+    point_from_f64, pt_non_neg_from_f64,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ChartTypographyScale, choose_contrasting_color};
-use crate::format::{ValueFormatSpec, format_number};
+use crate::format::{NumericSignMode, ValueFormatSpec};
 use crate::geometry::{Point, Pt, Rect};
 use crate::spec::{Rgba, TreemapLabelMode};
 use crate::text::{FontMeasurer, MeasuredText, MissingGlyph, TextMeasureStyle, WrappedLine};
@@ -78,6 +78,8 @@ pub(super) struct MeasuredCandidate {
     pub(super) top_offset: f64,
     pub(super) bottom_offset: f64,
     pub(super) tnum: bool,
+    #[cfg(any(feature = "raster", test))]
+    pub(super) numeric: Option<ChartNumericText>,
 }
 
 impl MeasuredCandidate {
@@ -91,7 +93,7 @@ impl MeasuredCandidate {
 pub(super) struct PreparedTileLabel {
     pub(super) name_lines: Vec<MeasuredCandidate>,
     pub(super) metric: Option<MeasuredCandidate>,
-    pub(super) metric_split: Option<(String, String)>,
+    pub(super) metric_split: Option<(ResolvedChartLabelText, ResolvedChartLabelText)>,
     pub(super) inline: Option<MeasuredCandidate>,
 }
 
@@ -102,7 +104,7 @@ pub(super) struct PreparedGroupHeader {
     pub(super) full: Option<MeasuredCandidate>,
     pub(super) name: MeasuredCandidate,
     pub(super) metric: Option<MeasuredCandidate>,
-    pub(super) metric_split: Option<(String, String)>,
+    pub(super) metric_split: Option<(ResolvedChartLabelText, ResolvedChartLabelText)>,
 }
 
 /// Fitted outside-top column group header (`1..=3` stacked lines) ready for bottom-aligned emission.
@@ -133,11 +135,11 @@ pub(super) struct PreparedGroupHeaders {
 }
 
 struct FormattedMetric {
-    combined: String,
-    split: Option<(String, String)>,
+    combined: ChartNumericText,
+    split: Option<(ResolvedChartLabelText, ResolvedChartLabelText)>,
 }
 
-/// Formats the optional metric string (and 2-line composite parts for `NameValueAndPercent`)
+/// Formats the optional metric provenance (and 2-line composite parts for `NameValueAndPercent`)
 /// for `(value, grand_total_share)` under `mode`.
 fn format_metric(
     value: f64,
@@ -148,31 +150,45 @@ fn format_metric(
 ) -> Result<Option<FormattedMetric>, ChartError> {
     match mode {
         TreemapLabelMode::None | TreemapLabelMode::Name => Ok(None),
-        TreemapLabelMode::NameAndPercent => {
-            let pct = match effective_pct_fmt {
-                Some(fmt) => fmt.format(grand_total_share)?,
-                None => format_number(grand_total_share, None)?,
-            };
-            Ok(Some(FormattedMetric {
-                combined: pct,
-                split: None,
-            }))
-        }
+        TreemapLabelMode::NameAndPercent => Ok(Some(FormattedMetric {
+            combined: ChartNumericText::bare(
+                grand_total_share,
+                effective_pct_fmt.cloned(),
+                NumericSignMode::Standard,
+            )?,
+            split: None,
+        })),
         TreemapLabelMode::NameAndValue => Ok(Some(FormattedMetric {
-            combined: format_number(value, value_fmt)?,
+            combined: ChartNumericText::bare(value, value_fmt.cloned(), NumericSignMode::Standard)?,
             split: None,
         })),
         TreemapLabelMode::NameValueAndPercent => {
-            let val = format_number(value, value_fmt)?;
-            let pct = match effective_pct_fmt {
-                Some(fmt) => fmt.format(grand_total_share)?,
-                None => format_number(grand_total_share, None)?,
-            };
-            let paren_pct = format!("({pct})");
-            let combined = format!("{val} {paren_pct}");
+            let val_slot = NumericSlot::new(value, value_fmt.cloned(), NumericSignMode::Standard)?;
+            let pct_slot = NumericSlot::new(
+                grand_total_share,
+                effective_pct_fmt.cloned(),
+                NumericSignMode::Standard,
+            )?;
+            let combined = ChartNumericText::pair(
+                String::new(),
+                val_slot.clone(),
+                " (".to_owned(),
+                pct_slot.clone(),
+                ")".to_owned(),
+            );
+            let val_resolved = ResolvedChartLabelText::from_numeric(ChartNumericText::Single {
+                prefix: String::new(),
+                slot: val_slot,
+                suffix: String::new(),
+            })?;
+            let pct_resolved = ResolvedChartLabelText::from_numeric(ChartNumericText::Single {
+                prefix: "(".to_owned(),
+                slot: pct_slot,
+                suffix: ")".to_owned(),
+            })?;
             Ok(Some(FormattedMetric {
                 combined,
-                split: Some((val, paren_pct)),
+                split: Some((val_resolved, pct_resolved)),
             }))
         }
     }
@@ -196,15 +212,21 @@ fn resolve_default_pct_fmt(
     }
 }
 
-fn candidate_from_measured(text: String, measured: &MeasuredText, tnum: bool) -> MeasuredCandidate {
+fn candidate_from_measured_resolved(
+    resolved: ResolvedChartLabelText,
+    measured: &MeasuredText,
+    tnum: bool,
+) -> MeasuredCandidate {
     let metrics = TextBoxMetrics::from_measured(measured);
     let (top_offset, bottom_offset) = cap_center_offsets(metrics);
     MeasuredCandidate {
-        text,
+        text: resolved.text,
         metrics,
         top_offset,
         bottom_offset,
         tnum,
+        #[cfg(any(feature = "raster", test))]
+        numeric: resolved.numeric,
     }
 }
 
@@ -217,17 +239,19 @@ fn candidate_from_wrapped_line(line: WrappedLine, tnum: bool) -> MeasuredCandida
         top_offset,
         bottom_offset,
         tnum,
+        #[cfg(any(feature = "raster", test))]
+        numeric: None,
     }
 }
 
 fn measure_candidate(
-    text: String,
+    resolved: ResolvedChartLabelText,
     style: &TextMeasureStyle<'_>,
     fonts: &dyn FontMeasurer,
     missing_glyphs: &mut Vec<MissingGlyph>,
 ) -> MeasuredCandidate {
-    let measured = fonts.measure_text(&text, style);
-    let cand = candidate_from_measured(text, &measured, style.tnum);
+    let measured = fonts.measure_text(&resolved.text, style);
+    let cand = candidate_from_measured_resolved(resolved, &measured, style.tnum);
     missing_glyphs.extend(measured.missing_glyphs);
     cand
 }
@@ -299,7 +323,14 @@ pub(super) fn premeasure_tile_labels(
     for &(label, value, grand_share) in items {
         let name_lines: Vec<MeasuredCandidate> = label
             .split('\n')
-            .map(|line| measure_candidate(line.to_owned(), &name_style, env.fonts, missing_glyphs))
+            .map(|line| {
+                measure_candidate(
+                    ResolvedChartLabelText::plain(line.to_owned()),
+                    &name_style,
+                    env.fonts,
+                    missing_glyphs,
+                )
+            })
             .collect();
         let has_explicit_newline = label.contains('\n');
         let formatted_metric =
@@ -309,16 +340,19 @@ pub(super) fn premeasure_tile_labels(
                 let inline_cand = if has_explicit_newline {
                     None
                 } else {
-                    let inline_str = format!("{label} {}", m.combined);
+                    let inline_resolved = ResolvedChartLabelText::from_numeric(
+                        m.combined.with_prefix(&format!("{label} ")),
+                    )?;
                     Some(measure_candidate(
-                        inline_str,
+                        inline_resolved,
                         &inline_style,
                         env.fonts,
                         missing_glyphs,
                     ))
                 };
+                let metric_resolved = ResolvedChartLabelText::from_numeric(m.combined)?;
                 let metric_cand =
-                    measure_candidate(m.combined, &metric_style, env.fonts, missing_glyphs);
+                    measure_candidate(metric_resolved, &metric_style, env.fonts, missing_glyphs);
                 (Some(metric_cand), m.split, inline_cand)
             }
             None => (None, None, None),
@@ -378,20 +412,25 @@ pub(super) fn premeasure_group_headers(
             format_metric(group_sum, group_share, mode, env.value_fmt, effective_pct)?;
         let (full, metric, metric_split) = match formatted_metric {
             Some(m) => {
-                let full_cand = measure_candidate(
-                    format!("{label} {}", m.combined),
-                    &full_style,
-                    env.fonts,
-                    missing_glyphs,
-                );
+                let full_resolved = ResolvedChartLabelText::from_numeric(
+                    m.combined.with_prefix(&format!("{label} ")),
+                )?;
+                let full_cand =
+                    measure_candidate(full_resolved, &full_style, env.fonts, missing_glyphs);
                 max_line_h = max_line_h.max(full_cand.line_height());
+                let metric_resolved = ResolvedChartLabelText::from_numeric(m.combined)?;
                 let metric_cand =
-                    measure_candidate(m.combined, &full_style, env.fonts, missing_glyphs);
+                    measure_candidate(metric_resolved, &full_style, env.fonts, missing_glyphs);
                 (Some(full_cand), Some(metric_cand), m.split)
             }
             None => (None, None, None),
         };
-        let name = measure_candidate(label.to_owned(), &name_style, env.fonts, missing_glyphs);
+        let name = measure_candidate(
+            ResolvedChartLabelText::plain(label.to_owned()),
+            &name_style,
+            env.fonts,
+            missing_glyphs,
+        );
         max_line_h = max_line_h.max(name.line_height());
         headers.push(Some(PreparedGroupHeader {
             target: ChartTarget::TreemapGroup { group_index },
@@ -423,9 +462,13 @@ pub(super) fn premeasure_column_group_totals(
     };
     let mut out = Vec::with_capacity(group_sums.len());
     for &sum in group_sums {
-        let formatted = format_number(sum, env.value_fmt)?;
+        let resolved = ResolvedChartLabelText::from_numeric(ChartNumericText::bare(
+            sum,
+            env.value_fmt.cloned(),
+            NumericSignMode::Standard,
+        )?)?;
         out.push(measure_candidate(
-            formatted,
+            resolved,
             &total_style,
             env.fonts,
             missing_glyphs,
@@ -468,6 +511,8 @@ struct PlacedTileLine<'a> {
     text: &'a str,
     position: Point,
     kind: TileLineKind,
+    #[cfg(any(feature = "raster", test))]
+    numeric: Option<&'a ChartNumericText>,
 }
 
 fn candidate_fits_right(
@@ -520,6 +565,8 @@ fn try_place_tile_lines<'a>(
             text: cand.text.as_str(),
             position: pos,
             kind: TileLineKind::Name,
+            #[cfg(any(feature = "raster", test))]
+            numeric: cand.numeric.as_ref(),
         });
     }
 
@@ -549,6 +596,8 @@ fn try_place_tile_lines<'a>(
             text: cand.text.as_str(),
             position: pos,
             kind: TileLineKind::Metric,
+            #[cfg(any(feature = "raster", test))]
+            numeric: cand.numeric.as_ref(),
         });
     }
 
@@ -578,6 +627,8 @@ fn emit_placed_tile_lines(
             italic: false,
             tnum,
             color: ink,
+            #[cfg(any(feature = "raster", test))]
+            numeric: line.numeric.cloned().map(Box::new),
         }));
     }
     ChartPrimitive::push_tagged(
@@ -685,13 +736,13 @@ pub(super) fn try_emit_tile_label(
         let metric_block: Option<TileBlock<'_>> =
             if candidate_fits_right(x, inner_top, inner_right, metric)? {
                 Some(TileBlock::Single(metric))
-            } else if let Some((val_str, pct_str)) = prepared.metric_split.as_ref() {
+            } else if let Some((val_resolved, pct_resolved)) = prepared.metric_split.as_ref() {
                 let metric_style = tile_metric_style(family_refs, typo);
-                let val_m = fonts.measure_text(val_str, &metric_style);
-                let pct_m = fonts.measure_text(pct_str, &metric_style);
+                let val_m = fonts.measure_text(&val_resolved.text, &metric_style);
+                let pct_m = fonts.measure_text(&pct_resolved.text, &metric_style);
                 Some(TileBlock::Multi(vec![
-                    candidate_from_measured(val_str.clone(), &val_m, true),
-                    candidate_from_measured(pct_str.clone(), &pct_m, true),
+                    candidate_from_measured_resolved(val_resolved.clone(), &val_m, true),
+                    candidate_from_measured_resolved(pct_resolved.clone(), &pct_m, true),
                 ]))
             } else {
                 None
@@ -735,6 +786,8 @@ pub(super) fn try_emit_tile_label(
                     italic: false,
                     tnum: true,
                     color: ink,
+                    #[cfg(any(feature = "raster", test))]
+                    numeric: inline.numeric.clone().map(Box::new),
                 }),
             ));
             return Ok(TreemapLabelOutcome::Full);
@@ -837,6 +890,8 @@ pub(super) fn try_emit_group_header(
                     italic: false,
                     tnum: cand.tnum,
                     color: ink,
+                    #[cfg(any(feature = "raster", test))]
+                    numeric: cand.numeric.clone().map(Box::new),
                 }),
             ));
             return Ok(outcome);
@@ -987,11 +1042,13 @@ pub(super) fn fit_column_group_header(
         }
 
         // Tier 1b fallback: 1-line label + 2-line `val` / `(pct)` split (total 3 lines).
-        if name_fits_single && let Some((val_str, pct_str)) = prepared.metric_split.as_ref() {
-            let val_m = env.fonts.measure_text(val_str, &metric_style);
-            let pct_m = env.fonts.measure_text(pct_str, &metric_style);
-            let val_cand = candidate_from_measured(val_str.clone(), &val_m, true);
-            let pct_cand = candidate_from_measured(pct_str.clone(), &pct_m, true);
+        if name_fits_single
+            && let Some((val_resolved, pct_resolved)) = prepared.metric_split.as_ref()
+        {
+            let val_m = env.fonts.measure_text(&val_resolved.text, &metric_style);
+            let pct_m = env.fonts.measure_text(&pct_resolved.text, &metric_style);
+            let val_cand = candidate_from_measured_resolved(val_resolved.clone(), &val_m, true);
+            let pct_cand = candidate_from_measured_resolved(pct_resolved.clone(), &pct_m, true);
             if column_candidate_fits_width(col_x, col_w, &val_cand)?
                 && column_candidate_fits_width(col_x, col_w, &pct_cand)?
             {
@@ -1064,6 +1121,8 @@ pub(super) fn emit_column_group_header(
             italic: false,
             tnum: line.cand.tnum,
             color: theme.label_color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: line.cand.numeric.clone().map(Box::new),
         }));
     }
     ChartPrimitive::push_tagged(
@@ -1103,6 +1162,8 @@ pub(super) fn emit_column_group_total(
             italic: false,
             tnum: true,
             color: theme.label_color,
+            #[cfg(any(feature = "raster", test))]
+            numeric: cand.numeric.clone().map(Box::new),
         }),
     ));
     Ok(())

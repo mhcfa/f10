@@ -37,6 +37,19 @@ pub enum ChartPart {
     Backdrop,
 }
 
+/// Canonical camelCase mark kind across Cartesian and XY chart overlay marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartMarkKind {
+    ReferenceLine,
+    CategoryLine,
+    Band,
+    PointMarker,
+    Callout,
+    GrowthArrow,
+    LineOverlay,
+}
+
 /// Geometric animation origin for data shapes and chart baselines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChartGeometryAnchor {

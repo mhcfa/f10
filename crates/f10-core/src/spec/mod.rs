@@ -40,6 +40,7 @@ pub(crate) use chart::{
 };
 pub(crate) use color::{
     ColorSpec, FillSpec, GradientPointSpec, GradientStopSpec, Rgba, parse_hex_rgba,
+    srgb_relative_luminance,
 };
 pub(crate) use id::{
     AnchorId, AssetKey, ColorId, ElementId, FontRoleId, PageId, SpanId, TableStyleId, TextStyleId,

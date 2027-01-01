@@ -4,10 +4,10 @@
 
 use crate::charts::marks::{Aabb, Segment2D, SeriesObstacles};
 use crate::charts::multi_scenario_lines::series::clip_segment_to_value_slab;
-use crate::charts::scales::{LinearScale, normalize_f64_zero};
+use crate::charts::scales::LinearScale;
 use crate::charts::scene::{ChartError, ChartPrimitive, ChartStroke, PathCommand, pt_from_f64};
 use crate::charts::xy::lines::clip_segment_2d;
-use crate::geometry::{Point, Pt};
+use crate::geometry::{Point, Pt, normalize_f64_zero};
 
 const OBSTACLE_FLATNESS_PT: f64 = 0.75;
 const OBSTACLE_MAX_DEPTH: u8 = 4;

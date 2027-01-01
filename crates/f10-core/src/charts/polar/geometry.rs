@@ -9,7 +9,7 @@ use crate::charts::scene::{
 use crate::spec::Rgba;
 
 const CARDINAL_EPS: f64 = 1e-12;
-const ARC_ANGLE_EPS: f64 = 1e-12;
+pub(super) const ARC_ANGLE_EPS: f64 = 1e-12;
 const CIRCLE_CLEAR_EPS: f64 = 1e-6;
 const CIRCLE_CONTAIN_EPS: f64 = 1e-9;
 
@@ -30,32 +30,39 @@ pub(super) fn unit_circle_cos_sin(theta: f64) -> (f64, f64) {
 }
 
 /// Evaluates `(cx + r * cos(theta), cy + r * sin(theta))` with snapped cardinal accuracy.
-pub(super) fn circle_point(cx: f64, cy: f64, r: f64, theta: f64) -> (f64, f64) {
+pub(crate) fn circle_point(cx: f64, cy: f64, r: f64, theta: f64) -> (f64, f64) {
     let (c, s) = unit_circle_cos_sin(theta);
     (cx + r * c, cy + r * s)
 }
 
 /// Maps vector `(dx, dy)` in top-left screen coordinates (`+x` right, `+y` down) to a clockwise
 /// angle from 12 o'clock in `[0.0, 2 * PI)`.
-pub(super) fn cw_angle_from_vec(dx: f64, dy: f64) -> f64 {
+pub(crate) fn cw_angle_from_vec(dx: f64, dy: f64) -> f64 {
     let raw = (dy.atan2(dx) + FRAC_PI_2).rem_euclid(TAU);
     if raw >= TAU || raw == 0.0 { 0.0 } else { raw }
 }
 
-/// Appends quadrant-split `PathCommand::CubicTo` segments approximating the circular arc from
-/// `a0` to `a1` (CW when `a1 > a0`, CCW when `a1 < a0`) of radius `r` centered at `(cx, cy)`.
+/// Emits quadrant-split cubic Bézier segments `(ctrl1, ctrl2, to)` approximating the circular arc
+/// from `a0` to `a1` (CW when `a1 > a0`, CCW when `a1 < a0`) of radius `r` centered at `(cx, cy)`.
 ///
 /// Every split at strict interior multiples of `PI / 2` guarantees radial error `< 0.03%` and keeps
 /// every cubic control point strictly inside `[cx - r, cx + r] x [cy - r, cy + r]`.
-pub(super) fn push_quadrant_split_arc(
-    commands: &mut Vec<PathCommand>,
+pub(crate) fn for_each_quadrant_split_arc_cubic<E>(
     cx: f64,
     cy: f64,
     r: f64,
     a0: f64,
     a1: f64,
-) -> Result<(), ChartError> {
-    if (a1 - a0).abs() <= ARC_ANGLE_EPS || r <= 0.0 {
+    mut emit: impl FnMut((f64, f64), (f64, f64), (f64, f64)) -> Result<(), E>,
+) -> Result<(), E> {
+    if !cx.is_finite()
+        || !cy.is_finite()
+        || !r.is_finite()
+        || !a0.is_finite()
+        || !a1.is_finite()
+        || r <= 0.0
+        || (a1 - a0).abs() <= ARC_ANGLE_EPS
+    {
         return Ok(());
     }
 
@@ -107,14 +114,30 @@ pub(super) fn push_quadrant_split_arc(
         let c1y = (p0y + r * alpha * c0).clamp(min_y, max_y);
         let c2x = (p3x + r * alpha * s1).clamp(min_x, max_x);
         let c2y = (p3y - r * alpha * c1).clamp(min_y, max_y);
-        commands.push(PathCommand::CubicTo {
-            ctrl1: point_from_f64("polar_arc.ctrl1", c1x, c1y)?,
-            ctrl2: point_from_f64("polar_arc.ctrl2", c2x, c2y)?,
-            to: point_from_f64("polar_arc.to", p3x, p3y)?,
-        });
+        emit((c1x, c1y), (c2x, c2y), (p3x, p3y))?;
     }
 
     Ok(())
+}
+
+/// Appends quadrant-split `PathCommand::CubicTo` segments approximating the circular arc from
+/// `a0` to `a1` (CW when `a1 > a0`, CCW when `a1 < a0`) of radius `r` centered at `(cx, cy)`.
+pub(super) fn push_quadrant_split_arc(
+    commands: &mut Vec<PathCommand>,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    a0: f64,
+    a1: f64,
+) -> Result<(), ChartError> {
+    for_each_quadrant_split_arc_cubic(cx, cy, r, a0, a1, |c1, c2, p3| {
+        commands.push(PathCommand::CubicTo {
+            ctrl1: point_from_f64("polar_arc.ctrl1", c1.0, c1.1)?,
+            ctrl2: point_from_f64("polar_arc.ctrl2", c2.0, c2.1)?,
+            to: point_from_f64("polar_arc.to", p3.0, p3.1)?,
+        });
+        Ok(())
+    })
 }
 
 /// Whether a polar chart renders a single 100% slice (no radial seam) or multiple wedges.

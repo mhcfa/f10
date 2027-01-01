@@ -9,11 +9,12 @@ use crate::charts::{
     ChartPrimitive, ChartScene, ChartStroke, ChartText, ChartTextAnchor, PathCommand,
 };
 use crate::compiler::bind::BoundStrokeSide;
-use crate::compiler::emit::common::{SharedTextShaper, clamp_radius};
+use crate::compiler::emit::common::{KAPPA, SharedTextShaper, clamp_radius};
 use crate::compiler::emit::pptx::context::{SlideContext, ValidatedFontMap};
 use crate::compiler::emit::pptx::style::{
-    CustomGeomFill, EmuPathCmd, StrokeAlign, resolve_paragraph_run_fonts, write_cust_geom,
-    write_emu_xfrm, write_ln, write_no_ln, write_rect_or_round_rect_geom, write_solid_fill,
+    CustomGeomFill, EmuPathCmd, StrokeAlign, XfrmFlip, resolve_paragraph_run_fonts,
+    write_cust_geom, write_emu_xfrm, write_ln, write_no_ln, write_rect_or_round_rect_geom,
+    write_solid_fill,
 };
 use crate::compiler::emit::pptx::text::{ChartTextRunStyle, write_chart_text_body};
 use crate::compiler::emit::pptx::units::Emu;
@@ -419,6 +420,60 @@ where
     Ok(())
 }
 
+fn build_rect_shape<'a>(
+    origin: ChartOrigin,
+    bounds: Aabb,
+    radius: f32,
+    fill: Option<Rgba>,
+    stroke: Option<ValidatedChartStroke>,
+) -> Result<LoweredChartShape<'a>, F10Error> {
+    let final_w = (bounds.right - bounds.left) as f32;
+    let final_h = (bounds.bottom - bounds.top) as f32;
+    let x_emu = Emu::from_pt_f64("chart rect x", origin.ox + bounds.left)?.get();
+    let y_emu = Emu::from_pt_f64("chart rect y", origin.oy + bounds.top)?.get();
+    let right_emu = Emu::from_pt_f64("chart rect right", origin.ox + bounds.right)?.get();
+    let bottom_emu = Emu::from_pt_f64("chart rect bottom", origin.oy + bounds.bottom)?.get();
+    let cx = Emu::from_raw_non_negative(
+        "chart rect cx",
+        right_emu
+            .checked_sub(x_emu)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("chart rect width overflow for node {}", origin.node_id),
+            })?
+            .max(0),
+    )?
+    .get();
+    let cy = Emu::from_raw_non_negative(
+        "chart rect cy",
+        bottom_emu
+            .checked_sub(y_emu)
+            .ok_or_else(|| F10Error::PptxEmitFailed {
+                reason: format!("chart rect height overflow for node {}", origin.node_id),
+            })?
+            .max(0),
+    )?
+    .get();
+
+    let clamped_radius = clamp_radius(radius, final_w, final_h);
+    let outer_bounds =
+        EmuBounds::from_origin_extent(x_emu, y_emu, cx, cy)?.expand_by_half_stroke(stroke)?;
+
+    Ok(LoweredChartShape {
+        outer_bounds,
+        kind: LoweredChartShapeKind::Rect {
+            x: x_emu,
+            y: y_emu,
+            cx,
+            cy,
+            clamped_radius,
+            final_w,
+            final_h,
+            fill,
+            stroke,
+        },
+    })
+}
+
 fn lower_rect(
     origin: ChartOrigin,
     rect: Rect,
@@ -461,53 +516,56 @@ fn lower_rect(
         }
     }
 
-    let final_w = right - left;
-    let final_h = bottom - top;
-    let x_emu = Emu::from_pt_f64("chart rect x", origin.ox + left)?.get();
-    let y_emu = Emu::from_pt_f64("chart rect y", origin.oy + top)?.get();
-    let right_emu = Emu::from_pt_f64("chart rect right", origin.ox + right)?.get();
-    let bottom_emu = Emu::from_pt_f64("chart rect bottom", origin.oy + bottom)?.get();
-    let cx = Emu::from_raw_non_negative(
-        "chart rect cx",
-        right_emu
-            .checked_sub(x_emu)
-            .ok_or_else(|| F10Error::PptxEmitFailed {
-                reason: format!("chart rect width overflow for node {}", origin.node_id),
-            })?
-            .max(0),
-    )?
-    .get();
-    let cy = Emu::from_raw_non_negative(
-        "chart rect cy",
-        bottom_emu
-            .checked_sub(y_emu)
-            .ok_or_else(|| F10Error::PptxEmitFailed {
-                reason: format!("chart rect height overflow for node {}", origin.node_id),
-            })?
-            .max(0),
-    )?
-    .get();
+    let clipped_bounds = Aabb {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let was_clipped = left > x || top > y || right < x + w || bottom < y + h;
+    if was_clipped
+        && validated_stroke.is_some()
+        && let Some(clip) = active_clip
+    {
+        let r_eff = f64::from(clamp_radius(r as f32, w as f32, h as f32));
+        if r_eff > 0.0 {
+            let rounded = rounded_rect_subpath(x, y, w, h, r_eff);
+            let pts = flatten_subpath(&rounded);
+            return emit_clipped_closed_contours(
+                origin,
+                &[(&pts, true)],
+                fill,
+                validated_stroke,
+                clip,
+                out,
+            );
+        }
 
-    let final_w_f32 = final_w as f32;
-    let final_h_f32 = final_h as f32;
-    let clamped_radius = clamp_radius(r as f32, final_w_f32, final_h_f32);
-    let outer_bounds = EmuBounds::from_origin_extent(x_emu, y_emu, cx, cy)?
-        .expand_by_half_stroke(validated_stroke)?;
+        if fill.is_some() {
+            out.push(build_rect_shape(origin, clipped_bounds, 0.0, fill, None)?);
+        }
 
-    out.push(LoweredChartShape {
-        outer_bounds,
-        kind: LoweredChartShapeKind::Rect {
-            x: x_emu,
-            y: y_emu,
-            cx,
-            cy,
-            clamped_radius,
-            final_w: final_w_f32,
-            final_h: final_h_f32,
-            fill,
-            stroke: validated_stroke,
-        },
-    });
+        let perimeter = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        let run_subpaths: Vec<Subpath> = clip_polyline_segments(&perimeter, true, clip)
+            .into_iter()
+            .map(|run| polyline_to_subpath(&run))
+            .collect();
+        if !run_subpaths.is_empty()
+            && let Some(stroke_shape) =
+                build_custom_geom_shape(origin, &run_subpaths, None, validated_stroke)?
+        {
+            out.push(stroke_shape);
+        }
+        return Ok(());
+    }
+
+    out.push(build_rect_shape(
+        origin,
+        clipped_bounds,
+        r as f32,
+        fill,
+        validated_stroke,
+    )?);
     Ok(())
 }
 
@@ -696,14 +754,7 @@ fn lower_circle(
         let theta = (2.0 * PI * (k as f64)) / (CIRCLE_CLIP_SEGMENTS as f64);
         poly.push((cx + r * theta.cos(), cy + r * theta.sin()));
     }
-    let Some(clipped) = clip_polygon_sutherland_hodgman(&poly, clip) else {
-        return Ok(());
-    };
-    let subpath = polygon_to_subpath(&clipped);
-    if let Some(shape) = build_custom_geom_shape(origin, &[subpath], fill, validated_stroke)? {
-        out.push(shape);
-    }
-    Ok(())
+    emit_clipped_closed_contours(origin, &[(&poly, true)], fill, validated_stroke, clip, out)
 }
 
 fn lower_polygon(
@@ -728,21 +779,24 @@ fn lower_polygon(
         return Ok(());
     }
 
-    let final_pts = match active_clip {
-        None => pts,
-        Some(clip) => {
-            let Some(clipped) = clip_polygon_sutherland_hodgman(&pts, clip) else {
-                return Ok(());
-            };
-            clipped
-        }
+    let fully_inside = match active_clip {
+        None => true,
+        Some(clip) => pts
+            .iter()
+            .all(|&(x, y)| x >= clip.left && x <= clip.right && y >= clip.top && y <= clip.bottom),
     };
-
-    let subpath = polygon_to_subpath(&final_pts);
-    if let Some(shape) = build_custom_geom_shape(origin, &[subpath], fill, validated_stroke)? {
-        out.push(shape);
+    if fully_inside {
+        let subpath = polygon_to_subpath(&pts);
+        if let Some(shape) = build_custom_geom_shape(origin, &[subpath], fill, validated_stroke)? {
+            out.push(shape);
+        }
+        return Ok(());
     }
-    Ok(())
+
+    let Some(clip) = active_clip else {
+        return Ok(());
+    };
+    emit_clipped_closed_contours(origin, &[(&pts, true)], fill, validated_stroke, clip, out)
 }
 
 fn lower_path(
@@ -805,69 +859,144 @@ fn lower_path(
         .map(|sp| (flatten_subpath(sp), sp.closed))
         .collect();
 
-    if fill.is_none() {
-        let Some(stroke_val) = validated_stroke else {
-            return Ok(());
-        };
-        let mut run_subpaths = Vec::new();
-        for (pts, closed) in &flattened {
-            for run in clip_polyline_segments(pts, *closed, clip) {
-                run_subpaths.push(polyline_to_subpath(&run));
+    let all_flattened_inside = flattened.iter().all(|(pts, _)| {
+        pts.iter()
+            .all(|&(x, y)| x >= clip.left && x <= clip.right && y >= clip.top && y <= clip.bottom)
+    });
+    if all_flattened_inside {
+        let all_open = flattened.iter().all(|(_, closed)| !*closed);
+        if fill.is_none() && all_open {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for (pts, _) in &flattened {
+                for &(x, y) in pts {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+            if !min_x.is_finite() || ((max_x - min_x) <= GEOM_EPS && (max_y - min_y) <= GEOM_EPS) {
+                return Ok(());
             }
         }
-        if !run_subpaths.is_empty()
+        let flat_subpaths: Vec<Subpath> = flattened
+            .iter()
+            .filter(|(pts, _)| pts.len() >= 2)
+            .map(|(pts, closed)| {
+                if *closed {
+                    polygon_to_subpath(pts)
+                } else {
+                    polyline_to_subpath(pts)
+                }
+            })
+            .collect();
+        if !flat_subpaths.is_empty()
             && let Some(shape) =
-                build_custom_geom_shape(origin, &run_subpaths, None, Some(stroke_val))?
+                build_custom_geom_shape(origin, &flat_subpaths, fill, validated_stroke)?
         {
             out.push(shape);
         }
         return Ok(());
     }
 
-    let has_open_subpath = flattened.iter().any(|(_, closed)| !*closed);
-    if !has_open_subpath || validated_stroke.is_none() {
+    let contour_refs: Vec<(&[(f64, f64)], bool)> = flattened
+        .iter()
+        .map(|(pts, closed)| (pts.as_slice(), *closed))
+        .collect();
+    emit_clipped_closed_contours(origin, &contour_refs, fill, validated_stroke, clip, out)
+}
+
+/// Emits a borderless Sutherland–Hodgman clipped fill `<p:sp>` (when `fill.is_some()`) followed
+/// by an open Liang–Barsky clipped stroke `<p:sp>` (when `validated_stroke.is_some()`) so
+/// `ClipRect` cut edges are never stroked.
+fn emit_clipped_closed_contours<'a>(
+    origin: ChartOrigin,
+    contours: &[(&[(f64, f64)], bool)],
+    fill: Option<Rgba>,
+    validated_stroke: Option<ValidatedChartStroke>,
+    clip: Aabb,
+    out: &mut Vec<LoweredChartShape<'a>>,
+) -> Result<(), F10Error> {
+    if fill.is_some() {
         let mut poly_subpaths = Vec::new();
-        for (pts, _) in &flattened {
+        for &(pts, _closed) in contours {
             if let Some(clipped) = clip_polygon_sutherland_hodgman(pts, clip) {
                 poly_subpaths.push(polygon_to_subpath(&clipped));
             }
         }
         if !poly_subpaths.is_empty()
-            && let Some(shape) =
-                build_custom_geom_shape(origin, &poly_subpaths, fill, validated_stroke)?
+            && let Some(fill_shape) = build_custom_geom_shape(origin, &poly_subpaths, fill, None)?
         {
-            out.push(shape);
+            out.push(fill_shape);
         }
-        return Ok(());
     }
 
-    // `fill.is_some()`, `stroke.is_some()`, and at least one open subpath:
-    // emit clipped fill shape first (`stroke: None`), then polyline-clipped stroke shape (`fill: None`).
-    let mut poly_subpaths = Vec::new();
-    for (pts, _) in &flattened {
-        if let Some(clipped) = clip_polygon_sutherland_hodgman(pts, clip) {
-            poly_subpaths.push(polygon_to_subpath(&clipped));
+    if validated_stroke.is_some() {
+        let mut run_subpaths = Vec::new();
+        for &(pts, closed) in contours {
+            for run in clip_polyline_segments(pts, closed, clip) {
+                run_subpaths.push(polyline_to_subpath(&run));
+            }
         }
-    }
-    if !poly_subpaths.is_empty()
-        && let Some(fill_shape) = build_custom_geom_shape(origin, &poly_subpaths, fill, None)?
-    {
-        out.push(fill_shape);
+        if !run_subpaths.is_empty()
+            && let Some(stroke_shape) =
+                build_custom_geom_shape(origin, &run_subpaths, None, validated_stroke)?
+        {
+            out.push(stroke_shape);
+        }
     }
 
-    let mut run_subpaths = Vec::new();
-    for (pts, closed) in &flattened {
-        for run in clip_polyline_segments(pts, *closed, clip) {
-            run_subpaths.push(polyline_to_subpath(&run));
-        }
-    }
-    if !run_subpaths.is_empty()
-        && let Some(stroke_shape) =
-            build_custom_geom_shape(origin, &run_subpaths, None, validated_stroke)?
-    {
-        out.push(stroke_shape);
-    }
     Ok(())
+}
+
+/// Builds an unclipped closed rounded-rectangle `Subpath` using exact `KAPPA` cubic corner arcs.
+fn rounded_rect_subpath(x: f64, y: f64, w: f64, h: f64, r: f64) -> Subpath {
+    let x0 = x;
+    let y0 = y;
+    let x1 = x + w;
+    let y1 = y + h;
+    let k = r * f64::from(KAPPA);
+    let mut segments = Vec::with_capacity(8);
+    if x1 - r > x0 + r {
+        segments.push(PathSeg::Line((x1 - r, y0)));
+    }
+    segments.push(PathSeg::Cubic {
+        ctrl1: (x1 - r + k, y0),
+        ctrl2: (x1, y0 + r - k),
+        to: (x1, y0 + r),
+    });
+    if y1 - r > y0 + r {
+        segments.push(PathSeg::Line((x1, y1 - r)));
+    }
+    segments.push(PathSeg::Cubic {
+        ctrl1: (x1, y1 - r + k),
+        ctrl2: (x1 - r + k, y1),
+        to: (x1 - r, y1),
+    });
+    if x1 - r > x0 + r {
+        segments.push(PathSeg::Line((x0 + r, y1)));
+    }
+    segments.push(PathSeg::Cubic {
+        ctrl1: (x0 + r - k, y1),
+        ctrl2: (x0, y1 - r + k),
+        to: (x0, y1 - r),
+    });
+    if y1 - r > y0 + r {
+        segments.push(PathSeg::Line((x0, y0 + r)));
+    }
+    segments.push(PathSeg::Cubic {
+        ctrl1: (x0, y0 + r - k),
+        ctrl2: (x0 + r - k, y0),
+        to: (x0 + r, y0),
+    });
+    Subpath {
+        start: (x0 + r, y0),
+        segments,
+        closed: true,
+    }
 }
 
 fn lower_text<'a, 'sc, 'out>(
@@ -1062,7 +1191,7 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *cx, *cy, false, false)?;
+                    write_emu_xfrm(w, *x, *y, *cx, *cy, XfrmFlip::NONE)?;
                     write_rect_or_round_rect_geom(w, *clamped_radius, *final_w, *final_h)?;
                     write_optional_solid_fill(w, *fill, inherited_opacity)?;
                     write_optional_chart_ln(w, *stroke, inherited_opacity)
@@ -1089,7 +1218,17 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *cx, *cy, *flip_h, *flip_v)?;
+                    write_emu_xfrm(
+                        w,
+                        *x,
+                        *y,
+                        *cx,
+                        *cy,
+                        XfrmFlip {
+                            flip_h: *flip_h,
+                            flip_v: *flip_v,
+                        },
+                    )?;
                     w.elem("a:prstGeom", &[("prst", "line")], |w| {
                         w.empty("a:avLst", &[])
                     })?;
@@ -1116,7 +1255,7 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *cx, *cy, false, false)?;
+                    write_emu_xfrm(w, *x, *y, *cx, *cy, XfrmFlip::NONE)?;
                     w.elem("a:prstGeom", &[("prst", "ellipse")], |w| {
                         w.empty("a:avLst", &[])
                     })?;
@@ -1145,7 +1284,7 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *path_w, *path_h, false, false)?;
+                    write_emu_xfrm(w, *x, *y, *path_w, *path_h, XfrmFlip::NONE)?;
                     let fill_mode = if fill.is_none() {
                         CustomGeomFill::None
                     } else {
@@ -1178,7 +1317,7 @@ fn write_lowered_shape(
                     w.empty("p:nvPr", &[])
                 })?;
                 w.elem("p:spPr", &[], |w| {
-                    write_emu_xfrm(w, *x, *y, *cx, *cy, false, false)?;
+                    write_emu_xfrm(w, *x, *y, *cx, *cy, XfrmFlip::NONE)?;
                     w.elem("a:prstGeom", &[("prst", "rect")], |w| {
                         w.empty("a:avLst", &[])
                     })?;
@@ -2284,6 +2423,7 @@ mod tests {
                     italic: false,
                     tnum: false,
                     color: INK,
+                    numeric: None,
                 }),
             ),
             (
@@ -2298,6 +2438,7 @@ mod tests {
                     italic: false,
                     tnum: false,
                     color: INK,
+                    numeric: None,
                 }),
             ),
             (
@@ -2312,6 +2453,7 @@ mod tests {
                     italic: false,
                     tnum: false,
                     color: INK,
+                    numeric: None,
                 }),
             ),
         ];
@@ -2663,6 +2805,7 @@ mod tests {
                     italic: false,
                     tnum: false,
                     color: INK,
+                    numeric: None,
                 }),
                 // 18: Transparent `a == 0` text preserved.
                 ChartPrimitive::Text(ChartText {
@@ -2680,6 +2823,7 @@ mod tests {
                         b: 0,
                         a: 0,
                     },
+                    numeric: None,
                 }),
                 // 19: ClipRect with one visible child.
                 ChartPrimitive::ClipRect {
@@ -3117,6 +3261,7 @@ mod tests {
                             italic: false,
                             tnum: false,
                             color: INK,
+                            numeric: None,
                         }),
                         // 14: Straddling text with anchor outside clip.left (x=30 < 40) whose AABB overlaps clip -> kept.
                         ChartPrimitive::Text(ChartText {
@@ -3129,6 +3274,7 @@ mod tests {
                             italic: false,
                             tnum: false,
                             color: INK,
+                            numeric: None,
                         }),
                         // Dropped: Boundary-tangent text touching clip.right (x=160, zero overlap area).
                         ChartPrimitive::Text(ChartText {
@@ -3141,6 +3287,7 @@ mod tests {
                             italic: false,
                             tnum: false,
                             color: INK,
+                            numeric: None,
                         }),
                         // Dropped: Text strictly outside clip.
                         ChartPrimitive::Text(ChartText {
@@ -3153,6 +3300,7 @@ mod tests {
                             italic: false,
                             tnum: false,
                             color: INK,
+                            numeric: None,
                         }),
                         // Dropped: Nested disjoint ClipRect & zero-area ClipRect.
                         ChartPrimitive::ClipRect {
@@ -3186,7 +3334,7 @@ mod tests {
         let grp = parsed.slide_groups(1).unwrap()[0];
         assert_all_children_inside_group(grp);
         let children = grp.group_children();
-        assert_eq!(children.len(), 15);
+        assert_eq!(children.len(), 17);
 
         // Clip bounds in slide-space EMU: [40+40 .. 40+160] x [30+40 .. 30+120] = [80..200] x [70..150] pt.
         let clip_l = 80 * 12_700;
@@ -3194,8 +3342,8 @@ mod tests {
         let clip_r = 200 * 12_700;
         let clip_b = 150 * 12_700;
 
-        // Every emitted vector shape (0..13) must stay strictly inside [clip_l..clip_r] x [clip_t..clip_b].
-        for (idx, child) in children[..13].iter().enumerate() {
+        // Every emitted vector shape (0..15) must stay strictly inside [clip_l..clip_r] x [clip_t..clip_b].
+        for (idx, child) in children[..15].iter().enumerate() {
             let (x, y, cx, cy) = child.sp_pr_xfrm().unwrap();
             assert!(
                 x >= clip_l && y >= clip_t && x + cx <= clip_r && y + cy <= clip_b,
@@ -3221,7 +3369,8 @@ mod tests {
             (1_100_667, clip_t, 2_455_333 - 1_100_667, 80 * 12_700)
         );
         assert_eq!(children[1].sp_pr_xfrm_flips().unwrap(), (false, true));
-        // 2: Inside circle stays native ellipse; 3: Straddling circle converts to custGeom.
+        // 2: Inside circle stays native ellipse; 3 & 4: Straddling circle splits into borderless
+        // fill custGeom + open stroke custGeom with zero `a:close` (no cut-edge stroke).
         assert_eq!(
             children[2]
                 .child("p:spPr")
@@ -3238,43 +3387,31 @@ mod tests {
                 .child("a:custGeom")
                 .is_some()
         );
-        // 5: Inside Bezier preserves native cubicBezTo.
-        let p5 = children[5].descendants_named("a:path")[0];
-        assert_eq!(p5.children_named("a:cubicBezTo").len(), 2);
-        // 6: Straddling cubic Bezier flattened to `a:lnTo` (no cubicBezTo).
-        let p6 = children[6].descendants_named("a:path")[0];
-        assert_eq!(p6.children_named("a:cubicBezTo").len(), 0);
-        assert!(!p6.children_named("a:lnTo").is_empty());
-        // 7: Straddling cubic Bezier arch flattened to `a:lnTo` (no cubicBezTo).
-        let p7 = children[7].descendants_named("a:path")[0];
-        assert_eq!(p7.attr("fill"), Some("none"));
-        assert_eq!(p7.children_named("a:cubicBezTo").len(), 0);
-        assert!(!p7.children_named("a:lnTo").is_empty());
-        // 8: Open polyline exiting & re-entering twice -> 3 disconnected `a:moveTo` runs.
-        let p8 = children[8].descendants_named("a:path")[0];
-        assert_eq!(p8.attr("fill"), Some("none"));
-        assert_eq!(p8.children_named("a:moveTo").len(), 3);
-        // 9: Hollow closed path straddling left & right -> 2 horizontal runs, zero `a:close`.
-        let p9 = children[9].descendants_named("a:path")[0];
-        assert_eq!(p9.attr("fill"), Some("none"));
-        assert_eq!(p9.children_named("a:moveTo").len(), 2);
-        assert_eq!(p9.children_named("a:close").len(), 0);
-        // 10: Closed filled+stroked path -> 1 shape with `a:close`, solidFill, and a:ln w=...
-        assert_eq!(
-            children[10].descendants_named("a:path")[0]
-                .children_named("a:close")
-                .len(),
-            1
-        );
         assert!(
-            children[10]
+            children[3]
                 .child("p:spPr")
                 .unwrap()
                 .child("a:solidFill")
                 .is_some()
         );
         assert!(
-            children[10]
+            children[3]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert!(
+            children[4]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert!(
+            children[4]
                 .child("p:spPr")
                 .unwrap()
                 .child("a:ln")
@@ -3282,7 +3419,38 @@ mod tests {
                 .attr("w")
                 .is_some()
         );
-        // 11 & 12: Open filled+stroked path split into fill-only polygon + stroke-only open polyline.
+        let p4 = children[4].descendants_named("a:path")[0];
+        assert_eq!(p4.attr("fill"), Some("none"));
+        assert_eq!(p4.children_named("a:close").len(), 0);
+        // 6: Inside Bezier preserves native cubicBezTo.
+        let p6 = children[6].descendants_named("a:path")[0];
+        assert_eq!(p6.children_named("a:cubicBezTo").len(), 2);
+        // 7: Straddling cubic Bezier flattened to `a:lnTo` (no cubicBezTo).
+        let p7 = children[7].descendants_named("a:path")[0];
+        assert_eq!(p7.children_named("a:cubicBezTo").len(), 0);
+        assert!(!p7.children_named("a:lnTo").is_empty());
+        // 8: Second straddling cubic Bezier arch flattened to `a:lnTo` (no cubicBezTo).
+        let p8 = children[8].descendants_named("a:path")[0];
+        assert_eq!(p8.attr("fill"), Some("none"));
+        assert_eq!(p8.children_named("a:cubicBezTo").len(), 0);
+        assert!(!p8.children_named("a:lnTo").is_empty());
+        // 9: Open polyline exiting & re-entering twice -> 3 disconnected `a:moveTo` runs.
+        let p9 = children[9].descendants_named("a:path")[0];
+        assert_eq!(p9.attr("fill"), Some("none"));
+        assert_eq!(p9.children_named("a:moveTo").len(), 3);
+        // 10: Hollow closed path straddling left & right -> 2 horizontal runs, zero `a:close`.
+        let p10 = children[10].descendants_named("a:path")[0];
+        assert_eq!(p10.attr("fill"), Some("none"));
+        assert_eq!(p10.children_named("a:moveTo").len(), 2);
+        assert_eq!(p10.children_named("a:close").len(), 0);
+        // 11 & 12: Closed filled+stroked path straddling clip splits into borderless fill polygon
+        // (`a:close`, `a:solidFill`, `a:ln/a:noFill`) + open stroke polyline (`a:noFill`, 0 `a:close`).
+        assert_eq!(
+            children[11].descendants_named("a:path")[0]
+                .children_named("a:close")
+                .len(),
+            1
+        );
         assert!(
             children[11]
                 .child("p:spPr")
@@ -3306,14 +3474,50 @@ mod tests {
                 .child("a:noFill")
                 .is_some()
         );
+        assert!(
+            children[12]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .attr("w")
+                .is_some()
+        );
         let p12 = children[12].descendants_named("a:path")[0];
         assert_eq!(p12.attr("fill"), Some("none"));
         assert_eq!(p12.children_named("a:close").len(), 0);
-        assert_eq!(p12.children_named("a:moveTo").len(), 1);
-        // 13 & 14: "Inside" and anchor-outside "Straddling" text survived; "Tangent" & "Outside" dropped.
-        assert_eq!(children[13].text_content(), "Inside");
-        assert_eq!(children[14].text_content(), "Straddling");
-        let (straddle_x, _, straddle_cx, _) = children[14].sp_pr_xfrm().unwrap();
+        // 13 & 14: Open filled+stroked path split into fill-only polygon + stroke-only open polyline.
+        assert!(
+            children[13]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:solidFill")
+                .is_some()
+        );
+        assert!(
+            children[13]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:ln")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        assert!(
+            children[14]
+                .child("p:spPr")
+                .unwrap()
+                .child("a:noFill")
+                .is_some()
+        );
+        let p14 = children[14].descendants_named("a:path")[0];
+        assert_eq!(p14.attr("fill"), Some("none"));
+        assert_eq!(p14.children_named("a:close").len(), 0);
+        assert_eq!(p14.children_named("a:moveTo").len(), 1);
+        // 15 & 16: "Inside" and anchor-outside "Straddling" text survived; "Tangent" & "Outside" dropped.
+        assert_eq!(children[15].text_content(), "Inside");
+        assert_eq!(children[16].text_content(), "Straddling");
+        let (straddle_x, _, straddle_cx, _) = children[16].sp_pr_xfrm().unwrap();
         assert!(
             straddle_x < clip_l && straddle_x + straddle_cx > clip_l,
             "straddling text ({straddle_x}..{}) must cross clip_l ({clip_l}) with anchor outside clip",
@@ -3381,6 +3585,7 @@ mod tests {
                     italic: idx % 3 == 1,
                     tnum: true,
                     color: INK,
+                    numeric: None,
                 }));
             }
         }
@@ -3395,6 +3600,7 @@ mod tests {
             italic: false,
             tnum: false,
             color: INK,
+            numeric: None,
         }));
         // 10: Arabic RTL label.
         primitives.push(ChartPrimitive::Text(ChartText {
@@ -3407,6 +3613,7 @@ mod tests {
             italic: false,
             tnum: false,
             color: INK,
+            numeric: None,
         }));
         // 11: Filled + stroked rect with semi-transparent fill (`a=128`) under `opacity=0.5` -> alpha=25098.
         primitives.push(ChartPrimitive::Rect {
@@ -3713,6 +3920,478 @@ mod tests {
                 })
                 .collect();
             assert_eq!(colors, vec!["E11D48", "0D9488"], "{label}");
+        }
+    }
+
+    #[test]
+    fn clipped_closed_chart_primitives_split_fill_and_open_stroke_without_cut_edge_strokes() {
+        use crate::compile;
+        use crate::compiler::emit::pptx::{emit_pptx, validate_pptx_options};
+        use crate::compiler::layout::LaidOutNodeKind;
+        use crate::images::ImageAssets;
+        use crate::pptx_inspector::{ParsedPptx, XmlElement};
+        use serde_json::json;
+
+        let fonts = latin_fonts();
+        let font_map = validate_pptx_options(&PptxOptions::default()).unwrap();
+
+        let emit_scene_shapes = |primitives: Vec<ChartPrimitive>| -> Vec<u8> {
+            let (bound, mut layout, chart_idx) = build_synthetic_chart_host(&fonts, None, &[]);
+            let scene = ChartScene {
+                viewport: ChartViewport::new(pt(240.0), pt(160.0)).unwrap(),
+                plot_box: Rect::new(pt(40.0), pt(40.0), pt(120.0), pt(80.0)).unwrap(),
+                font_families: vec!["Instrument Sans".to_owned()],
+                zero_baseline: None,
+                compact_mode: ChartCompactMode::Regular,
+                clip_state: ChartClipState::Clipped,
+                domains: None,
+                category_ticks: None,
+                legend: None,
+                value_labels: None,
+                segment_labels: None,
+                end_labels: None,
+                stacked_area: None,
+                polar: None,
+                sankey: None,
+                treemap: None,
+                primitives,
+            };
+            layout.nodes_mut()[chart_idx].kind = LaidOutNodeKind::Chart(Box::new(scene));
+            emit_pptx(&bound, &layout, &fonts, &font_map).unwrap()
+        };
+
+        let clip = Rect::new(pt(40.0), pt(40.0), pt(120.0), pt(80.0)).unwrap();
+        let clip_l = 80 * 12_700; // origin (40, 30) + clip [40..160, 40..120]
+        let clip_t = 70 * 12_700;
+        let clip_r = 200 * 12_700;
+        let clip_b = 150 * 12_700;
+
+        let assert_borderless_fill = |sh: &XmlElement, label: &str| {
+            let sp = sh.child("p:spPr").unwrap();
+            assert!(
+                sp.child("a:solidFill").is_some(),
+                "{label}: fill shape must have a:solidFill"
+            );
+            assert!(
+                sp.child("a:ln").unwrap().child("a:noFill").is_some(),
+                "{label}: fill shape must have borderless <a:ln><a:noFill/></a:ln>"
+            );
+        };
+
+        let assert_open_stroke_no_cut_chord =
+            |sh: &XmlElement, cut_axis_is_x: bool, cut_emu: i64, label: &str| {
+                let sp = sh.child("p:spPr").unwrap();
+                assert!(
+                    sp.child("a:noFill").is_some(),
+                    "{label}: stroke shape must have a:noFill"
+                );
+                assert!(
+                    sp.child("a:ln").unwrap().attr("w").is_some(),
+                    "{label}: stroke shape must have a:ln w=..."
+                );
+                let path = sh.descendants_named("a:path")[0];
+                assert_eq!(path.attr("fill"), Some("none"), "{label}: fill=none");
+                assert_eq!(
+                    path.children_named("a:close").len(),
+                    0,
+                    "{label}: stroke shape must have zero <a:close/>"
+                );
+                let (ox, oy, _, _) = sh.sp_pr_xfrm().unwrap();
+                let mut cur: Option<(i64, i64)> = None;
+                for cmd in path.child_elements() {
+                    match cmd.name.as_str() {
+                        "a:moveTo" => {
+                            let pt_el = cmd.child("a:pt").unwrap();
+                            let x = ox + pt_el.attr("x").unwrap().parse::<i64>().unwrap();
+                            let y = oy + pt_el.attr("y").unwrap().parse::<i64>().unwrap();
+                            cur = Some((x, y));
+                        }
+                        "a:lnTo" => {
+                            let pt_el = cmd.child("a:pt").unwrap();
+                            let nx = ox + pt_el.attr("x").unwrap().parse::<i64>().unwrap();
+                            let ny = oy + pt_el.attr("y").unwrap().parse::<i64>().unwrap();
+                            if let Some((px, py)) = cur {
+                                let on_cut = if cut_axis_is_x {
+                                    (px - cut_emu).abs() <= 2 && (nx - cut_emu).abs() <= 2
+                                } else {
+                                    (py - cut_emu).abs() <= 2 && (ny - cut_emu).abs() <= 2
+                                };
+                                assert!(
+                                    !on_cut,
+                                    "{label}: stroke shape drew a phantom cut-edge chord ({px},{py})->({nx},{ny}) on cut={cut_emu}"
+                                );
+                            }
+                            cur = Some((nx, ny));
+                        }
+                        _ => {}
+                    }
+                }
+            };
+
+        // 1. Unclipped Rect, Circle, Polygon, closed Path with fill+stroke stay single shapes.
+        {
+            let bytes = emit_scene_shapes(vec![ChartPrimitive::ClipRect {
+                rect: clip,
+                children: vec![
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(50.0), pt(50.0), pt(20.0), pt(20.0)).unwrap(),
+                        radius: pt(4.0),
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.0)),
+                    },
+                    ChartPrimitive::Circle {
+                        center: p(90.0, 80.0),
+                        radius: pt(10.0),
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.0)),
+                    },
+                    ChartPrimitive::Polygon {
+                        points: vec![p(110.0, 60.0), p(130.0, 60.0), p(120.0, 80.0)],
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.0)),
+                    },
+                    ChartPrimitive::Path {
+                        commands: vec![
+                            PathCommand::MoveTo(p(135.0, 60.0)),
+                            PathCommand::LineTo(p(150.0, 60.0)),
+                            PathCommand::LineTo(p(150.0, 80.0)),
+                            PathCommand::Close,
+                        ],
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.0)),
+                    },
+                ],
+            }]);
+            let parsed = ParsedPptx::parse_and_validate(&bytes).unwrap();
+            let ch = parsed.slide_groups(1).unwrap()[0].group_children();
+            assert_eq!(ch.len(), 4, "unclipped primitives must stay 1 shape each");
+            assert_eq!(
+                ch[0].descendants_named("a:prstGeom")[0].attr("prst"),
+                Some("roundRect")
+            );
+            assert_eq!(
+                ch[1].descendants_named("a:prstGeom")[0].attr("prst"),
+                Some("ellipse")
+            );
+            assert_eq!(ch[2].descendants_named("a:close").len(), 1);
+            assert_eq!(ch[3].descendants_named("a:close").len(), 1);
+        }
+
+        // 2. Clipped sharp & rounded Rect, Circle, Polygon, closed Path (filled+stroked & stroke-only).
+        {
+            let bytes = emit_scene_shapes(vec![ChartPrimitive::ClipRect {
+                rect: clip,
+                children: vec![
+                    // 0..1: Clipped sharp filled+stroked Rect straddling left clip edge x=40.
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(20.0), pt(50.0), pt(40.0), pt(30.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.5)),
+                    },
+                    // 2: Clipped sharp stroke-only Rect straddling left clip edge x=40.
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(20.0), pt(50.0), pt(40.0), pt(30.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: None,
+                        stroke: Some(solid_stroke(1.5)),
+                    },
+                    // 3..4: Clipped rounded filled+stroked Rect (radius=10 on 40x30) straddling right clip edge x=160.
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(140.0), pt(50.0), pt(40.0), pt(30.0)).unwrap(),
+                        radius: pt(10.0),
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.5)),
+                    },
+                    // 5..6: Clipped Circle straddling right clip edge x=160.
+                    ChartPrimitive::Circle {
+                        center: p(160.0, 80.0),
+                        radius: pt(15.0),
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.5)),
+                    },
+                    // 7..8: Clipped Polygon straddling bottom clip edge y=120.
+                    ChartPrimitive::Polygon {
+                        points: vec![p(70.0, 100.0), p(110.0, 100.0), p(90.0, 140.0)],
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.5)),
+                    },
+                    // 9: Clipped stroke-only Polygon straddling bottom clip edge y=120.
+                    ChartPrimitive::Polygon {
+                        points: vec![p(70.0, 100.0), p(110.0, 100.0), p(90.0, 140.0)],
+                        fill: None,
+                        stroke: Some(solid_stroke(1.5)),
+                    },
+                    // 10..11: Clipped closed Path straddling top clip edge y=40.
+                    ChartPrimitive::Path {
+                        commands: vec![
+                            PathCommand::MoveTo(p(70.0, 20.0)),
+                            PathCommand::LineTo(p(110.0, 20.0)),
+                            PathCommand::LineTo(p(110.0, 60.0)),
+                            PathCommand::LineTo(p(70.0, 60.0)),
+                            PathCommand::Close,
+                        ],
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(1.5)),
+                    },
+                ],
+            }]);
+            let parsed = ParsedPptx::parse_and_validate(&bytes).unwrap();
+            let ch = parsed.slide_groups(1).unwrap()[0].group_children();
+            assert_eq!(ch.len(), 12);
+
+            // Sharp rect fill is native `rect`, stroke is open custGeom with no chord on clip_l.
+            assert_borderless_fill(ch[0], "sharp rect fill");
+            assert_eq!(
+                ch[0].descendants_named("a:prstGeom")[0].attr("prst"),
+                Some("rect")
+            );
+            assert_open_stroke_no_cut_chord(ch[1], true, clip_l, "sharp rect stroke");
+            assert_open_stroke_no_cut_chord(ch[2], true, clip_l, "sharp rect stroke-only");
+
+            // Rounded rect splits into borderless custGeom fill + open stroke with no chord on clip_r.
+            assert_borderless_fill(ch[3], "rounded rect fill");
+            assert_open_stroke_no_cut_chord(ch[4], true, clip_r, "rounded rect stroke");
+
+            // Circle splits into borderless custGeom fill + open stroke with no chord on clip_r.
+            assert_borderless_fill(ch[5], "circle fill");
+            assert_open_stroke_no_cut_chord(ch[6], true, clip_r, "circle stroke");
+
+            // Polygon filled+stroked and stroke-only omit bottom clip_b cut chord.
+            assert_borderless_fill(ch[7], "polygon fill");
+            assert_open_stroke_no_cut_chord(ch[8], false, clip_b, "polygon stroke");
+            assert_open_stroke_no_cut_chord(ch[9], false, clip_b, "polygon stroke-only");
+
+            // Closed path omits top clip_t cut chord.
+            assert_borderless_fill(ch[10], "closed path fill");
+            assert_open_stroke_no_cut_chord(ch[11], false, clip_t, "closed path stroke");
+        }
+
+        // 3. Cubic Bezier closed Path whose control points exit ClipRect while curve stays inside
+        //    emits a SINGLE flattened closed shape strictly inside ClipRect.
+        {
+            let bytes = emit_scene_shapes(vec![ChartPrimitive::ClipRect {
+                rect: clip,
+                children: vec![ChartPrimitive::Path {
+                    commands: vec![
+                        PathCommand::MoveTo(p(70.0, 55.0)),
+                        // Control points at y=35 (< clip.top=40), curve apex at y = 55 - 0.75*20 = 40 -> use 36 so curve min y = 40.75 > 40!
+                        PathCommand::CubicTo {
+                            ctrl1: p(85.0, 36.0),
+                            ctrl2: p(115.0, 36.0),
+                            to: p(130.0, 55.0),
+                        },
+                        PathCommand::LineTo(p(130.0, 100.0)),
+                        PathCommand::LineTo(p(70.0, 100.0)),
+                        PathCommand::Close,
+                    ],
+                    fill: Some(BLUE),
+                    stroke: Some(solid_stroke(1.5)),
+                }],
+            }]);
+            let parsed = ParsedPptx::parse_and_validate(&bytes).unwrap();
+            let ch = parsed.slide_groups(1).unwrap()[0].group_children();
+            assert_eq!(
+                ch.len(),
+                1,
+                "control-point-straddling curve staying inside clip must emit 1 flattened closed shape"
+            );
+            let (x, y, cx, cy) = ch[0].sp_pr_xfrm().unwrap();
+            assert!(
+                x >= clip_l && y >= clip_t && x + cx <= clip_r && y + cy <= clip_b,
+                "flattened curve xfrm ({x},{y},{cx},{cy}) must stay inside clip ({clip_l}..{clip_r}, {clip_t}..{clip_b})"
+            );
+            let path = ch[0].descendants_named("a:path")[0];
+            assert_eq!(path.children_named("a:cubicBezTo").len(), 0);
+            assert_eq!(path.children_named("a:close").len(), 1);
+            assert!(
+                ch[0]
+                    .child("p:spPr")
+                    .unwrap()
+                    .child("a:solidFill")
+                    .is_some()
+            );
+            assert!(
+                ch[0]
+                    .child("p:spPr")
+                    .unwrap()
+                    .child("a:ln")
+                    .unwrap()
+                    .attr("w")
+                    .is_some()
+            );
+        }
+
+        // 4. Primitives completely surrounding ClipRect emit ONLY borderless fill (or 0 shapes for stroke-only).
+        {
+            let bytes = emit_scene_shapes(vec![ChartPrimitive::ClipRect {
+                rect: clip,
+                children: vec![
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(10.0), pt(10.0), pt(200.0), pt(140.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(2.0)),
+                    },
+                    ChartPrimitive::Rect {
+                        rect: Rect::new(pt(10.0), pt(10.0), pt(200.0), pt(140.0)).unwrap(),
+                        radius: Pt::ZERO,
+                        fill: None,
+                        stroke: Some(solid_stroke(2.0)),
+                    },
+                    ChartPrimitive::Circle {
+                        center: p(100.0, 80.0),
+                        radius: pt(120.0),
+                        fill: Some(BLUE),
+                        stroke: Some(solid_stroke(2.0)),
+                    },
+                    ChartPrimitive::Circle {
+                        center: p(100.0, 80.0),
+                        radius: pt(120.0),
+                        fill: None,
+                        stroke: Some(solid_stroke(2.0)),
+                    },
+                    ChartPrimitive::Polygon {
+                        points: vec![p(0.0, 0.0), p(240.0, 0.0), p(240.0, 160.0), p(0.0, 160.0)],
+                        fill: None,
+                        stroke: Some(solid_stroke(2.0)),
+                    },
+                ],
+            }]);
+            let parsed = ParsedPptx::parse_and_validate(&bytes).unwrap();
+            let ch = parsed.slide_groups(1).unwrap()[0].group_children();
+            assert_eq!(
+                ch.len(),
+                2,
+                "surrounding primitives must emit only the 2 borderless fill shapes and zero stroke shapes"
+            );
+            assert_borderless_fill(ch[0], "surrounding rect fill");
+            assert_borderless_fill(ch[1], "surrounding circle fill");
+        }
+
+        // 5. Real compiled `bubble` chart with point at `x = 0` straddling `plot_box.left`:
+        //    emits borderless clipped bubble fill + open clipped halo stroke with zero cut-edge chord.
+        {
+            let doc_spec = json!({
+                "defaultPageSize": { "width": 400.0, "height": 260.0 },
+                "themes": {
+                    "light": {
+                        "colors": { "bg": "#ffffff", "ink": "#111827" },
+                        "fonts": { "sans": ["Instrument Sans"] },
+                        "textStyles": {
+                            "body": { "fontRole": "sans", "size": 10.0, "weight": 400, "leading": 14.0, "color": "ink" }
+                        },
+                        "tableStyles": {},
+                        "chart": {
+                            "fontRole": "sans",
+                            "series": ["#2563eb"],
+                            "actualColor": "#2563eb",
+                            "forecastColor": "#93c5fd",
+                            "positiveColor": "#16a34a",
+                            "negativeColor": "#dc2626",
+                            "mutedBarColor": "#94a3b8",
+                            "axisColor": "#111827",
+                            "gridColor": "#d1d5db",
+                            "labelColor": "#111827",
+                            "mutedLabelColor": "#6b7280",
+                            "forecastZoneFill": "#f3f4f6",
+                            "legendCardFill": "#ffffff",
+                            "legendCardBorder": "#111827",
+                            "calloutFill": "#fffbeb",
+                            "referenceLineColor": "#dc2626",
+                            "markerHaloColor": "#ff00ff",
+                            "compactThresholds": { "narrowWidth": 150.0, "shortHeight": 90.0 },
+                            "minPlotSize": { "width": 50.0, "height": 30.0 },
+                            "typography": {
+                                "regular": { "tickSize": 8.0, "axisLabelSize": 8.5, "valueSize": 8.0, "legendSize": 8.0 },
+                                "compact": { "tickSize": 7.0, "axisLabelSize": 7.5, "valueSize": 7.0, "legendSize": 7.0 }
+                            }
+                        }
+                    }
+                },
+                "defaultTheme": "light",
+                "pages": [{
+                    "type": "page",
+                    "root": {
+                        "type": "box",
+                        "width": 400.0,
+                        "height": 260.0,
+                        "child": {
+                            "type": "chart",
+                            "spec": {
+                                "type": "bubble",
+                                "series": [{
+                                    "name": "S",
+                                    "color": "#2563eb",
+                                    "points": [
+                                        { "x": 0.0, "y": 50.0, "size": 100.0 },
+                                        { "x": 50.0, "y": 50.0, "size": 100.0 }
+                                    ]
+                                }],
+                                "xLim": [0.0, 100.0],
+                                "yLim": [0.0, 100.0],
+                                "legendLoc": "none",
+                                "sizeLegendLoc": "none"
+                            }
+                        }
+                    }
+                }]
+            });
+            let compiled = compile(&doc_spec.to_string(), &fonts, &ImageAssets::new()).unwrap();
+            assert!(!compiled.has_errors());
+            let pptx_bytes = compiled.emit_pptx(&PptxOptions::default()).unwrap();
+            let parsed = ParsedPptx::parse_and_validate(&pptx_bytes).unwrap();
+            let grp = parsed.slide_groups(1).unwrap()[0];
+            let children = grp.group_children();
+            // Find the clipped bubble fill (`#2563EB` custGeom with `a:solidFill` + borderless
+            // `a:ln/a:noFill`) and its open stroke (`#2563EB` custGeom with `a:noFill`, `fill="none"`,
+            // and `0` `a:close`).
+            let bubble_cust_shapes: Vec<&&XmlElement> = children
+                .iter()
+                .filter(|sh| {
+                    sh.child("p:spPr")
+                        .is_some_and(|sp| sp.child("a:custGeom").is_some())
+                        && sh
+                            .descendants_named("a:srgbClr")
+                            .iter()
+                            .any(|c| c.attr("val") == Some("2563EB"))
+                })
+                .collect();
+            let clipped_fills: Vec<&&XmlElement> = bubble_cust_shapes
+                .iter()
+                .copied()
+                .filter(|sh| {
+                    sh.child("p:spPr")
+                        .is_some_and(|sp| sp.child("a:solidFill").is_some())
+                })
+                .collect();
+            assert_eq!(
+                clipped_fills.len(),
+                1,
+                "expected 1 clipped bubble custGeom fill for x=0 point"
+            );
+            assert_borderless_fill(clipped_fills[0], "bubble x=0 clipped fill");
+
+            let clipped_strokes: Vec<&&XmlElement> = bubble_cust_shapes
+                .iter()
+                .copied()
+                .filter(|sh| {
+                    sh.child("p:spPr")
+                        .is_some_and(|sp| sp.child("a:noFill").is_some())
+                })
+                .collect();
+            assert_eq!(
+                clipped_strokes.len(),
+                1,
+                "expected 1 clipped bubble open stroke for x=0 point"
+            );
+            let (fill_x, _, _, _) = clipped_fills[0].sp_pr_xfrm().unwrap();
+            assert_open_stroke_no_cut_chord(
+                clipped_strokes[0],
+                true,
+                fill_x,
+                "bubble x=0 clipped stroke",
+            );
         }
     }
 }

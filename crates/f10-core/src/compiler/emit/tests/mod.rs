@@ -7095,12 +7095,12 @@ fn s14_multi_diagnostic_red_border_precedence_and_overflowing_grid_guide_symmetr
         })
     };
     let last_red = last_rg_pos(0xDC, 0x26, 0x26).expect("expected red OVERFLOW border stroke");
-    if let Some(last_amber) = last_rg_pos(0xD9, 0x77, 0x06) {
-        assert!(
-            last_red > last_amber,
-            "red OVERFLOW border (pos {last_red}) must paint above amber MISSING_GLYPH border (pos {last_amber})"
-        );
-    }
+    let last_amber =
+        last_rg_pos(0xD9, 0x77, 0x06).expect("expected amber MISSING_GLYPH border stroke");
+    assert!(
+        last_red > last_amber,
+        "red OVERFLOW border (pos {last_red}) must paint above amber MISSING_GLYPH border (pos {last_amber})"
+    );
 
     // Page 2: horizontal row guide (0.4pt dashed) must stop at outer.right() == 160pt, not extend to 240pt.
     let p2_guides: Vec<StrokedSegment> = extract_page_stroked_segments(&parsed, pages[1])

@@ -20,10 +20,10 @@ pub use compiled::{
 };
 pub use emit::{
     CameraRect, CameraSpec, EmphasisBox, EmphasisBoxRegion, EmphasisFillBlend, EmphasisStyle,
-    FrameState, FrameTarget, PptxOptions, RasterFrame, RasterOptions, RasterSession, RasterSize,
-    SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode, SvgDrawOrder,
-    TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind, TransitionSpec,
-    WipeBounds, WipeReveal,
+    FrameState, FrameTarget, MorphPair, PptxOptions, RasterFrame, RasterOptions, RasterSession,
+    RasterSize, SlideDirection, SpotlightCutout, SpotlightSpec, StrokeReveal, SvgDrawFillMode,
+    SvgDrawOrder, TableSection, TargetOverride, Transform2D, TransformAnchor, TransitionKind,
+    TransitionSpec, WipeBounds, WipeReveal,
 };
 pub use inspect::{DebugPdfOptions, PageSelector, WrapperDisplay};
 

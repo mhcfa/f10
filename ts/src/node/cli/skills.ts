@@ -12,7 +12,15 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 
 import { describeError, formatUnknownValue } from "../../errors.js";
 
-export type GuideReferenceTopicName = "layout" | "charts" | "themes" | "diagnostics" | "video";
+export type GuideReferenceTopicName =
+  | "layout"
+  | "tables"
+  | "charts"
+  | "themes"
+  | "diagnostics"
+  | "video"
+  | "video-motion"
+  | "video-audio";
 export type GuideTopicName = GuideReferenceTopicName | "all";
 
 export interface GuideReferenceTopicEntry {
@@ -39,17 +47,22 @@ export const GUIDE_REFERENCE_TOPICS: readonly GuideReferenceTopicEntry[] = [
   {
     name: "layout",
     relativePath: "references/primitives-and-layout.md",
-    summary: "Primitives, builders, shorthands, and BoxConstraints rules",
+    summary: "Primitives, NodeSpec.id, builders, shorthands, diagram, and BoxConstraints",
+  },
+  {
+    name: "tables",
+    relativePath: "references/tables-and-formatting.md",
+    summary: "Tables, style/column solver, ValueFormatSpec, and exhibit composition",
   },
   {
     name: "charts",
-    relativePath: "references/tables-and-charts.md",
-    summary: "Tables, chart presets, overlay marks, and ValueFormatSpec",
+    relativePath: "references/charts.md",
+    summary: "18 chart presets, frame chrome, categorical/XY overlay marks, and clipping",
   },
   {
     name: "themes",
     relativePath: "references/themes-assets-and-runtime.md",
-    summary: "Themes, colors, asset manifests, and browser/Node runtimes",
+    summary: "Themes, bundled fonts, assets, browser/Node runtimes, and boundary guards",
   },
   {
     name: "diagnostics",
@@ -58,8 +71,18 @@ export const GUIDE_REFERENCE_TOPICS: readonly GuideReferenceTopicEntry[] = [
   },
   {
     name: "video",
-    relativePath: "references/video-and-storyboards.md",
-    summary: "Storyboards, target builders, motion actions, beat audio, captions, and video CLI",
+    relativePath: "references/video-storyboards.md",
+    summary: "Video entrypoints, storyboards, canvas presets, and 30 target selectors",
+  },
+  {
+    name: "video-motion",
+    relativePath: "references/video-motion.md",
+    summary: "7 motion actions, camera zoom, cross-page transitions, and semantic morph",
+  },
+  {
+    name: "video-audio",
+    relativePath: "references/video-audio-and-cli.md",
+    summary: "Music mixing, beat audio, captions, and video CLI (audit & VideoError)",
   },
 ];
 
@@ -67,7 +90,7 @@ export const GUIDE_TOPICS: readonly GuideTopicEntry[] = [
   ...GUIDE_REFERENCE_TOPICS,
   {
     name: "all",
-    summary: "Concatenated SKILL.md and all five reference guides",
+    summary: "Concatenated SKILL.md and all reference guides",
   },
 ];
 

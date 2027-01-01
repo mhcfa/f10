@@ -14,6 +14,7 @@ import {
   assertObjectInput,
   assertObjectWithKeys,
   getOwnProperty,
+  isControlCodePoint,
   joinAstPath,
   keysOf,
   normalizeFiniteF64,
@@ -21,22 +22,13 @@ import {
   withCycleGuard,
 } from "../validate.js";
 import { normalizeZero } from "./easing.js";
-import type {
-  ChartPart,
-  ChartRole,
-  EmphasisFillBlend,
-  EmphasisStyle,
-  SlideDirection,
-  SvgDrawFillMode,
-  SvgDrawOrder,
-  TableSection,
-} from "./runtime.js";
 import {
   MAX_CAMERA_ZOOM,
   MAX_MUSIC_DUCK_DB,
   MAX_MUSIC_VOLUME_DB,
   MIN_MUSIC_DUCK_DB,
   MIN_MUSIC_VOLUME_DB,
+  VIDEO_CONFIG_KEYS,
   VIDEO_PRESETS,
 } from "./spec.js";
 import type {
@@ -44,18 +36,26 @@ import type {
   AttentionUntil,
   BeatSpec,
   ChartMarkSelector,
+  ChartPart,
+  ChartRole,
   ChartTargetSelector,
   DiagramConnectorSelector,
   DiagramLabelSelector,
+  EmphasisFillBlend,
+  EmphasisStyle,
   IndexOrName,
   RevealChartOrder,
   RevealDirection,
   SankeyNodeSelector,
   SceneSpec,
   SceneTransitionSpec,
+  SlideDirection,
   StoryboardDefaultsSpec,
   StoryboardMusicSpec,
   StoryboardSpec,
+  SvgDrawFillMode,
+  SvgDrawOrder,
+  TableSection,
   TargetSelector,
   VideoConfig,
 } from "./spec.js";
@@ -65,7 +65,7 @@ import { beatKey } from "./text.js";
 // Public builder input types
 // ---------------------------------------------------------------------------
 
-export type SceneTransitionInput = "cut" | "fade" | SceneTransitionSpec;
+export type SceneTransitionInput = "cut" | "fade" | "morph" | SceneTransitionSpec;
 
 export type BeatInput = BeatSpec;
 
@@ -139,12 +139,6 @@ const STORYBOARD_KEYS = keysOf<StoryboardSpec>({
   scenes: true,
 });
 
-const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
-  widthPx: true,
-  heightPx: true,
-  fps: true,
-});
-
 const VIDEO_PRESET_MAP: ReadonlyMap<string, VideoConfig> = new Map(Object.entries(VIDEO_PRESETS));
 
 const STORYBOARD_MUSIC_KEYS = keysOf<StoryboardMusicSpec>({
@@ -197,6 +191,16 @@ const TRANSITION_SLIDE_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "slide
   type: true,
   direction: true,
   durationSec: true,
+});
+const MORPH_PAIR_KEYS = keysOf<{ readonly from: string; readonly to: string }>({
+  from: true,
+  to: true,
+});
+const TRANSITION_MORPH_KEYS = keysOf<Extract<SceneTransitionSpec, { type: "morph" }>>({
+  type: true,
+  durationSec: true,
+  exclude: true,
+  pairs: true,
 });
 
 const RECT_KEYS = keysOf<Rect>({ x: true, y: true, width: true, height: true });
@@ -516,10 +520,6 @@ function fail(message: string, astPath?: string): never {
   );
 }
 
-function isControlCodePoint(cp: number): boolean {
-  return cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f);
-}
-
 function hasForbiddenControlChar(
   text: string,
   mode: "strict" | "allowNewline" = "strict",
@@ -657,7 +657,10 @@ function assertIndexOrName(value: unknown, astPath: string): IndexOrName {
     return assertNonNegativeInteger(value, astPath);
   }
   if (typeof value === "string") {
-    return assertNonEmptyString(value, astPath, { allowWhitespaceOnly: true });
+    return assertNonEmptyString(value, astPath, {
+      allowWhitespaceOnly: true,
+      allowNewline: true,
+    });
   }
   return fail(`expected non-negative integer or string, got ${formatUnknownValue(value)}`, astPath);
 }
@@ -712,6 +715,7 @@ function normalizeSankeyNodeSelector(
       return {
         label: assertNonEmptyString(getOwnProperty(raw, "label"), joinAstPath(astPath, "label"), {
           allowWhitespaceOnly: true,
+          allowNewline: true,
         }),
       };
     }
@@ -740,7 +744,7 @@ function normalizeChartMarkSelector(
       const label = assertNonEmptyString(
         getOwnProperty(raw, "label"),
         joinAstPath(astPath, "label"),
-        { allowWhitespaceOnly: true },
+        { allowWhitespaceOnly: true, allowNewline: true },
       );
       const rawKind = getOwnProperty(raw, "kind");
       return rawKind !== undefined
@@ -1377,6 +1381,9 @@ function normalizeTransition(
   if (raw === "fade") {
     return { type: "fade" };
   }
+  if (raw === "morph") {
+    return { type: "morph" };
+  }
   assertObjectInput(raw, astPath);
   return withCycleGuard(raw, astPath, seen, () => {
     const type = getOwnProperty(raw, "type");
@@ -1409,6 +1416,88 @@ function normalizeTransition(
               durationSec: assertPositiveF32(rawDur, joinAstPath(astPath, "durationSec")),
             }
           : { type: "slide", direction };
+      }
+      case "morph": {
+        assertAllowedKeys(raw, TRANSITION_MORPH_KEYS, "SceneTransitionSpec", astPath);
+        const rawDur = getOwnProperty(raw, "durationSec");
+        const durationSec =
+          rawDur !== undefined
+            ? assertPositiveF32(rawDur, joinAstPath(astPath, "durationSec"))
+            : undefined;
+
+        const rawExclude = getOwnProperty(raw, "exclude");
+        const excludeSeen = new Set<string>();
+        let exclude: string[] | undefined;
+        if (rawExclude !== undefined) {
+          const excludePath = joinAstPath(astPath, "exclude");
+          const arr = assertDenseArray(rawExclude, excludePath);
+          const out: string[] = [];
+          for (let i = 0; i < arr.length; i += 1) {
+            const itemPath = `${excludePath}[${i}]`;
+            const id = assertNonEmptyString(arr[i], itemPath);
+            if (excludeSeen.has(id)) {
+              fail(`duplicate morph exclude id ${JSON.stringify(id)}`, itemPath);
+            }
+            excludeSeen.add(id);
+            out.push(id);
+          }
+          if (out.length > 0) {
+            exclude = out;
+          }
+        }
+
+        const rawPairs = getOwnProperty(raw, "pairs");
+        let pairs: { readonly from: string; readonly to: string }[] | undefined;
+        if (rawPairs !== undefined) {
+          const pairsPath = joinAstPath(astPath, "pairs");
+          const arr = assertDenseArray(rawPairs, pairsPath);
+          const fromSeen = new Set<string>();
+          const toSeen = new Set<string>();
+          const out: { readonly from: string; readonly to: string }[] = [];
+          for (let i = 0; i < arr.length; i += 1) {
+            const itemPath = `${pairsPath}[${i}]`;
+            const item = arr[i];
+            assertObjectWithKeys(item, MORPH_PAIR_KEYS, "MorphPair", itemPath);
+            const pair = withCycleGuard(item, itemPath, seen, () => {
+              const fromPath = joinAstPath(itemPath, "from");
+              const toPath = joinAstPath(itemPath, "to");
+              const from = assertNonEmptyString(getOwnProperty(item, "from"), fromPath);
+              const to = assertNonEmptyString(getOwnProperty(item, "to"), toPath);
+              if (excludeSeen.has(from)) {
+                fail(
+                  `morph pair "from" id ${JSON.stringify(from)} cannot also appear in "exclude"`,
+                  fromPath,
+                );
+              }
+              if (excludeSeen.has(to)) {
+                fail(
+                  `morph pair "to" id ${JSON.stringify(to)} cannot also appear in "exclude"`,
+                  toPath,
+                );
+              }
+              if (fromSeen.has(from)) {
+                fail(`duplicate morph pair "from" id ${JSON.stringify(from)}`, fromPath);
+              }
+              if (toSeen.has(to)) {
+                fail(`duplicate morph pair "to" id ${JSON.stringify(to)}`, toPath);
+              }
+              fromSeen.add(from);
+              toSeen.add(to);
+              return { from, to };
+            });
+            out.push(pair);
+          }
+          if (out.length > 0) {
+            pairs = out;
+          }
+        }
+
+        return {
+          type: "morph",
+          ...(durationSec !== undefined ? { durationSec } : {}),
+          ...(exclude !== undefined ? { exclude } : {}),
+          ...(pairs !== undefined ? { pairs } : {}),
+        };
       }
       default:
         return fail(

@@ -427,6 +427,41 @@ describe("f10-wasm S15 acceptance scenarios", () => {
           axes: newsreaderAxes,
         },
       ]);
+
+      // On-demand FontSet.blobBytes(index): exact bytes, plain Uint8Array isolation, -0/u32::MAX bounds, and strict index validation.
+      const manifest = JSON.parse(readOracleUtf8("fonts", "manifest.json"));
+      const negZeroBlob = bundled.blobBytes(-0);
+      assert.strictEqual(Buffer.isBuffer(negZeroBlob), false);
+      assertBytesEqual(
+        negZeroBlob,
+        readOracleBytes("fonts", manifest[0]),
+        "bundled blobBytes(-0)",
+      );
+      negZeroBlob.fill(0);
+      for (let i = 0; i < manifest.length; i += 1) {
+        const blob = bundled.blobBytes(i);
+        assert.strictEqual(Buffer.isBuffer(blob), false);
+        assertBytesEqual(
+          blob,
+          readOracleBytes("fonts", manifest[i]),
+          `bundled blobBytes(${i})`,
+        );
+      }
+      assert.strictEqual(bundled.blobBytes(manifest.length), undefined);
+      assert.strictEqual(bundled.blobBytes(0xffffffff), undefined);
+      for (const badIndex of [
+        -1,
+        -0.5,
+        0.5,
+        1.5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        2 ** 32,
+        undefined,
+      ]) {
+        assertF10Error(() => bundled.blobBytes(badIndex), "INVALID_VALUE");
+      }
     } finally {
       bundled.free();
     }
@@ -434,6 +469,9 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     const manual = new defaultMod.FontSet();
     try {
       assert.strictEqual(manual.blobCount(), 0);
+      assert.strictEqual(manual.blobBytes(0), undefined);
+      assert.strictEqual(manual.blobBytes(-0), undefined);
+      assert.strictEqual(manual.blobBytes(0xffffffff), undefined);
       assert.strictEqual(manual.faceCount(), 0);
       assert.deepStrictEqual(manual.familyNames(), []);
       assert.strictEqual(manual.faces(), "[]");
@@ -465,9 +503,8 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.deepStrictEqual(JSON.parse(manual.faces()), addedFirst);
 
       // Exercise Node Buffer (Uint8Array subclass) with stripped static fixture omitting `axes`.
-      const staticMonoBuffer = Buffer.from(
-        readOracleBytes("fonts", "static_mono.ttf"),
-      );
+      const staticMonoBytes = readOracleBytes("fonts", "static_mono.ttf");
+      const staticMonoBuffer = Buffer.from(staticMonoBytes);
       const addedSecond = JSON.parse(manual.register(staticMonoBuffer));
       assert.deepStrictEqual(addedSecond, [
         {
@@ -484,6 +521,14 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         ...addedFirst,
         ...addedSecond,
       ]);
+
+      const exportedFirst = manual.blobBytes(0);
+      const exportedSecond = manual.blobBytes(1);
+      assert.strictEqual(Buffer.isBuffer(exportedFirst), false);
+      assert.strictEqual(Buffer.isBuffer(exportedSecond), false);
+      assertBytesEqual(exportedFirst, regularBytes, "manual blobBytes(0)");
+      assertBytesEqual(exportedSecond, staticMonoBytes, "manual blobBytes(1)");
+      assert.strictEqual(manual.blobBytes(2), undefined);
 
       const snapshotBlobs = manual.blobCount();
       const snapshotFacesCount = manual.faceCount();
@@ -660,6 +705,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(images.len(), 0);
       assert.strictEqual(images.isEmpty(), true);
       assert.strictEqual(images.containsKey("hero"), false);
+      assert.strictEqual(images.get("hero"), undefined);
       assert.deepStrictEqual(images.keys(), []);
 
       const pngBytes = readOracleBytes("assets", "photo_png.png");
@@ -673,6 +719,15 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(images.isEmpty(), false);
       assert.strictEqual(images.containsKey("hero"), true);
       assert.deepStrictEqual(images.keys(), ["hero"]);
+      const firstHero = images.get("hero");
+      assert.strictEqual(Buffer.isBuffer(firstHero), false);
+      assertBytesEqual(firstHero, pngBytes, "ImageAssets.get('hero') PNG");
+      firstHero.fill(0);
+      assertBytesEqual(
+        images.get("hero"),
+        pngBytes,
+        "ImageAssets.get('hero') isolated from caller mutation",
+      );
 
       images.insert("badge", webpBuffer);
       images.insert("unused-raw", new Uint8Array([1, 2, 3]));
@@ -683,6 +738,12 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       images.insert("hero", jpegBytes);
       assert.strictEqual(images.len(), 3);
       assert.deepStrictEqual(images.keys(), ["hero", "badge", "unused-raw"]);
+      assertBytesEqual(
+        images.get("hero"),
+        jpegBytes,
+        "ImageAssets.get('hero') after overwrite",
+      );
+      assert.strictEqual(images.get("missing"), undefined);
 
       for (const badArg of makeInvalidByteInputs()) {
         assertF10Error(() => images.insert("bad", badArg), "INVALID_VALUE");
@@ -702,6 +763,33 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(images.len(), 7);
       assert.strictEqual(images.containsKey("empty-valid"), true);
       assert.strictEqual(images.containsKey("empty-rab"), true);
+
+      // 0-byte entry must return standalone Uint8Array(0), distinct from missing-key `undefined`.
+      const emptyGot = images.get("empty-valid");
+      assert.ok(emptyGot instanceof Uint8Array);
+      assert.strictEqual(Buffer.isBuffer(emptyGot), false);
+      assert.strictEqual(emptyGot.byteLength, 0);
+
+      // Prototype and empty-string keys remain prototype-safe and preserve insertion order.
+      const specialEntries = [
+        ["", new Uint8Array([11])],
+        ["__proto__", new Uint8Array([22, 23])],
+        ["toString", new Uint8Array([33])],
+        ["constructor", new Uint8Array([44, 45])],
+      ];
+      for (const [k, v] of specialEntries) {
+        images.insert(k, v);
+      }
+      for (const [k, v] of specialEntries) {
+        assert.strictEqual(images.containsKey(k), true);
+        const got = images.get(k);
+        assert.strictEqual(Buffer.isBuffer(got), false);
+        assertBytesEqual(got, v, `ImageAssets.get(${JSON.stringify(k)})`);
+      }
+      assert.deepStrictEqual(
+        images.keys().slice(-specialEntries.length),
+        specialEntries.map(([k]) => k),
+      );
 
       const heroSpec = readOracleUtf8("fixtures", "hero_spec.json");
       const expectedHeroPdf = readOracleBytes("fixtures", "hero_jpeg.pdf");
@@ -738,7 +826,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       assert.strictEqual(images.containsKey("wasm-mem-alias"), true);
 
       images.insert("post-error-png", pngBytes);
-      assert.strictEqual(images.len(), 9);
+      assert.strictEqual(images.len(), 13);
       assert.strictEqual(images.containsKey("post-error-png"), true);
     } finally {
       images.free();
@@ -888,7 +976,9 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     fonts.free();
     images.free();
     assert.throws(() => fonts.blobCount(), Error);
+    assert.throws(() => fonts.blobBytes(0), Error);
     assert.throws(() => images.len(), Error);
+    assert.throws(() => images.get("photo_png"), Error);
     assertBytesEqual(
       doc1.emitPdf(),
       pdf1Initial,
@@ -1161,6 +1251,10 @@ describe("f10-wasm S15 acceptance scenarios", () => {
     );
     assert.match(defaultDts, /static withBundledLatin\(\): FontSet;/);
     assert.doesNotMatch(minimalDts, /withBundledLatin/);
+    assert.match(defaultDts, /blobBytes\(index: number\): Uint8Array \| undefined;/);
+    assert.match(minimalDts, /blobBytes\(index: number\): Uint8Array \| undefined;/);
+    assert.match(defaultDts, /get\(key: string\): Uint8Array \| undefined;/);
+    assert.match(minimalDts, /get\(key: string\): Uint8Array \| undefined;/);
     assert.match(defaultDts, /export function hasPptxSupport\(\): boolean;/);
     assert.match(minimalDts, /export function hasPptxSupport\(\): boolean;/);
     assert.match(defaultDts, /export function hasRasterSupport\(\): boolean;/);
@@ -1195,6 +1289,18 @@ describe("f10-wasm S15 acceptance scenarios", () => {
       }
       assert.strictEqual(fonts.blobCount(), 6);
       assert.strictEqual(fonts.faceCount(), 6);
+      assertBytesEqual(
+        fonts.blobBytes(0),
+        readOracleBytes("fonts", manifest[0]),
+        "minimal FontSet.blobBytes(0)",
+      );
+      assert.strictEqual(fonts.blobBytes(6), undefined);
+      assertBytesEqual(
+        images.get("photo_png"),
+        readOracleBytes("assets", "photo_png.png"),
+        "minimal ImageAssets.get('photo_png')",
+      );
+      assert.strictEqual(images.get("missing"), undefined);
 
       const rasterSpec = readOracleUtf8("fixtures", "raster", "spec.json");
       const doc = minimalMod.compile(rasterSpec, fonts, images);
@@ -1497,7 +1603,7 @@ describe("f10-wasm S15 acceptance scenarios", () => {
   test("Scenario 10: WASM SIMD128 verification, bit-for-bit RGBA8/PNG parity, lifetime independence, and raster error contracts", () => {
     assert.strictEqual(defaultMod.hasRasterSupport(), true);
 
-    // Verify `simd128` is recorded in the compiled dev .wasm `target_features` custom section.
+    // Verify `simd128` is recorded in the compiled .wasm `target_features` custom section.
     const defaultWasmBytes = fs.readFileSync(
       path.join(defaultPkgDir, "f10_wasm_bg.wasm"),
     );
@@ -1988,5 +2094,673 @@ describe("f10-wasm S15 acceptance scenarios", () => {
         ),
       "RASTER_EMIT_FAILED",
     );
+  });
+
+  test("Scenario 12: Slide-to-slide Morph transition native-vs-WASM SIMD128 byte parity and error contracts", () => {
+    using fonts = defaultMod.FontSet.withBundledLatin();
+    using images = new defaultMod.ImageAssets();
+    const morphSpec = readOracleUtf8("fixtures", "morph", "spec.json");
+    const basicJson = readOracleUtf8("fixtures", "morph", "morph_basic.json");
+    const expectedBasicRgba = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_basic.rgba",
+    );
+    const expectedBasicPng = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_basic.png",
+    );
+    const camJson = readOracleUtf8("fixtures", "morph", "morph_camera.json");
+    const expectedCamRgba = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_camera.rgba",
+    );
+    const expectedCamPng = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_camera.png",
+    );
+    const zeroMatchJson = readOracleUtf8(
+      "fixtures",
+      "morph",
+      "morph_zero_match.json",
+    );
+    const expectedZeroMatchRgba = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_zero_match.rgba",
+    );
+    const expectedZeroMatchPng = readOracleBytes(
+      "fixtures",
+      "morph",
+      "morph_zero_match.png",
+    );
+
+    using doc = defaultMod.compile(morphSpec, fonts, images);
+    using sess = doc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+
+    // 1. Matched actors + foreground Layer badge + split stroked Box parity.
+    const actualBasicRgba = sess.renderTransition(
+      '"morph-a"',
+      '"morph-b"',
+      basicJson,
+    );
+    assert.strictEqual(sess.lastFrameWidth(), 640);
+    assert.strictEqual(sess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualBasicRgba,
+      expectedBasicRgba,
+      "morph basic RGBA8 parity",
+    );
+    assertBytesEqual(
+      sess.renderTransitionPng('"morph-a"', '"morph-b"', basicJson),
+      expectedBasicPng,
+      "morph basic PNG parity",
+    );
+
+    // 2. Active CameraSpec + SpotlightSpec + EmphasisBox (Auto blend) parity.
+    const actualCamRgba = sess.renderTransition(
+      '"morph-a"',
+      '"morph-b"',
+      camJson,
+    );
+    assertBytesEqual(
+      actualCamRgba,
+      expectedCamRgba,
+      "morph camera + overlays RGBA8 parity",
+    );
+    assertBytesEqual(
+      sess.renderTransitionPng('"morph-a"', '"morph-b"', camJson),
+      expectedCamPng,
+      "morph camera + overlays PNG parity",
+    );
+
+    // 3. Zero-match Fade fallback parity.
+    const actualZeroMatchRgba = sess.renderTransition(
+      '"no-match-a"',
+      '"no-match-b"',
+      zeroMatchJson,
+    );
+    assertBytesEqual(
+      actualZeroMatchRgba,
+      expectedZeroMatchRgba,
+      "morph zero-match fallback RGBA8 parity",
+    );
+    assertBytesEqual(
+      sess.renderTransitionPng('"no-match-a"', '"no-match-b"', zeroMatchJson),
+      expectedZeroMatchPng,
+      "morph zero-match fallback PNG parity",
+    );
+
+    // 4. Reject unknown fields on morph TransitionKind with INVALID_JSON.
+    assertF10Error(
+      () =>
+        sess.renderTransition(
+          '"morph-a"',
+          '"morph-b"',
+          '{"kind":{"type":"morph","extra":1},"progress":0.5}',
+        ),
+      "INVALID_JSON",
+    );
+    assertF10Error(
+      () =>
+        sess.renderTransitionPng(
+          '"morph-a"',
+          '"morph-b"',
+          '{"kind":{"type":"morph","extra":1},"progress":0.5}',
+        ),
+      "INVALID_JSON",
+    );
+
+    // 5. Vector-primitives morph parity (VectorBox PerSide+clip, VectorImage raster+SVG Cover<->Contain,
+    //    VectorTextDirect with link_spans, VectorTextCrossFade Newsreader opsz, VectorRule arrowheads).
+    const morphVecSpec = readOracleUtf8("fixtures", "morph_vector", "spec.json");
+    const morphVecJson = readOracleUtf8(
+      "fixtures",
+      "morph_vector",
+      "morph_vector.json",
+    );
+    const expectedVecRgba = readOracleBytes(
+      "fixtures",
+      "morph_vector",
+      "morph_vector.rgba",
+    );
+    const expectedVecPng = readOracleBytes(
+      "fixtures",
+      "morph_vector",
+      "morph_vector.png",
+    );
+    using vecImages = populateCleanImages(defaultMod, true);
+    using vecDoc = defaultMod.compile(morphVecSpec, fonts, vecImages);
+    using vecSess = vecDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const actualVecRgba = vecSess.renderTransition(
+      '"vec-a"',
+      '"vec-b"',
+      morphVecJson,
+    );
+    assert.strictEqual(vecSess.lastFrameWidth(), 640);
+    assert.strictEqual(vecSess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualVecRgba,
+      expectedVecRgba,
+      "morph vector primitives RGBA8 parity",
+    );
+    assertBytesEqual(
+      vecSess.renderTransitionPng('"vec-a"', '"vec-b"', morphVecJson),
+      expectedVecPng,
+      "morph vector primitives PNG parity",
+    );
+
+    // 6. Semantic Chart Morph parity (rank reorder + highlight + corner legend + smooth Solid->Dashed
+    //    lines + grouped->stacked + pie->donut + bar->lollipop + stackedArea wipe:0 + sankey stage).
+    const morphChartSpec = readOracleUtf8("fixtures", "morph_chart", "spec.json");
+    const chartSemJson = readOracleUtf8(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_semantic.json",
+    );
+    const expectedChartSemRgba = readOracleBytes(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_semantic.rgba",
+    );
+    const expectedChartSemPng = readOracleBytes(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_semantic.png",
+    );
+    const chartCrossJson = readOracleUtf8(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_cross_sankey.json",
+    );
+    const expectedChartCrossRgba = readOracleBytes(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_cross_sankey.rgba",
+    );
+    const expectedChartCrossPng = readOracleBytes(
+      "fixtures",
+      "morph_chart",
+      "morph_chart_cross_sankey.png",
+    );
+    using chartDoc = defaultMod.compile(morphChartSpec, fonts, images);
+    using chartSess = chartDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const actualChartSemRgba = chartSess.renderTransition(
+      '"chart-a"',
+      '"chart-b"',
+      chartSemJson,
+    );
+    assert.strictEqual(chartSess.lastFrameWidth(), 640);
+    assert.strictEqual(chartSess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualChartSemRgba,
+      expectedChartSemRgba,
+      "morph chart semantic RGBA8 parity",
+    );
+    assertBytesEqual(
+      chartSess.renderTransitionPng('"chart-a"', '"chart-b"', chartSemJson),
+      expectedChartSemPng,
+      "morph chart semantic PNG parity",
+    );
+    const actualChartCrossRgba = chartSess.renderTransition(
+      '"chart-c"',
+      '"chart-d"',
+      chartCrossJson,
+    );
+    assertBytesEqual(
+      actualChartCrossRgba,
+      expectedChartCrossRgba,
+      "morph chart cross-family + sankey RGBA8 parity",
+    );
+    assertBytesEqual(
+      chartSess.renderTransitionPng('"chart-c"', '"chart-d"', chartCrossJson),
+      expectedChartCrossPng,
+      "morph chart cross-family + sankey PNG parity",
+    );
+
+    // 6b. Closed-contour cross-family chart morph (bar<->pie, bar<->lollipop, 1-slice hollow
+    //     donut fallback) + semantic Diagram morph (anchored boxes, Edge + Bus with exiting/
+    //     entering drops, connector labels, diagram_overrides) parity.
+    const morphCdSpec = readOracleUtf8(
+      "fixtures",
+      "morph_contour_diagram",
+      "spec.json",
+    );
+    const morphCdJson = readOracleUtf8(
+      "fixtures",
+      "morph_contour_diagram",
+      "morph_contour_diagram.json",
+    );
+    const expectedCdRgba = readOracleBytes(
+      "fixtures",
+      "morph_contour_diagram",
+      "morph_contour_diagram.rgba",
+    );
+    const expectedCdPng = readOracleBytes(
+      "fixtures",
+      "morph_contour_diagram",
+      "morph_contour_diagram.png",
+    );
+    using cdDoc = defaultMod.compile(morphCdSpec, fonts, images);
+    using cdSess = cdDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const actualCdRgba = cdSess.renderTransition(
+      '"cd-a"',
+      '"cd-b"',
+      morphCdJson,
+    );
+    assert.strictEqual(cdSess.lastFrameWidth(), 640);
+    assert.strictEqual(cdSess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualCdRgba,
+      expectedCdRgba,
+      "morph contour + diagram RGBA8 parity",
+    );
+    assertBytesEqual(
+      cdSess.renderTransitionPng('"cd-a"', '"cd-b"', morphCdJson),
+      expectedCdPng,
+      "morph contour + diagram PNG parity",
+    );
+
+    // 6c. Morph pair overrides (`exclude` + `pairs`) native-vs-WASM SIMD128 parity & error contracts (Scenario 11).
+    const morphPoSpec = readOracleUtf8(
+      "fixtures",
+      "morph_pair_overrides",
+      "spec.json",
+    );
+    const crossOvJson = readOracleUtf8(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_cross_overrides.json",
+    );
+    const expectedCrossOvRgba = readOracleBytes(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_cross_overrides.rgba",
+    );
+    const expectedCrossOvPng = readOracleBytes(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_cross_overrides.png",
+    );
+    const sameAsymJson = readOracleUtf8(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_same_page_asymmetric.json",
+    );
+    const expectedSameAsymRgba = readOracleBytes(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_same_page_asymmetric.rgba",
+    );
+    const expectedSameAsymPng = readOracleBytes(
+      "fixtures",
+      "morph_pair_overrides",
+      "morph_same_page_asymmetric.png",
+    );
+    using poDoc = defaultMod.compile(morphPoSpec, fonts, images);
+    using poSess = poDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const actualCrossOvRgba = poSess.renderTransition(
+      '"po-a"',
+      '"po-b"',
+      crossOvJson,
+    );
+    assert.strictEqual(poSess.lastFrameWidth(), 640);
+    assert.strictEqual(poSess.lastFrameHeight(), 360);
+    assertBytesEqual(
+      actualCrossOvRgba,
+      expectedCrossOvRgba,
+      "morph cross-page exclude+pairs RGBA8 parity",
+    );
+    assertBytesEqual(
+      poSess.renderTransitionPng('"po-a"', '"po-b"', crossOvJson),
+      expectedCrossOvPng,
+      "morph cross-page exclude+pairs PNG parity",
+    );
+    const actualSameAsymRgba = poSess.renderTransition(
+      '"po-same"',
+      '"po-same"',
+      sameAsymJson,
+    );
+    assertBytesEqual(
+      actualSameAsymRgba,
+      expectedSameAsymRgba,
+      "morph same-page asymmetric pairs RGBA8 parity",
+    );
+    assertBytesEqual(
+      poSess.renderTransitionPng('"po-same"', '"po-same"', sameAsymJson),
+      expectedSameAsymPng,
+      "morph same-page asymmetric pairs PNG parity",
+    );
+
+    // Reject unknown keys on MorphPair with INVALID_JSON.
+    assertF10Error(
+      () =>
+        poSess.renderTransition(
+          '"po-a"',
+          '"po-b"',
+          '{"kind":{"type":"morph","pairs":[{"from":"hero-card","to":"topology-bar","extra":1}]},"progress":0.5}',
+        ),
+      "INVALID_JSON",
+    );
+    assertF10Error(
+      () =>
+        poSess.renderTransitionPng(
+          '"po-a"',
+          '"po-b"',
+          '{"kind":{"type":"morph","pairs":[{"from":"hero-card","to":"topology-bar","extra":1}]},"progress":0.5}',
+        ),
+      "INVALID_JSON",
+    );
+
+    // Reject invalid exclude/pairs with INVALID_FRAME_STATE at progress = 0.0 and 0.5.
+    for (const progress of [0.0, 0.5]) {
+      for (const badKind of [
+        '{"type":"morph","exclude":["missing-id"]}',
+        '{"type":"morph","pairs":[{"from":"missing-from","to":"topology-bar"}]}',
+        '{"type":"morph","pairs":[{"from":"hero-card","to":"missing-to"}]}',
+        '{"type":"morph","exclude":["hero-card"],"pairs":[{"from":"hero-card","to":"topology-bar"}]}',
+        '{"type":"morph","exclude":["hdr","hdr"]}',
+      ]) {
+        const specPayload = `{"kind":${badKind},"progress":${progress}}`;
+        assertF10Error(
+          () => poSess.renderTransition('"po-a"', '"po-b"', specPayload),
+          "INVALID_FRAME_STATE",
+        );
+        assertF10Error(
+          () => poSess.renderTransitionPng('"po-a"', '"po-b"', specPayload),
+          "INVALID_FRAME_STATE",
+        );
+      }
+    }
+
+    // 6d. Morph chart numeric ticking native-vs-WASM SIMD128 parity (Spec 7 Scenario 9).
+    const morphTickSpec = readOracleUtf8(
+      "fixtures",
+      "morph_chart_ticking",
+      "spec.json",
+    );
+    using tickDoc = defaultMod.compile(morphTickSpec, fonts, images);
+    using tickSess = tickDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    for (const caseName of ["morph_tick_mid", "morph_tick_wide"]) {
+      const transJson = readOracleUtf8(
+        "fixtures",
+        "morph_chart_ticking",
+        `${caseName}.json`,
+      );
+      const expectedRgba = readOracleBytes(
+        "fixtures",
+        "morph_chart_ticking",
+        `${caseName}.rgba`,
+      );
+      const expectedPng = readOracleBytes(
+        "fixtures",
+        "morph_chart_ticking",
+        `${caseName}.png`,
+      );
+      const actualRgba = tickSess.renderTransition(
+        '"tick-a"',
+        '"tick-b"',
+        transJson,
+      );
+      assert.strictEqual(tickSess.lastFrameWidth(), 640);
+      assert.strictEqual(tickSess.lastFrameHeight(), 360);
+      assertBytesEqual(
+        actualRgba,
+        expectedRgba,
+        `${caseName} RGBA8 parity`,
+      );
+      assertBytesEqual(
+        tickSess.renderTransitionPng('"tick-a"', '"tick-b"', transJson),
+        expectedPng,
+        `${caseName} PNG parity`,
+      );
+    }
+
+    // 6e. Morph chart 1-to-N rect split & N-to-1 merge native-vs-WASM SIMD128 parity (Spec 8 Scenario 9).
+    const morphSplitRectSpec = readOracleUtf8(
+      "fixtures",
+      "morph_chart_split_rect",
+      "spec.json",
+    );
+    using splitRectDoc = defaultMod.compile(morphSplitRectSpec, fonts, images);
+    using splitRectSess = splitRectDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    for (const [caseName, fromPage, toPage] of [
+      ["split_axis1_mid", '"split-a"', '"split-b"'],
+      ["split_axis1_dimmed", '"split-a"', '"split-b"'],
+      ["merge_axis1_rev", '"split-b"', '"split-a"'],
+      ["split_axis2_mid", '"axis2-a"', '"axis2-b"'],
+      ["merge_axis2_rev", '"axis2-b"', '"axis2-a"'],
+    ]) {
+      const transJson = readOracleUtf8(
+        "fixtures",
+        "morph_chart_split_rect",
+        `${caseName}.json`,
+      );
+      const expectedRgba = readOracleBytes(
+        "fixtures",
+        "morph_chart_split_rect",
+        `${caseName}.rgba`,
+      );
+      const expectedPng = readOracleBytes(
+        "fixtures",
+        "morph_chart_split_rect",
+        `${caseName}.png`,
+      );
+      const actualRgba = splitRectSess.renderTransition(
+        fromPage,
+        toPage,
+        transJson,
+      );
+      assert.strictEqual(splitRectSess.lastFrameWidth(), 640);
+      assert.strictEqual(splitRectSess.lastFrameHeight(), 360);
+      assertBytesEqual(
+        actualRgba,
+        expectedRgba,
+        `${caseName} RGBA8 parity`,
+      );
+      assertBytesEqual(
+        splitRectSess.renderTransitionPng(fromPage, toPage, transJson),
+        expectedPng,
+        `${caseName} PNG parity`,
+      );
+    }
+
+    // 6f. Morph chart 1-to-N contour split & N-to-1 merge native-vs-WASM SIMD128 parity (Spec 9 Scenario 6).
+    const morphSplitContourSpec = readOracleUtf8(
+      "fixtures",
+      "morph_chart_split_contour",
+      "spec.json",
+    );
+    using splitContourDoc = defaultMod.compile(
+      morphSplitContourSpec,
+      fonts,
+      images,
+    );
+    using splitContourSess = splitContourDoc.rasterSession(
+      '{"size":{"type":"canvas","width":640,"height":360}}',
+    );
+    const contourRgbaByCase = new Map();
+    for (const [caseName, fromPage, toPage] of [
+      ["split_polar_early", '"polar-a"', '"polar-b"'],
+      ["split_polar_mid", '"polar-a"', '"polar-b"'],
+      ["merge_polar_rev", '"polar-b"', '"polar-a"'],
+      ["split_bubble_mid", '"bubble-a"', '"bubble-b"'],
+      ["split_bubble_dimmed", '"bubble-a"', '"bubble-b"'],
+      ["merge_bubble_rev", '"bubble-b"', '"bubble-a"'],
+    ]) {
+      const transJson = readOracleUtf8(
+        "fixtures",
+        "morph_chart_split_contour",
+        `${caseName}.json`,
+      );
+      const expectedRgba = readOracleBytes(
+        "fixtures",
+        "morph_chart_split_contour",
+        `${caseName}.rgba`,
+      );
+      const expectedPng = readOracleBytes(
+        "fixtures",
+        "morph_chart_split_contour",
+        `${caseName}.png`,
+      );
+      const actualRgba = splitContourSess.renderTransition(
+        fromPage,
+        toPage,
+        transJson,
+      );
+      assert.strictEqual(splitContourSess.lastFrameWidth(), 640);
+      assert.strictEqual(splitContourSess.lastFrameHeight(), 360);
+      assertBytesEqual(
+        actualRgba,
+        expectedRgba,
+        `${caseName} RGBA8 parity`,
+      );
+      assertBytesEqual(
+        splitContourSess.renderTransitionPng(fromPage, toPage, transJson),
+        expectedPng,
+        `${caseName} PNG parity`,
+      );
+      contourRgbaByCase.set(caseName, actualRgba);
+    }
+    // Verify time-reversal symmetry inside WASM SIMD128 as well.
+    assertBytesEqual(
+      contourRgbaByCase.get("split_polar_mid"),
+      contourRgbaByCase.get("merge_polar_rev"),
+      "WASM polar Split(0.5) == Merge(0.5) symmetry",
+    );
+    assertBytesEqual(
+      contourRgbaByCase.get("split_bubble_dimmed"),
+      contourRgbaByCase.get("merge_bubble_rev"),
+      "WASM dimmed bubble Split(0.75) == Merge(0.25) symmetry",
+    );
+
+    // 7. Minimal (--no-default-features) build still compiles and rejects rasterSession with RASTER_EMIT_FAILED.
+    assert.strictEqual(minimalMod.hasRasterSupport(), false);
+    using minFonts = new minimalMod.FontSet();
+    using minImages = new minimalMod.ImageAssets();
+    const manifest = JSON.parse(readOracleUtf8("fonts", "manifest.json"));
+    for (const file of manifest) {
+      minFonts.register(readOracleBytes("fonts", file));
+    }
+    using minDoc = minimalMod.compile(morphSpec, minFonts, minImages);
+    assertF10Error(() => minDoc.rasterSession(), "RASTER_EMIT_FAILED");
+  });
+
+  test("Scenario 13: charts_parity 6-preset + log10 native-vs-WASM bit-for-bit parity across default and minimal builds", () => {
+    const specJson = readOracleUtf8("fixtures", "charts_parity", "spec.json");
+    const expectedDiagnostics = readOracleUtf8(
+      "fixtures",
+      "charts_parity",
+      "diagnostics.json",
+    );
+    const expectedSummary = readOracleUtf8(
+      "fixtures",
+      "charts_parity",
+      "summary.json",
+    );
+    const expectedTargets = readOracleUtf8(
+      "fixtures",
+      "charts_parity",
+      "targets.json",
+    );
+    const expectedPdf = readOracleBytes(
+      "fixtures",
+      "charts_parity",
+      "output.pdf",
+    );
+    const expectedPptx = readOracleBytes(
+      "fixtures",
+      "charts_parity",
+      "output.pptx",
+    );
+    const expectedSizeJson = readOracleUtf8(
+      "fixtures",
+      "charts_parity",
+      "raster_scale1_size.json",
+    );
+    const expectedSize = JSON.parse(expectedSizeJson);
+    const expectedRgba = readOracleBytes(
+      "fixtures",
+      "charts_parity",
+      "raster_scale1.rgba",
+    );
+    const expectedPng = readOracleBytes(
+      "fixtures",
+      "charts_parity",
+      "raster_scale1.png",
+    );
+
+    // 1. Default build: audit, targets, PDF, PPTX, and SIMD128 RGBA8/PNG parity.
+    using fonts = defaultMod.FontSet.withBundledLatin();
+    using images = new defaultMod.ImageAssets();
+    using doc = defaultMod.compile(specJson, fonts, images);
+    assert.strictEqual(doc.diagnostics(), expectedDiagnostics);
+    assert.strictEqual(doc.diagnostics(), "[]");
+    assert.strictEqual(doc.summary(), expectedSummary);
+    const actualTargets = doc.targets();
+    assert.strictEqual(actualTargets, expectedTargets);
+    const parsedTargets = JSON.parse(actualTargets);
+    const chartPresets = parsedTargets.pages[0].nodes
+      .filter((n) => n.kind === "chart")
+      .map((n) => n.detail.preset);
+    assert.deepStrictEqual(chartPresets, [
+      "horizontalBars",
+      "groupedHorizontalBars",
+      "stackedHorizontalBars",
+      "footballField",
+      "scatter",
+      "xyLines",
+    ]);
+
+    assertBytesEqual(doc.emitPdf(), expectedPdf, "charts_parity emitPdf()");
+    assertBytesEqual(doc.emitPptx(), expectedPptx, "charts_parity emitPptx()");
+
+    using sess = doc.rasterSession('{"size":{"type":"scale","scale":1}}');
+    assert.strictEqual(sess.pagePixelSize("1"), expectedSizeJson);
+    const actualRgba = sess.renderFrame("1");
+    assert.strictEqual(sess.lastFrameWidth(), expectedSize.width);
+    assert.strictEqual(sess.lastFrameHeight(), expectedSize.height);
+    assertBytesEqual(actualRgba, expectedRgba, "charts_parity RGBA8 parity");
+    assertBytesEqual(
+      sess.renderPng("1"),
+      expectedPng,
+      "charts_parity PNG parity",
+    );
+
+    // 2. Minimal (--no-default-features) build: audit, targets, PDF parity + feature-gate rejections.
+    using minFonts = new minimalMod.FontSet();
+    using minImages = new minimalMod.ImageAssets();
+    const manifest = JSON.parse(readOracleUtf8("fonts", "manifest.json"));
+    for (const fileName of manifest) {
+      minFonts.register(readOracleBytes("fonts", fileName));
+    }
+    using minDoc = minimalMod.compile(specJson, minFonts, minImages);
+    assert.strictEqual(minDoc.diagnostics(), expectedDiagnostics);
+    assert.strictEqual(minDoc.summary(), expectedSummary);
+    assert.strictEqual(minDoc.targets(), expectedTargets);
+    assertBytesEqual(
+      minDoc.emitPdf(),
+      expectedPdf,
+      "minimal charts_parity emitPdf()",
+    );
+    assertF10Error(() => minDoc.emitPptx(), "PPTX_EMIT_FAILED");
+    assertF10Error(() => minDoc.rasterSession(), "RASTER_EMIT_FAILED");
   });
 });

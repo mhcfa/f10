@@ -1909,3 +1909,194 @@ fn telemetry_polar_legend_stats_and_named_collision_culprits() {
         leg_diag.message
     );
 }
+
+#[test]
+fn phase2_scenario_5_polar_unrepresentable_sweep_rejection_and_valid_arc_invariants() {
+    use std::f64::consts::TAU;
+
+    use crate::charts::polar::{
+        PolarSliceAccum, PolarSliceAccumError, PolarSliceAccumErrorKind, accumulate_polar_slices,
+    };
+    use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
+
+    let fonts = bundled_latin_fonts();
+    let shaper = TextShaper::new(&fonts);
+    let theme = sample_theme();
+    let vp = ChartViewport::new(pt(360.0), pt(240.0)).unwrap();
+
+    // 1. Empty input returns empty `PolarSliceAccum`.
+    assert_eq!(
+        accumulate_polar_slices(&[]),
+        Ok(PolarSliceAccum {
+            shares: Vec::new(),
+            angles_cw: Vec::new(),
+        })
+    );
+
+    // 2. Unrepresentable sweeps fail fast with exact offending `slice_idx` in `accumulate_polar_slices`,
+    //    `render_pie`, and `render_donut`.
+    let invalid_cases: &[(&[f64], usize)] = &[
+        (&[1e17, 1.0], 1),
+        (&[1.0, 1e17], 0),
+        (&[1e16, 1.0], 1),
+        (&[5e15, 5e15, 1.0], 2),
+        (&[1e13, 1.0], 1),
+        (&[1e-11, 1.591_579_008_406_408_3e-13, 1.0], 1),
+    ];
+
+    for &(values, expected_idx) in invalid_cases {
+        assert_eq!(
+            accumulate_polar_slices(values),
+            Err(PolarSliceAccumError {
+                slice_idx: expected_idx,
+                kind: PolarSliceAccumErrorKind::SweepUnderflow,
+            }),
+            "expected SweepUnderflow at idx={expected_idx} for {values:?}"
+        );
+
+        let slices: Vec<PieSliceInput> = values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| slice(&format!("S{i}"), v))
+            .collect();
+        let mut pie = sample_pie(slices.clone());
+        pie.slice_labels = SliceLabelMode::None;
+        pie.legend_loc = Some(PieLegendLoc::None);
+        let pie_err = render_pie(&pie, vp, &theme, &shaper).unwrap_err();
+        assert!(
+            matches!(
+                &pie_err,
+                ChartError::InvalidInput { field: "slices", message }
+                    if message.contains(&format!("slices[{expected_idx}]"))
+            ),
+            "unexpected render_pie error for {values:?}: {pie_err:?}"
+        );
+
+        let donut = DonutInput {
+            slices,
+            inner_radius_ratio: Some(0.58),
+            center_value: None,
+            center_label: None,
+            value_fmt: None,
+            percent_fmt: None,
+            slice_labels: SliceLabelMode::None,
+            label_placement: SliceLabelPlacement::Auto,
+            legend_loc: Some(PieLegendLoc::None),
+            legend_ncol: None,
+        };
+        let donut_err = render_donut(&donut, vp, &theme, &shaper).unwrap_err();
+        assert!(
+            matches!(
+                &donut_err,
+                ChartError::InvalidInput { field: "slices", message }
+                    if message.contains(&format!("slices[{expected_idx}]"))
+            ),
+            "unexpected render_donut error for {values:?}: {donut_err:?}"
+        );
+    }
+
+    // 3. Valid extreme ratios and N small equal slices succeed with exact seam parity and >= 1
+    //    `CubicTo` arc segment per wedge on pie and >= 1 outer + >= 1 inner `CubicTo` on donut.
+    let valid_cases: Vec<Vec<f64>> = vec![
+        vec![1e12, 1.0],
+        vec![1.0, 1e12],
+        vec![1e-308, 1e-308],
+        vec![5e-324, 5e-324],
+        vec![1e-300; 16],
+    ];
+
+    fn slice_paths(primitives: &[ChartPrimitive]) -> Vec<&[PathCommand]> {
+        let mut out = Vec::new();
+        for prim in primitives {
+            if let ChartPrimitive::Tagged {
+                tag:
+                    ChartTag::Target {
+                        target: ChartTarget::Slice { .. },
+                        part: ChartPart::Shape,
+                        ..
+                    },
+                children,
+            } = prim
+                && let Some(ChartPrimitive::Path { commands, .. }) = children.first()
+            {
+                out.push(commands.as_slice());
+            }
+        }
+        out
+    }
+
+    for values in valid_cases {
+        let accum = accumulate_polar_slices(&values).unwrap();
+        assert_eq!(accum.angles_cw.first().map(|a| a.0), Some(0.0));
+        assert_eq!(accum.angles_cw.last().map(|a| a.1), Some(TAU));
+        for pair in accum.angles_cw.windows(2) {
+            assert_eq!(
+                pair[0].1.to_bits(),
+                pair[1].0.to_bits(),
+                "adjacent seam angles must be bit-identical"
+            );
+        }
+
+        let slices: Vec<PieSliceInput> = values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| slice(&format!("S{i}"), v))
+            .collect();
+        let mut pie = sample_pie(slices.clone());
+        pie.slice_labels = SliceLabelMode::None;
+        pie.legend_loc = Some(PieLegendLoc::None);
+        let pie_out = render_pie(&pie, vp, &theme, &shaper).unwrap();
+        assert!(pie_out.diagnostics.is_empty(), "{:?}", pie_out.diagnostics);
+        let pie_wedges = slice_paths(&pie_out.scene.primitives);
+        assert_eq!(pie_wedges.len(), values.len());
+        for (idx, cmds) in pie_wedges.iter().enumerate() {
+            let cubic_count = cmds
+                .iter()
+                .filter(|c| matches!(c, PathCommand::CubicTo { .. }))
+                .count();
+            assert!(
+                cubic_count >= 1,
+                "pie slice {idx} for {values:?} emitted degenerate 0-CubicTo spike: {cmds:?}"
+            );
+        }
+
+        let donut = DonutInput {
+            slices,
+            inner_radius_ratio: Some(0.58),
+            center_value: None,
+            center_label: None,
+            value_fmt: None,
+            percent_fmt: None,
+            slice_labels: SliceLabelMode::None,
+            label_placement: SliceLabelPlacement::Auto,
+            legend_loc: Some(PieLegendLoc::None),
+            legend_ncol: None,
+        };
+        let donut_out = render_donut(&donut, vp, &theme, &shaper).unwrap();
+        assert!(
+            donut_out.diagnostics.is_empty(),
+            "{:?}",
+            donut_out.diagnostics
+        );
+        let donut_wedges = slice_paths(&donut_out.scene.primitives);
+        assert_eq!(donut_wedges.len(), values.len());
+        for (idx, cmds) in donut_wedges.iter().enumerate() {
+            let line_pos = cmds
+                .iter()
+                .position(|c| matches!(c, PathCommand::LineTo(_)))
+                .expect("donut wedge must contain inner LineTo");
+            let outer_cubics = cmds[..line_pos]
+                .iter()
+                .filter(|c| matches!(c, PathCommand::CubicTo { .. }))
+                .count();
+            let inner_cubics = cmds[line_pos + 1..]
+                .iter()
+                .filter(|c| matches!(c, PathCommand::CubicTo { .. }))
+                .count();
+            assert!(
+                outer_cubics >= 1 && inner_cubics >= 1,
+                "donut slice {idx} for {values:?} missing outer/inner CubicTo arcs: {cmds:?}"
+            );
+        }
+    }
+}

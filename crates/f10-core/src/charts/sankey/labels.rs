@@ -2,20 +2,20 @@
 //! displaced connectors, ribbon-overlap backdrops, and `CHART_LABEL_COLLISION` checks.
 
 use crate::charts::marks::{Aabb, emit_label_backdrop, expand_label_backdrop, scale_rgba_alpha};
-use crate::charts::multi_scenario_lines::{PavLabelInput, cap_center_offsets, solve_pav_1d};
-use crate::charts::scales::normalize_f64_zero;
+use crate::charts::multi_scenario_lines::{PAV_QUANT_MARGIN_PT, PavLabelInput, solve_pav_1d};
 use crate::charts::scene::{
-    ChartDiagnostic, ChartError, ChartPrimitive, ChartSankeyDisplacedStats, ChartStroke, ChartText,
-    ChartTextAnchor, ChartTextBaseline, ChartTextRenderStyle, ChartViewport, CollisionDetailList,
-    MeasuredMultilineText, TextBlockMetrics, TextBoxMetrics, chart_text_aabb,
+    ChartDiagnostic, ChartError, ChartNumericText, ChartPrimitive, ChartSankeyDisplacedStats,
+    ChartStroke, ChartText, ChartTextAnchor, ChartTextBaseline, ChartTextRenderStyle,
+    ChartViewport, CollisionDetailList, MeasuredMultilineText, NumericSlot, ResolvedChartLabelText,
+    TextBoxMetrics, block_cap_center_offsets, cap_center_offsets, chart_text_aabb,
     layout_multiline_text, measure_multiline_text, point_from_f64, pt_from_f64,
     pt_non_neg_from_f64, quote_collision_text,
 };
 use crate::charts::tag::{ChartPart, ChartTag, ChartTarget};
 use crate::charts::theme::{ChartTheme, ChartTypographyScale, ResolvedChartViewport};
 use crate::diagnostic::{DiagnosticCode, Severity};
-use crate::format::{ValueFormatSpec, format_number};
-use crate::geometry::{Pt, Rect};
+use crate::format::{NumericSignMode, ValueFormatSpec};
+use crate::geometry::{Pt, Rect, normalize_f64_zero};
 use crate::spec::{SankeyNodeLabelMode, StrokeStyle};
 use crate::text::{FontMeasurer, MissingGlyph, TextMeasureStyle};
 
@@ -28,7 +28,6 @@ const NODE_NAME_WEIGHT: u16 = 500;
 const NODE_METRIC_WEIGHT: u16 = 400;
 const CONNECTOR_STROKE_WIDTH_PT: f64 = 0.6;
 const BACKDROP_ALPHA_SCALE: f32 = 0.85;
-const PAV_QUANT_MARGIN_PT: f64 = 0.01;
 
 /// Pre-measured optional single- or multi-line stage header and exact `CapCenter` extents.
 #[derive(Debug, Clone)]
@@ -54,19 +53,10 @@ impl PreparedStageHeaders {
     }
 }
 
-fn block_cap_center_offsets(block: TextBlockMetrics) -> (f64, f64) {
-    if block.line_count >= 2 {
-        let half = 0.5 * f64::from(block.height.get());
-        (half, half)
-    } else {
-        cap_center_offsets(block.single_line_box())
-    }
-}
-
 /// Single measured metric line inside a Sankey node label.
 #[derive(Debug, Clone)]
 pub(super) struct PreparedLabelLine {
-    pub(super) text: String,
+    pub(super) label: ResolvedChartLabelText,
     pub(super) metrics: TextBoxMetrics,
     pub(super) top_offset: f64,
 }
@@ -195,32 +185,49 @@ pub(super) fn format_and_measure_node_labels(
             let (t1, b1) = block_cap_center_offsets(name.block);
             let name_w = f64::from(name.block.width.get());
 
-            let metric_text = match mode {
+            let metric_resolved = match mode {
                 SankeyNodeLabelMode::Name => None,
-                SankeyNodeLabelMode::NameAndValue => {
-                    Some(format_number(topo_node.value, spec.value_fmt.as_ref())?)
-                }
-                SankeyNodeLabelMode::NameAndPercent => {
-                    let pct = match effective_pct_fmt {
-                        Some(fmt) => fmt.format(topo_node.share)?,
-                        None => format_number(topo_node.share, None)?,
-                    };
-                    Some(pct)
-                }
+                SankeyNodeLabelMode::NameAndValue => Some(ResolvedChartLabelText::from_numeric(
+                    ChartNumericText::bare(
+                        topo_node.value,
+                        spec.value_fmt.clone(),
+                        NumericSignMode::Standard,
+                    )?,
+                )?),
+                SankeyNodeLabelMode::NameAndPercent => Some(ResolvedChartLabelText::from_numeric(
+                    ChartNumericText::bare(
+                        topo_node.share,
+                        effective_pct_fmt.cloned(),
+                        NumericSignMode::Standard,
+                    )?,
+                )?),
                 SankeyNodeLabelMode::NameValueAndPercent => {
-                    let val = format_number(topo_node.value, spec.value_fmt.as_ref())?;
-                    let pct = match effective_pct_fmt {
-                        Some(fmt) => fmt.format(topo_node.share)?,
-                        None => format_number(topo_node.share, None)?,
-                    };
-                    Some(format!("{val} ({pct})"))
+                    let val_slot = NumericSlot::new(
+                        topo_node.value,
+                        spec.value_fmt.clone(),
+                        NumericSignMode::Standard,
+                    )?;
+                    let pct_slot = NumericSlot::new(
+                        topo_node.share,
+                        effective_pct_fmt.cloned(),
+                        NumericSignMode::Standard,
+                    )?;
+                    Some(ResolvedChartLabelText::from_numeric(
+                        ChartNumericText::pair(
+                            String::new(),
+                            val_slot,
+                            " (".to_owned(),
+                            pct_slot,
+                            ")".to_owned(),
+                        ),
+                    )?)
                 }
                 SankeyNodeLabelMode::None => continue,
             };
 
-            let prepared = match metric_text {
-                Some(m_text) => {
-                    let m2_raw = fonts.measure_text(&m_text, &metric_style);
+            let prepared = match metric_resolved {
+                Some(m_label) => {
+                    let m2_raw = fonts.measure_text(&m_label.text, &metric_style);
                     let m2 = TextBoxMetrics::from_measured(&m2_raw);
                     let (t2, b2) = cap_center_offsets(m2);
                     missing_glyphs.extend(m2_raw.missing_glyphs);
@@ -232,7 +239,7 @@ pub(super) fn format_and_measure_node_labels(
                         name_top_offset: t1,
                         name_bottom_offset: b1,
                         line2: Some(PreparedLabelLine {
-                            text: m_text,
+                            label: m_label,
                             metrics: m2,
                             top_offset: t2,
                         }),
@@ -579,7 +586,7 @@ fn emit_node_label_lines(
             )?;
             let rect2 = chart_text_aabb(pos2, anchor, ChartTextBaseline::CapCenter, line2.metrics)?;
             leaves.push(ChartPrimitive::Text(ChartText {
-                content: line2.text.clone(),
+                content: line2.label.text.clone(),
                 position: pos2,
                 anchor,
                 baseline: ChartTextBaseline::CapCenter,
@@ -588,6 +595,8 @@ fn emit_node_label_lines(
                 italic: false,
                 tnum: true,
                 color: env.theme.muted_label_color,
+                #[cfg(any(feature = "raster", test))]
+                numeric: line2.label.numeric.clone().map(Box::new),
             }));
             ChartPrimitive::push_tagged(text_primitives, label_tag, leaves);
 

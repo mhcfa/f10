@@ -47,6 +47,24 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
+const SRGB_LINEAR_THRESHOLD: f64 = 0.04045;
+
+fn linearize_srgb_channel(channel: f64) -> f64 {
+    let clamped = channel.clamp(0.0, 1.0);
+    if clamped <= SRGB_LINEAR_THRESHOLD {
+        clamped / 12.92
+    } else {
+        ((clamped + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Computes the WCAG 2.1 relative luminance for normalized sRGB channels `[r, g, b]` in `[0.0, 1.0]`.
+pub(crate) fn srgb_relative_luminance([r, g, b]: [f64; 3]) -> f64 {
+    0.2126 * linearize_srgb_channel(r)
+        + 0.7152 * linearize_srgb_channel(g)
+        + 0.0722 * linearize_srgb_channel(b)
+}
+
 /// Disjoint validated color reference: either a theme token or a concrete RGBA literal.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ColorSpec {
@@ -82,4 +100,24 @@ pub struct GradientPointSpec {
 pub struct GradientStopSpec {
     pub offset: f32,
     pub color: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::srgb_relative_luminance;
+
+    #[test]
+    fn srgb_relative_luminance_clamps_channels_and_matches_wcag_reference_points() {
+        assert_eq!(srgb_relative_luminance([0.0, 0.0, 0.0]), 0.0);
+        assert_eq!(srgb_relative_luminance([-0.5, -1.0, -0.1]), 0.0);
+        assert!((srgb_relative_luminance([1.0, 1.0, 1.0]) - 1.0).abs() < 1e-12);
+        assert!((srgb_relative_luminance([1.5, 2.0, 1.1]) - 1.0).abs() < 1e-12);
+        assert!((srgb_relative_luminance([1.0, 0.0, 0.0]) - 0.2126).abs() < 1e-12);
+        assert!((srgb_relative_luminance([0.0, 1.0, 0.0]) - 0.7152).abs() < 1e-12);
+        assert!((srgb_relative_luminance([0.0, 0.0, 1.0]) - 0.0722).abs() < 1e-12);
+        let at_threshold = 0.04045 / 12.92;
+        assert!(
+            (srgb_relative_luminance([0.04045, 0.04045, 0.04045]) - at_threshold).abs() < 1e-12
+        );
+    }
 }

@@ -132,6 +132,12 @@ impl ImageAssets {
         self.entries.keys().map(String::as_str)
     }
 
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&str, &[u8])> {
+        self.entries
+            .iter()
+            .map(|(key, bytes)| (key.as_str(), bytes.as_ref()))
+    }
+
     pub(crate) fn get_bytes(&self, key: &str) -> Option<&ImageBytes> {
         self.entries.get(key)
     }
@@ -1753,5 +1759,51 @@ mod tests {
         let decoded = decode_png_pixels(&ga16_raw).unwrap();
         assert_eq!(decoded.format, DecodedPixelFormat::Rgba8);
         assert_eq!(decoded.pixels, vec![0xAB, 0xAB, 0xAB, 0x7F]);
+    }
+
+    #[test]
+    fn image_assets_iter_and_get_preserve_order_empty_bytes_and_clone_isolation() {
+        let mut assets = ImageAssets::new();
+        assert_eq!(assets.iter().len(), 0);
+        assert!(assets.iter().next().is_none());
+        assert_eq!(assets.get("missing"), None);
+
+        assets.insert("hero", vec![1_u8, 2, 3]);
+        assets.insert("empty", Vec::<u8>::new());
+        assets.insert("", vec![9_u8]);
+        assets.insert("__proto__", vec![4_u8, 5]);
+        assets.insert("toString", vec![6_u8]);
+        assets.insert("constructor", vec![7_u8, 8]);
+        // Overwrite retains original insertion position at index 0.
+        assets.insert("hero", vec![10_u8, 20]);
+
+        let expected: Vec<(&str, &[u8])> = vec![
+            ("hero", &[10_u8, 20]),
+            ("empty", &[]),
+            ("", &[9_u8]),
+            ("__proto__", &[4_u8, 5]),
+            ("toString", &[6_u8]),
+            ("constructor", &[7_u8, 8]),
+        ];
+        assert_eq!(assets.iter().len(), expected.len());
+        assert_eq!(assets.iter().collect::<Vec<_>>(), expected);
+        for &(key, bytes) in &expected {
+            assert_eq!(assets.get(key), Some(bytes));
+        }
+        assert_eq!(assets.get("missing"), None);
+
+        // Clone remains isolated from subsequent overwrites and insertions.
+        let snapshot = assets.clone();
+        assets.insert("hero", vec![99_u8]);
+        assets.insert("late", vec![42_u8]);
+
+        assert_eq!(assets.len(), expected.len() + 1);
+        assert_eq!(assets.get("hero"), Some(&[99_u8][..]));
+        assert_eq!(assets.get("late"), Some(&[42_u8][..]));
+
+        assert_eq!(snapshot.len(), expected.len());
+        assert_eq!(snapshot.iter().len(), expected.len());
+        assert_eq!(snapshot.iter().collect::<Vec<_>>(), expected);
+        assert_eq!(snapshot.get("late"), None);
     }
 }

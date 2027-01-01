@@ -14,6 +14,10 @@ use crate::compiler::emit::pptx::style::{
 use crate::compiler::emit::pptx::units::{FULL_PCT_100K, ThousandthsPct};
 use crate::compiler::emit::pptx::xml::XmlWriter;
 use crate::compiler::emit::pptx::zip::ZipCompression;
+#[cfg(feature = "svg")]
+use crate::compiler::emit::svg_raster::render_static_svg_tree;
+#[cfg(feature = "svg")]
+use crate::error::EmitTarget;
 use crate::error::F10Error;
 use crate::geometry::Rect;
 use crate::id::NodeId;
@@ -290,6 +294,7 @@ impl MediaRegistry {
                         })?;
                     let fallback_png = rasterize_svg_to_png(
                         tree,
+                        asset.key.as_str(),
                         asset.natural_width,
                         asset.natural_height,
                         max_draw_w_pt,
@@ -326,6 +331,7 @@ impl MediaRegistry {
                     };
                     let png_bytes = rasterize_svg_to_png(
                         tree,
+                        asset.key.as_str(),
                         asset.natural_width,
                         asset.natural_height,
                         max_draw_w_pt,
@@ -729,6 +735,7 @@ fn compute_svg_raster_size(
 #[cfg(feature = "svg")]
 fn rasterize_svg_to_png(
     tree: &usvg::Tree,
+    asset_key: &str,
     natural_width: f64,
     natural_height: f64,
     max_draw_w_pt: f64,
@@ -748,7 +755,13 @@ fn rasterize_svg_to_png(
         });
     }
     let transform = tiny_skia::Transform::from_scale(sx, sy);
-    resvg::render(tree, transform, &mut pixmap.as_mut());
+    render_static_svg_tree(
+        tree,
+        transform,
+        &mut pixmap.as_mut(),
+        asset_key,
+        EmitTarget::Pptx,
+    )?;
     pixmap.encode_png().map_err(|err| F10Error::PptxEmitFailed {
         reason: format!("failed to encode rasterized SVG PNG: {err}"),
     })

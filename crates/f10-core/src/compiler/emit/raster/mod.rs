@@ -3,6 +3,11 @@
 //! single-pass vector `CameraSpec`, cross-page transitions, and deterministic RGBA8 / PNG emission).
 
 mod chart;
+mod contour;
+mod morph;
+mod morph_chart;
+mod morph_chart_split;
+mod morph_diagram;
 mod paint;
 mod stroke;
 #[cfg(feature = "svg")]
@@ -12,10 +17,11 @@ mod text;
 #[cfg(test)]
 mod tests;
 
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use indexmap::IndexMap;
+use indexmap::{Equivalent, IndexMap, IndexSet};
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, Mask, Paint, PathBuilder, Pixmap, PixmapPaint,
     Rect as SkiaRect, Shader, Transform,
@@ -29,13 +35,15 @@ use crate::compiler::bind::{
     ImageAssetId,
 };
 use crate::compiler::emit::common::{
-    clamp_radius, collect_bound_list_items, validate_document_pages, validate_table_shape,
+    clamp_radius, collect_bound_list_items, table_border_band_lines, validate_document_pages,
+    validate_table_shape,
 };
 use crate::compiler::emit::frame::{
     EmphasisStyle, FrameState, ResolvedTarget, SlideDirection, StrokeReveal, Transform2D,
-    TransitionKind, TransitionSpec, ValidatedDiagramOverrides, ValidatedEmphasisBox,
-    ValidatedEmphasisRegion, ValidatedFrameState, ValidatedSpotlight, ValidatedTableOverrides,
-    ValidatedTargetOverride, validate_frame_state,
+    TransitionKind, TransitionSpec, ValidatedCamera, ValidatedDiagramOverrides,
+    ValidatedEmphasisBox, ValidatedEmphasisRegion, ValidatedFrameState, ValidatedMorphOverrides,
+    ValidatedSpotlight, ValidatedTableOverrides, ValidatedTargetOverride, validate_frame_state,
+    validate_morph_overrides,
 };
 use crate::compiler::emit::raster::chart::{
     ChartRasterContext, ensure_chart_preshaped, include_chart_bounds, paint_chart_scene,
@@ -64,7 +72,8 @@ use crate::compiler::emit::{
 };
 use crate::compiler::ingest::ValidatedGridItems;
 use crate::compiler::inspect::chart::{
-    ChartEmphasisFilter, PreShapedChartText, resolve_chart_emphasis_bbox, sankey_node_stage_map,
+    BboxAccum, ChartEmphasisFilter, PreShapedChartText, resolve_chart_emphasis_bbox,
+    sankey_node_stage_map,
 };
 use crate::compiler::inspect::{
     PageSelector, list_item_page_rect, resolve_bound_span_paragraph, resolve_page_selector,
@@ -80,8 +89,11 @@ use crate::id::NodeId;
 use crate::images::DecodedImagePayload;
 #[cfg(feature = "svg")]
 use crate::images::{index_svg_elements, svg_element_page_rect};
-use crate::spec::{ArrowHead, Direction, ImageFit, StrokeStyle};
-use crate::text::{ShapedParagraph, extract_span_rects};
+use crate::spec::{ArrowHead, Direction, ImageFit, StrokeStyle, TextAlign};
+use crate::text::{
+    OwnedTextShaper, ParagraphSpec, ShapedParagraph, ShapingRun, ShapingRunStyle,
+    TextWidthConstraint, extract_span_rects,
+};
 
 /// Validated `RasterOptions` produced once when constructing a `RasterSession`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -100,6 +112,186 @@ pub(crate) struct ResolvedPageViewport {
     pub needs_mediabox_clip: bool,
 }
 
+/// Maximum number of shaped live-ticking chart label strings retained per `RasterSession`.
+pub(super) const MAX_TICK_TEXT_CACHE_ENTRIES: usize = 512;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TickTextCacheKey {
+    pub(super) content: String,
+    pub(super) families: Vec<String>,
+    pub(super) size_bits: u32,
+    pub(super) weight: u16,
+    pub(super) italic: bool,
+    pub(super) tnum: bool,
+}
+
+impl Hash for TickTextCacheKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.content.as_str().hash(state);
+        self.families.as_slice().hash(state);
+        self.size_bits.hash(state);
+        self.weight.hash(state);
+        self.italic.hash(state);
+        self.tnum.hash(state);
+    }
+}
+
+pub(super) struct TickTextCacheLookup<'a> {
+    pub(super) content: &'a str,
+    pub(super) families: &'a [String],
+    pub(super) size_bits: u32,
+    pub(super) weight: u16,
+    pub(super) italic: bool,
+    pub(super) tnum: bool,
+}
+
+impl Hash for TickTextCacheLookup<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.content.hash(state);
+        self.families.hash(state);
+        self.size_bits.hash(state);
+        self.weight.hash(state);
+        self.italic.hash(state);
+        self.tnum.hash(state);
+    }
+}
+
+impl Equivalent<TickTextCacheKey> for TickTextCacheLookup<'_> {
+    fn equivalent(&self, key: &TickTextCacheKey) -> bool {
+        self.content == key.content
+            && self.families == key.families.as_slice()
+            && self.size_bits == key.size_bits
+            && self.weight == key.weight
+            && self.italic == key.italic
+            && self.tnum == key.tnum
+    }
+}
+
+/// Position-independent shaped paragraph and first-line baseline cached for live numeric ticking.
+#[derive(Debug, Clone)]
+pub(super) struct ShapedChartLabel {
+    pub(super) shaped: ShapedParagraph,
+    pub(super) first_baseline: f64,
+}
+
+/// Borrowed style and content query for `TickTextCache::get_or_shape`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TickTextRequest<'a> {
+    pub(super) content: &'a str,
+    pub(super) families: &'a [String],
+    pub(super) size: Pt,
+    pub(super) weight: u16,
+    pub(super) italic: bool,
+    pub(super) tnum: bool,
+}
+
+/// Bounded 512-entry FIFO cache of live-ticking chart label shapes (`None` caches missing-glyph aborts).
+#[derive(Debug, Default)]
+pub(super) struct TickTextCache {
+    entries: IndexMap<TickTextCacheKey, Option<Arc<ShapedChartLabel>>>,
+}
+
+impl TickTextCache {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: IndexMap::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains_none_for(&self, req: TickTextRequest<'_>) -> bool {
+        let lookup = TickTextCacheLookup {
+            content: req.content,
+            families: req.families,
+            size_bits: req.size.get().to_bits(),
+            weight: req.weight,
+            italic: req.italic,
+            tnum: req.tnum,
+        };
+        matches!(self.entries.get(&lookup), Some(None))
+    }
+
+    pub(super) fn get_or_shape(
+        &mut self,
+        shaper_slot: &mut Option<OwnedTextShaper>,
+        fonts: &crate::fonts::FontSet,
+        req: TickTextRequest<'_>,
+    ) -> Option<Arc<ShapedChartLabel>> {
+        if req.content.is_empty() || !req.size.is_positive() {
+            return None;
+        }
+        let size_bits = req.size.get().to_bits();
+        let lookup = TickTextCacheLookup {
+            content: req.content,
+            families: req.families,
+            size_bits,
+            weight: req.weight,
+            italic: req.italic,
+            tnum: req.tnum,
+        };
+        if let Some(cached) = self.entries.get(&lookup) {
+            return cached.clone();
+        }
+
+        let shaper = shaper_slot.get_or_insert_with(|| OwnedTextShaper::new(fonts));
+        let family_refs: Vec<&str> = req.families.iter().map(String::as_str).collect();
+        let run_style = ShapingRunStyle {
+            families: &family_refs,
+            size: req.size,
+            weight: req.weight,
+            italic: req.italic,
+            letter_spacing: Pt::ZERO,
+            tnum: req.tnum,
+            superscript: false,
+        };
+        let runs = [ShapingRun {
+            text: req.content,
+            style: run_style,
+            run_index: 0,
+            link_index: None,
+        }];
+        let spec = ParagraphSpec {
+            base_style: run_style,
+            leading: req.size,
+            align: TextAlign::Start,
+            runs: &runs,
+        };
+        let shaped = shaper.shape_paragraph(fonts, &spec, TextWidthConstraint::Unbounded);
+        let value = if !shaped.missing_glyphs.is_empty() {
+            None
+        } else {
+            let first_baseline = shaped
+                .first_baseline()
+                .map_or(0.0_f64, |b| f64::from(b.get()));
+            Some(Arc::new(ShapedChartLabel {
+                shaped,
+                first_baseline,
+            }))
+        };
+
+        if self.entries.len() >= MAX_TICK_TEXT_CACHE_ENTRIES {
+            self.entries.shift_remove_index(0);
+        }
+        self.entries.insert(
+            TickTextCacheKey {
+                content: req.content.to_owned(),
+                families: req.families.to_vec(),
+                size_bits,
+                weight: req.weight,
+                italic: req.italic,
+                tnum: req.tnum,
+            },
+            value.clone(),
+        );
+        value
+    }
+}
+
 /// Per-session mutable caches split from scratch pixmaps to avoid borrow conflicts across frames
 /// and multi-buffer transitions.
 #[derive(Debug, Default)]
@@ -109,6 +301,8 @@ pub(crate) struct RasterCaches {
     chart_texts: IndexMap<NodeId, Vec<Option<PreShapedChartText>>>,
     dashed_paths: DashedPathCache,
     mask_pool: MaskPool,
+    tick_shaper: Option<OwnedTextShaper>,
+    tick_texts: TickTextCache,
 }
 
 impl RasterCaches {
@@ -119,13 +313,15 @@ impl RasterCaches {
             chart_texts: IndexMap::new(),
             dashed_paths: DashedPathCache::new(),
             mask_pool: MaskPool::new(),
+            tick_shaper: None,
+            tick_texts: TickTextCache::new(),
         }
     }
 }
 
 /// Owned `'static + Send + Sync` stateful rasterizer session sharing compiled document state
 /// in `O(1)` via `Arc` and reusing glyph, chart-text, image, dashed-path, pixmap,
-/// transition-buffer, and clip-mask caches.
+/// transition-buffer, morph-topology, and clip-mask caches.
 #[derive(Debug)]
 pub struct RasterSession {
     inner: Arc<CompiledInner>,
@@ -134,6 +330,7 @@ pub struct RasterSession {
     scratch_pixmap: Option<Pixmap>,
     transition_from_pixmap: Option<Pixmap>,
     transition_to_pixmap: Option<Pixmap>,
+    morph_topologies: IndexMap<morph::MorphTopologyKey, morph::MorphTopology>,
 }
 
 /// Validates `RasterOptions` domain bounds before checking document Pass 3 diagnostics.
@@ -192,6 +389,7 @@ pub(crate) fn create_raster_session(
         scratch_pixmap: None,
         transition_from_pixmap: None,
         transition_to_pixmap: None,
+        morph_topologies: IndexMap::new(),
     })
 }
 
@@ -238,8 +436,8 @@ impl RasterSession {
         encode_rgba_png(w.get(), h.get(), pixmap.data())
     }
 
-    /// Renders a cross-page composited transition (`fade` or `slide`) between `from_page` and
-    /// `to_page` into an opaque RGBA8 frame.
+    /// Renders a cross-page composited transition (`fade`, `slide`, or `morph`) between `from_page`
+    /// and `to_page` into an opaque RGBA8 frame.
     pub fn render_transition(
         &mut self,
         from_page: &PageSelector,
@@ -378,6 +576,14 @@ impl RasterSession {
             None => None,
         };
 
+        let validated_kind = match &transition.kind {
+            TransitionKind::Fade {} => ValidatedTransitionKind::Fade,
+            TransitionKind::Slide { direction } => ValidatedTransitionKind::Slide(*direction),
+            TransitionKind::Morph { exclude, pairs } => ValidatedTransitionKind::Morph(
+                validate_morph_overrides(&self.inner.doc, from_idx, to_idx, exclude, pairs)?,
+            ),
+        };
+
         let (w_from, h_from) = resolve_canvas_dimensions(from_size, self.options.size)?;
         let (w_to, h_to) = resolve_canvas_dimensions(to_size, self.options.size)?;
         if w_from != w_to || h_from != h_to {
@@ -429,83 +635,106 @@ impl RasterSession {
             return Ok((w_from, h_from));
         }
 
-        ensure_pixmap_size(
-            &mut self.scratch_pixmap,
-            target_w,
-            target_h,
-            "raster canvas",
-        )?;
-
-        // Intermediate transition (`0 < p < 1`): render both pages into reused `(W, H)` pixmaps.
-        ensure_pixmap_size(
-            &mut self.transition_from_pixmap,
-            target_w,
-            target_h,
-            "transition from pixmap",
-        )?;
-        ensure_pixmap_size(
-            &mut self.transition_to_pixmap,
-            target_w,
-            target_h,
-            "transition to pixmap",
-        )?;
-
-        {
-            let Some(from_pm) = self.transition_from_pixmap.as_mut() else {
-                return Err(F10Error::RasterEmitFailed {
-                    reason: "missing transition from pixmap".to_owned(),
-                });
-            };
-            paint_page_params(
-                &self.inner,
-                &mut self.caches,
-                from_pm,
-                PagePaintParams {
-                    page_idx: from_idx,
+        match validated_kind {
+            ValidatedTransitionKind::Fade => {
+                paint_full_canvas_transition(
+                    &self.inner,
+                    &mut self.caches,
+                    &mut self.scratch_pixmap,
+                    &mut self.transition_from_pixmap,
+                    &mut self.transition_to_pixmap,
+                    FullCanvasTransitionParams {
+                        from_idx,
+                        to_idx,
+                        size_mode: self.options.size,
+                        active_from,
+                        active_to,
+                        mode: FullCanvasTransition::Fade,
+                        progress: transition.progress,
+                        target_w,
+                        target_h,
+                    },
+                )?;
+            }
+            ValidatedTransitionKind::Slide(direction) => {
+                paint_full_canvas_transition(
+                    &self.inner,
+                    &mut self.caches,
+                    &mut self.scratch_pixmap,
+                    &mut self.transition_from_pixmap,
+                    &mut self.transition_to_pixmap,
+                    FullCanvasTransitionParams {
+                        from_idx,
+                        to_idx,
+                        size_mode: self.options.size,
+                        active_from,
+                        active_to,
+                        mode: FullCanvasTransition::Slide(direction),
+                        progress: transition.progress,
+                        target_w,
+                        target_h,
+                    },
+                )?;
+            }
+            ValidatedTransitionKind::Morph(overrides) => {
+                let key = morph::MorphTopologyKey {
+                    from_idx,
+                    to_idx,
+                    overrides,
+                };
+                let topo_idx = if let Some(idx) = self.morph_topologies.get_index_of(&key) {
+                    idx
+                } else {
+                    if self.morph_topologies.len() >= morph::MAX_MORPH_TOPOLOGY_CACHE_ENTRIES {
+                        self.morph_topologies.shift_remove_index(0);
+                    }
+                    let topology = morph::MorphTopology::build(
+                        &self.inner.doc,
+                        from_idx,
+                        to_idx,
+                        &key.overrides,
+                    );
+                    let (idx, _) = self.morph_topologies.insert_full(key, topology);
+                    idx
+                };
+                let Some((_, topology)) = self.morph_topologies.get_index(topo_idx) else {
+                    return Err(F10Error::RasterEmitFailed {
+                        reason: format!("missing cached morph topology for ({from_idx}, {to_idx})"),
+                    });
+                };
+                morph::paint_morph_transition(morph::MorphTransitionCtx {
+                    inner: &self.inner,
+                    caches: &mut self.caches,
+                    scratch_pixmap: &mut self.scratch_pixmap,
+                    transition_from_pixmap: &mut self.transition_from_pixmap,
+                    transition_to_pixmap: &mut self.transition_to_pixmap,
+                    topology,
+                    from_idx,
+                    to_idx,
                     size_mode: self.options.size,
-                    frame: active_from,
-                },
-            )?;
+                    active_from,
+                    active_to,
+                    progress: transition.progress,
+                    target_w,
+                    target_h,
+                })?;
+            }
         }
-        {
-            let Some(to_pm) = self.transition_to_pixmap.as_mut() else {
-                return Err(F10Error::RasterEmitFailed {
-                    reason: "missing transition to pixmap".to_owned(),
-                });
-            };
-            paint_page_params(
-                &self.inner,
-                &mut self.caches,
-                to_pm,
-                PagePaintParams {
-                    page_idx: to_idx,
-                    size_mode: self.options.size,
-                    frame: active_to,
-                },
-            )?;
-        }
-
-        let (Some(dst), Some(from_pm), Some(to_pm)) = (
-            self.scratch_pixmap.as_mut(),
-            self.transition_from_pixmap.as_ref(),
-            self.transition_to_pixmap.as_ref(),
-        ) else {
-            return Err(F10Error::RasterEmitFailed {
-                reason: "missing transition compositing pixmaps".to_owned(),
-            });
-        };
-
-        composite_transition_inner(
-            dst,
-            from_pm,
-            to_pm,
-            transition.kind,
-            transition.progress,
-            target_w,
-            target_h,
-        );
 
         Ok((w_from, h_from))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn morph_topology_cache_len(&self) -> usize {
+        self.morph_topologies.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transition_scratch_allocated(&self) -> (bool, bool) {
+        (
+            self.transition_from_pixmap.is_some(),
+            self.transition_to_pixmap.is_some(),
+        )
     }
 
     #[cfg(test)]
@@ -527,9 +756,134 @@ impl RasterSession {
     }
 
     #[cfg(test)]
+    pub(crate) fn tick_cache_stats(&self) -> (bool, usize) {
+        (
+            self.caches.tick_shaper.is_some(),
+            self.caches.tick_texts.len(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn tick_cache_contains_none(&self, req: TickTextRequest<'_>) -> bool {
+        self.caches.tick_texts.contains_none_for(req)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mask_pool_len(&self) -> usize {
+        self.caches.mask_pool.pooled_sizes().len()
+    }
+
+    #[cfg(test)]
     pub(crate) fn layout(&self) -> &LaidOutDocument {
         &self.inner.layout
     }
+}
+
+enum ValidatedTransitionKind {
+    Fade,
+    Slide(SlideDirection),
+    Morph(ValidatedMorphOverrides),
+}
+
+enum FullCanvasTransition {
+    Fade,
+    Slide(SlideDirection),
+}
+
+struct FullCanvasTransitionParams<'a> {
+    from_idx: usize,
+    to_idx: usize,
+    size_mode: RasterSize,
+    active_from: Option<&'a ValidatedFrameState>,
+    active_to: Option<&'a ValidatedFrameState>,
+    mode: FullCanvasTransition,
+    progress: f32,
+    target_w: u32,
+    target_h: u32,
+}
+
+fn paint_full_canvas_transition(
+    inner: &CompiledInner,
+    caches: &mut RasterCaches,
+    scratch_pixmap: &mut Option<Pixmap>,
+    transition_from_pixmap: &mut Option<Pixmap>,
+    transition_to_pixmap: &mut Option<Pixmap>,
+    params: FullCanvasTransitionParams<'_>,
+) -> Result<(), F10Error> {
+    ensure_pixmap_size(
+        scratch_pixmap,
+        params.target_w,
+        params.target_h,
+        "raster canvas",
+    )?;
+    ensure_pixmap_size(
+        transition_from_pixmap,
+        params.target_w,
+        params.target_h,
+        "transition from pixmap",
+    )?;
+    ensure_pixmap_size(
+        transition_to_pixmap,
+        params.target_w,
+        params.target_h,
+        "transition to pixmap",
+    )?;
+
+    {
+        let Some(from_pm) = transition_from_pixmap.as_mut() else {
+            return Err(F10Error::RasterEmitFailed {
+                reason: "missing transition from pixmap".to_owned(),
+            });
+        };
+        paint_page_params(
+            inner,
+            caches,
+            from_pm,
+            PagePaintParams {
+                page_idx: params.from_idx,
+                size_mode: params.size_mode,
+                frame: params.active_from,
+            },
+        )?;
+    }
+    {
+        let Some(to_pm) = transition_to_pixmap.as_mut() else {
+            return Err(F10Error::RasterEmitFailed {
+                reason: "missing transition to pixmap".to_owned(),
+            });
+        };
+        paint_page_params(
+            inner,
+            caches,
+            to_pm,
+            PagePaintParams {
+                page_idx: params.to_idx,
+                size_mode: params.size_mode,
+                frame: params.active_to,
+            },
+        )?;
+    }
+
+    let (Some(dst), Some(from_pm), Some(to_pm)) = (
+        scratch_pixmap.as_mut(),
+        transition_from_pixmap.as_ref(),
+        transition_to_pixmap.as_ref(),
+    ) else {
+        return Err(F10Error::RasterEmitFailed {
+            reason: "missing transition compositing pixmaps".to_owned(),
+        });
+    };
+
+    composite_transition_inner(
+        dst,
+        from_pm,
+        to_pm,
+        params.mode,
+        params.progress,
+        params.target_w,
+        params.target_h,
+    );
+    Ok(())
 }
 
 fn ensure_pixmap_size(
@@ -554,7 +908,7 @@ fn composite_transition_inner(
     dst: &mut Pixmap,
     from_pm: &Pixmap,
     to_pm: &Pixmap,
-    kind: TransitionKind,
+    mode: FullCanvasTransition,
     progress: f32,
     width: u32,
     inner_h: u32,
@@ -565,8 +919,8 @@ fn composite_transition_inner(
         quality: FilterQuality::Nearest,
     };
 
-    match kind {
-        TransitionKind::Fade {} => {
+    match mode {
+        FullCanvasTransition::Fade => {
             dst.draw_pixmap(
                 0,
                 0,
@@ -589,7 +943,7 @@ fn composite_transition_inner(
                 None,
             );
         }
-        TransitionKind::Slide { direction } => {
+        FullCanvasTransition::Slide(direction) => {
             let (axis_len, dx, dy) = match direction {
                 SlideDirection::Left => (width, -1_i32, 0_i32),
                 SlideDirection::Right => (width, 1_i32, 0_i32),
@@ -751,6 +1105,153 @@ pub(crate) fn resolve_page_viewport(
     }
 }
 
+/// Shared camera projection derived from page size, resting viewport, canvas size, and optional
+/// active `ValidatedCamera`. Consumed by both `paint_page_params` and `morph.rs`.
+#[derive(Clone, Copy)]
+struct ResolvedCameraProjection {
+    pass1_ts: Transform,
+    resting_placed_rect: [f32; 4],
+    cam_placed_rect: Option<[f32; 4]>,
+    mediabox_clip_rect: Option<[f32; 4]>,
+    wash_placed_rect: [f32; 4],
+    has_camera_zoom: bool,
+}
+
+fn resolve_camera_projection(
+    page_size: Size,
+    vp: ResolvedPageViewport,
+    pixmap_size: (u32, u32),
+    size_mode: RasterSize,
+    active_camera: Option<&ValidatedCamera>,
+) -> Result<ResolvedCameraProjection, F10Error> {
+    let has_camera_zoom = active_camera.is_some_and(|cam| !cam.is_identity_view);
+    let canvas_w = pixmap_size.0 as f32;
+    let canvas_h = pixmap_size.1 as f32;
+    let base_ts = Transform::from_row(vp.scale, 0.0, 0.0, vp.scale, vp.offset_x, vp.offset_y);
+    let resting_placed_rect = [vp.offset_x, vp.offset_y, vp.placed_w, vp.placed_h];
+
+    let (pass1_ts, cam_placed_rect, mediabox_clip_rect) = if let Some(cam) = active_camera
+        && !cam.is_identity_view
+    {
+        let eff_scale_f64 = cam.eff_scale;
+        let page_w_f64 = f64::from(page_size.width().get());
+        let page_h_f64 = f64::from(page_size.height().get());
+        let cam_x0_f64 = -cam.view_x * eff_scale_f64;
+        let cam_y0_f64 = -cam.view_y * eff_scale_f64;
+        let cam_x1_f64 = (page_w_f64 - cam.view_x) * eff_scale_f64;
+        let cam_y1_f64 = (page_h_f64 - cam.view_y) * eff_scale_f64;
+        let eff_scale = eff_scale_f64 as f32;
+        let eff_tx = cam_x0_f64 as f32;
+        let eff_ty = cam_y0_f64 as f32;
+        let cam_w = (page_w_f64 * eff_scale_f64) as f32;
+        let cam_h = (page_h_f64 * eff_scale_f64) as f32;
+        let cam_ts = Transform::from_row(eff_scale, 0.0, 0.0, eff_scale, eff_tx, eff_ty);
+        if !cam_ts.is_finite() || !cam_w.is_finite() || !cam_h.is_finite() {
+            return Err(F10Error::RasterEmitFailed {
+                reason: format!(
+                    "camera transform overflows coordinate space (zoom={}, view=({}, {}))",
+                    cam.zoom, cam.view_x, cam.view_y
+                ),
+            });
+        }
+
+        let (frame_w_f64, frame_h_f64) = match size_mode {
+            RasterSize::Canvas { .. } => (f64::from(canvas_w), f64::from(canvas_h)),
+            RasterSize::Scale { .. } => (f64::from(vp.placed_w), f64::from(vp.placed_h)),
+        };
+        let clip_x0 = cam_x0_f64.max(0.0);
+        let clip_y0 = cam_y0_f64.max(0.0);
+        let clip_x1 = cam_x1_f64.min(frame_w_f64);
+        let clip_y1 = cam_y1_f64.min(frame_h_f64);
+        let covers_canvas = clip_x0 <= 1e-6
+            && clip_y0 <= 1e-6
+            && clip_x1 >= f64::from(canvas_w) - 1e-6
+            && clip_y1 >= f64::from(canvas_h) - 1e-6;
+        let clip_rect = if covers_canvas {
+            None
+        } else {
+            Some([
+                clip_x0 as f32,
+                clip_y0 as f32,
+                (clip_x1 - clip_x0).max(0.0) as f32,
+                (clip_y1 - clip_y0).max(0.0) as f32,
+            ])
+        };
+
+        (cam_ts, Some([eff_tx, eff_ty, cam_w, cam_h]), clip_rect)
+    } else {
+        let clip_rect = if vp.needs_mediabox_clip {
+            Some(resting_placed_rect)
+        } else {
+            None
+        };
+        (base_ts, None, clip_rect)
+    };
+
+    let wash_placed_rect = cam_placed_rect.unwrap_or(resting_placed_rect);
+    Ok(ResolvedCameraProjection {
+        pass1_ts,
+        resting_placed_rect,
+        cam_placed_rect,
+        mediabox_clip_rect,
+        wash_placed_rect,
+        has_camera_zoom,
+    })
+}
+
+/// Paints opaque `#FFFFFF` base, resting mattes, and optional `Page.fill` (including two-region
+/// clipped zoomed `LinearGradient` with white reset for semi-transparent stops).
+fn paint_page_shell(
+    pixmap: &mut Pixmap,
+    mask_pool: &mut MaskPool,
+    dest_rect: SkiaRect,
+    page_fill: Option<&BoundFill>,
+    proj: &ResolvedCameraProjection,
+) -> Result<(), F10Error> {
+    pixmap.fill(Color::WHITE);
+
+    let Some(fill) = page_fill else {
+        return Ok(());
+    };
+    match fill {
+        BoundFill::Solid(_) => {
+            paint_page_fill(pixmap, dest_rect, proj.resting_placed_rect, fill, None);
+        }
+        BoundFill::LinearGradient { stops, .. } => {
+            if let Some(cam_rect) = proj.cam_placed_rect {
+                if let Some([cx, cy, cw, ch]) = proj.mediabox_clip_rect {
+                    paint_page_fill(pixmap, dest_rect, proj.resting_placed_rect, fill, None);
+                    if let Some(clip_path) = rounded_rect_path(cx, cy, cw, ch, 0.0) {
+                        let mut mask = mask_pool.acquire(pixmap.width(), pixmap.height())?;
+                        mask.fill_path(&clip_path, FillRule::Winding, true, Transform::identity());
+                        if stops.iter().any(|stop| stop.color.a < 255) {
+                            let white_paint = Paint {
+                                shader: Shader::SolidColor(Color::WHITE),
+                                blend_mode: BlendMode::SourceOver,
+                                anti_alias: false,
+                                ..Paint::default()
+                            };
+                            pixmap.fill_rect(
+                                dest_rect,
+                                &white_paint,
+                                Transform::identity(),
+                                Some(&mask),
+                            );
+                        }
+                        paint_page_fill(pixmap, dest_rect, cam_rect, fill, Some(&mask));
+                        mask_pool.release(mask);
+                    }
+                } else {
+                    paint_page_fill(pixmap, dest_rect, cam_rect, fill, None);
+                }
+            } else {
+                paint_page_fill(pixmap, dest_rect, proj.resting_placed_rect, fill, None);
+            }
+        }
+    }
+    Ok(())
+}
+
 struct PagePaintParams<'a> {
     page_idx: usize,
     size_mode: RasterSize,
@@ -788,104 +1289,28 @@ fn paint_page_params(
     };
 
     let active_camera = params.frame.and_then(|fs| fs.camera.as_ref());
-    let has_camera_zoom = active_camera.is_some_and(|cam| !cam.is_identity_view);
+    let proj = resolve_camera_projection(
+        laid_out_page.size,
+        vp,
+        pixmap_size,
+        params.size_mode,
+        active_camera,
+    )?;
 
-    let canvas_w = pixmap_size.0 as f32;
-    let canvas_h = pixmap_size.1 as f32;
-    let base_ts = Transform::from_row(vp.scale, 0.0, 0.0, vp.scale, vp.offset_x, vp.offset_y);
-    let resting_placed_rect = [vp.offset_x, vp.offset_y, vp.placed_w, vp.placed_h];
+    paint_page_shell(
+        pixmap,
+        &mut caches.mask_pool,
+        dest_rect,
+        bound_page.fill.as_ref(),
+        &proj,
+    )?;
 
-    let (pass1_ts, cam_placed_rect, mediabox_clip_rect) = if let Some(cam) = active_camera
-        && !cam.is_identity_view
-    {
-        let eff_scale_f64 = cam.eff_scale;
-        let page_w_f64 = f64::from(laid_out_page.size.width().get());
-        let page_h_f64 = f64::from(laid_out_page.size.height().get());
-        let cam_x0_f64 = -cam.view_x * eff_scale_f64;
-        let cam_y0_f64 = -cam.view_y * eff_scale_f64;
-        let cam_x1_f64 = (page_w_f64 - cam.view_x) * eff_scale_f64;
-        let cam_y1_f64 = (page_h_f64 - cam.view_y) * eff_scale_f64;
-        let eff_scale = eff_scale_f64 as f32;
-        let eff_tx = cam_x0_f64 as f32;
-        let eff_ty = cam_y0_f64 as f32;
-        let cam_w = (page_w_f64 * eff_scale_f64) as f32;
-        let cam_h = (page_h_f64 * eff_scale_f64) as f32;
-        let cam_ts = Transform::from_row(eff_scale, 0.0, 0.0, eff_scale, eff_tx, eff_ty);
-        if !cam_ts.is_finite() || !cam_w.is_finite() || !cam_h.is_finite() {
-            return Err(F10Error::RasterEmitFailed {
-                reason: format!(
-                    "camera transform overflows coordinate space (zoom={}, view=({}, {}))",
-                    cam.zoom, cam.view_x, cam.view_y
-                ),
-            });
-        }
-
-        let (frame_w_f64, frame_h_f64) = match params.size_mode {
-            RasterSize::Canvas { .. } => (f64::from(canvas_w), f64::from(canvas_h)),
-            RasterSize::Scale { .. } => (f64::from(vp.placed_w), f64::from(vp.placed_h)),
-        };
-        let clip_x0 = cam_x0_f64.max(0.0);
-        let clip_y0 = cam_y0_f64.max(0.0);
-        let clip_x1 = cam_x1_f64.min(frame_w_f64);
-        let clip_y1 = cam_y1_f64.min(frame_h_f64);
-        let covers_canvas = clip_x0 <= 1e-6
-            && clip_y0 <= 1e-6
-            && clip_x1 >= f64::from(canvas_w) - 1e-6
-            && clip_y1 >= f64::from(canvas_h) - 1e-6;
-        let clip_rect = if covers_canvas {
-            None
-        } else {
-            Some([
-                clip_x0 as f32,
-                clip_y0 as f32,
-                (clip_x1 - clip_x0).max(0.0) as f32,
-                (clip_y1 - clip_y0).max(0.0) as f32,
-            ])
-        };
-
-        (cam_ts, Some([eff_tx, eff_ty, cam_w, cam_h]), clip_rect)
-    } else {
-        let clip_rect = if vp.needs_mediabox_clip {
-            Some(resting_placed_rect)
-        } else {
-            None
-        };
-        (base_ts, None, clip_rect)
-    };
-    let needs_mediabox_clip = mediabox_clip_rect.is_some();
-
-    // Initialize opaque `#FFFFFF` base across the canvas.
-    pixmap.fill(Color::WHITE);
-
-    // Paint optional `Page.fill`:
-    // - `Solid`: uniform everywhere; paint once over `dest_rect`.
-    // - `LinearGradient` under active zoom on non-matted canvas: paint once in camera space.
-    // - `LinearGradient` under active zoom on matted/clipped canvas: paint resting fill first for
-    //   steady mattes, then repaint zoomed gradient inside the MediaBox clip.
-    let mut needs_clipped_zoomed_gradient = false;
-    if let Some(fill) = &bound_page.fill {
-        match fill {
-            BoundFill::Solid(_) => {
-                paint_page_fill(pixmap, dest_rect, resting_placed_rect, fill, None);
-            }
-            BoundFill::LinearGradient { .. } => {
-                if let Some(cam_rect) = cam_placed_rect {
-                    if needs_mediabox_clip {
-                        paint_page_fill(pixmap, dest_rect, resting_placed_rect, fill, None);
-                        needs_clipped_zoomed_gradient = true;
-                    } else {
-                        paint_page_fill(pixmap, dest_rect, cam_rect, fill, None);
-                    }
-                } else {
-                    paint_page_fill(pixmap, dest_rect, resting_placed_rect, fill, None);
-                }
-            }
-        }
-    }
-
-    let wash_placed_rect = cam_placed_rect.unwrap_or(resting_placed_rect);
     let has_emphasis = params.frame.is_some_and(|fs| !fs.emphasis_boxes.is_empty());
-    if laid_out_page.root.is_none() && !has_emphasis && !needs_clipped_zoomed_gradient {
+    let has_spotlight = params
+        .frame
+        .and_then(|fs| fs.spotlight.as_ref())
+        .is_some_and(|s| !s.is_resting_identity());
+    if laid_out_page.root.is_none() && !has_emphasis && !has_spotlight {
         return Ok(());
     }
 
@@ -893,8 +1318,8 @@ fn paint_page_params(
         pixmap,
         &mut caches.mask_pool,
         vp.scale,
-        pass1_ts,
-        !has_camera_zoom,
+        proj.pass1_ts,
+        !proj.has_camera_zoom,
     );
     let paint_result = {
         let mut ctx = RasterContext {
@@ -905,29 +1330,10 @@ fn paint_page_params(
             chart_texts: &mut caches.chart_texts,
             dashed_paths: &mut caches.dashed_paths,
             frame: params.frame,
+            morph_paint: None,
+            morph_in_foreground: false,
         };
         let mut paint_page_body = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-            if needs_clipped_zoomed_gradient
-                && let Some(fill @ BoundFill::LinearGradient { stops, .. }) = &bound_page.fill
-                && let Some(cam_rect) = cam_placed_rect
-            {
-                if stops.iter().any(|stop| stop.color.a < 255) {
-                    let white_paint = Paint {
-                        shader: Shader::SolidColor(Color::WHITE),
-                        blend_mode: BlendMode::SourceOver,
-                        anti_alias: false,
-                        ..Paint::default()
-                    };
-                    t.pixmap.fill_rect(
-                        dest_rect,
-                        &white_paint,
-                        Transform::identity(),
-                        t.clips.active(),
-                    );
-                }
-                paint_page_fill(t.pixmap, dest_rect, cam_rect, fill, t.clips.active());
-            }
-
             // Pass 1 camera space: page root -> spotlight wash -> EmphasisBox borders.
             if let Some(root_id) = laid_out_page.root {
                 ctx.paint_node(t, root_id)?;
@@ -941,18 +1347,19 @@ fn paint_page_params(
                     spotlight,
                     bound_page.fill.as_ref(),
                     dest_rect,
-                    wash_placed_rect,
+                    proj.wash_placed_rect,
+                    1.0,
                 )?;
             }
             if let Some(fs) = params.frame
                 && !fs.emphasis_boxes.is_empty()
             {
-                ctx.paint_emphasis_boxes(t, &fs.emphasis_boxes, bound_page.fill.as_ref())?;
+                ctx.paint_emphasis_boxes(t, &fs.emphasis_boxes, bound_page.fill.as_ref(), 1.0)?;
             }
             Ok(())
         };
 
-        if let Some([cx, cy, cw, ch]) = mediabox_clip_rect {
+        if let Some([cx, cy, cw, ch]) = proj.mediabox_clip_rect {
             if let Some(clip_path) = rounded_rect_path(cx, cy, cw, ch, 0.0) {
                 target.with_clip_path(&clip_path, FillRule::Winding, Transform::identity(), |t| {
                     paint_page_body(t)
@@ -988,6 +1395,56 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, F10E
     Ok(out)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnmatchedPass {
+    Behind,
+    Foreground,
+}
+
+struct UnmatchedPassFilter<'a> {
+    pass: UnmatchedPass,
+    excluded: &'a IndexSet<NodeId>,
+    foreground_roots: &'a IndexSet<NodeId>,
+    foreground_ancestors: &'a IndexSet<NodeId>,
+    foreground_diagram_connectors: &'a IndexSet<NodeId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoxPaintPart {
+    Full,
+    PreDescendant,
+    StrokeOnly,
+}
+
+struct ActorRenderFilter<'a> {
+    actor_root: NodeId,
+    excluded: &'a IndexSet<NodeId>,
+    root_box_part: BoxPaintPart,
+}
+
+enum MorphPaintMode<'a> {
+    Unmatched(UnmatchedPassFilter<'a>),
+    Actor(ActorRenderFilter<'a>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BoxRenderMode {
+    Full,
+    PreDescendant,
+    StrokeOnly,
+    DescendantOnly,
+}
+
+impl From<BoxPaintPart> for BoxRenderMode {
+    fn from(part: BoxPaintPart) -> Self {
+        match part {
+            BoxPaintPart::Full => Self::Full,
+            BoxPaintPart::PreDescendant => Self::PreDescendant,
+            BoxPaintPart::StrokeOnly => Self::StrokeOnly,
+        }
+    }
+}
+
 struct RasterContext<'a> {
     inner: &'a CompiledInner,
     page_idx: usize,
@@ -996,6 +1453,8 @@ struct RasterContext<'a> {
     chart_texts: &'a mut IndexMap<NodeId, Vec<Option<PreShapedChartText>>>,
     dashed_paths: &'a mut DashedPathCache,
     frame: Option<&'a ValidatedFrameState>,
+    morph_paint: Option<MorphPaintMode<'a>>,
+    morph_in_foreground: bool,
 }
 
 struct ResolvedEmphasisRegion {
@@ -1171,6 +1630,14 @@ fn rect_to_bbox(rect: Rect) -> [f32; 4] {
 }
 
 impl<'a> RasterContext<'a> {
+    fn active_excluded(&self) -> Option<&'a IndexSet<NodeId>> {
+        match &self.morph_paint {
+            None => None,
+            Some(MorphPaintMode::Unmatched(filter)) => Some(filter.excluded),
+            Some(MorphPaintMode::Actor(filter)) => Some(filter.excluded),
+        }
+    }
+
     fn node_override(&self, node_id: NodeId) -> Option<&ValidatedTargetOverride> {
         self.frame
             .and_then(|fs| fs.node_overrides.get(&node_id))
@@ -1181,6 +1648,56 @@ impl<'a> RasterContext<'a> {
         &mut self,
         target: &mut RenderTarget<'_>,
         node_id: NodeId,
+    ) -> Result<(), F10Error> {
+        let box_mode = match &self.morph_paint {
+            None => BoxRenderMode::Full,
+            Some(MorphPaintMode::Unmatched(filter)) => match filter.pass {
+                UnmatchedPass::Behind => {
+                    if filter.excluded.contains(&node_id)
+                        || filter.foreground_roots.contains(&node_id)
+                    {
+                        return Ok(());
+                    }
+                    BoxRenderMode::Full
+                }
+                UnmatchedPass::Foreground => {
+                    if self.morph_in_foreground {
+                        BoxRenderMode::Full
+                    } else if filter.foreground_roots.contains(&node_id) {
+                        let prev = self.morph_in_foreground;
+                        self.morph_in_foreground = true;
+                        let res = self.paint_node_inner(target, node_id, BoxRenderMode::Full);
+                        self.morph_in_foreground = prev;
+                        return res;
+                    } else if filter.foreground_ancestors.contains(&node_id)
+                        || filter.foreground_diagram_connectors.contains(&node_id)
+                    {
+                        BoxRenderMode::DescendantOnly
+                    } else {
+                        return Ok(());
+                    }
+                }
+            },
+            Some(MorphPaintMode::Actor(filter)) => {
+                if node_id != filter.actor_root && filter.excluded.contains(&node_id) {
+                    return Ok(());
+                }
+                if node_id == filter.actor_root {
+                    BoxRenderMode::from(filter.root_box_part)
+                } else {
+                    BoxRenderMode::Full
+                }
+            }
+        };
+
+        self.paint_node_inner(target, node_id, box_mode)
+    }
+
+    fn paint_node_inner(
+        &mut self,
+        target: &mut RenderTarget<'_>,
+        node_id: NodeId,
+        box_mode: BoxRenderMode,
     ) -> Result<(), F10Error> {
         let Some(bound_node) = self.inner.doc.node(node_id) else {
             return Err(F10Error::RasterEmitFailed {
@@ -1193,19 +1710,42 @@ impl<'a> RasterContext<'a> {
             });
         };
 
-        let node_ov = self.node_override(node_id).cloned();
-
         // `Box` folds static `box.opacity * ov.opacity` into one single isolated opacity layer.
         if let BoundNode::Box(bound_box) = &bound_node.kind {
+            if box_mode == BoxRenderMode::StrokeOnly && bound_box.stroke.is_none() {
+                return Ok(());
+            }
+            let node_ov = self.node_override(node_id).cloned();
             return self.paint_box(
                 target,
                 node_id,
                 bound_box,
                 laid_out_node.rect,
                 node_ov.as_ref(),
+                box_mode,
             );
         }
 
+        match box_mode {
+            BoxRenderMode::StrokeOnly => return Ok(()),
+            BoxRenderMode::DescendantOnly => match &bound_node.kind {
+                BoundNode::Stack(_)
+                | BoundNode::Row(_)
+                | BoundNode::Grid(_)
+                | BoundNode::Layer(_)
+                | BoundNode::Diagram(_) => {}
+                BoundNode::Box(_)
+                | BoundNode::Text(_)
+                | BoundNode::List(_)
+                | BoundNode::Table(_)
+                | BoundNode::Image(_)
+                | BoundNode::Chart(_)
+                | BoundNode::Rule(_) => return Ok(()),
+            },
+            BoxRenderMode::Full | BoxRenderMode::PreDescendant => {}
+        }
+
+        let node_ov = self.node_override(node_id).cloned();
         let Some(ov) = node_ov else {
             return self.paint_non_box_inner(
                 target,
@@ -1223,8 +1763,14 @@ impl<'a> RasterContext<'a> {
 
         let rect_bbox = rect_to_bbox(laid_out_node.rect);
         let layer_bbox = if op < 1.0 {
-            compute_subtree_bounds(&self.inner.doc, &self.inner.layout, node_id, self.frame)
-                .unwrap_or(rect_bbox)
+            compute_subtree_bounds_excluding(
+                &self.inner.doc,
+                &self.inner.layout,
+                node_id,
+                self.frame,
+                self.active_excluded(),
+            )
+            .unwrap_or(rect_bbox)
         } else {
             rect_bbox
         };
@@ -1437,6 +1983,7 @@ impl<'a> RasterContext<'a> {
         box_node: &BoundBox,
         rect: Rect,
         ov: Option<&ValidatedTargetOverride>,
+        box_mode: BoxRenderMode,
     ) -> Result<(), F10Error> {
         let box_opacity = if box_node.opacity.is_finite() {
             box_node.opacity.clamp(0.0, 1.0)
@@ -1456,17 +2003,20 @@ impl<'a> RasterContext<'a> {
         let rect_bbox = [x, y, x + w, y + h];
 
         let layer_bbox = if opacity < 1.0 {
-            if box_node.clip {
+            if box_mode == BoxRenderMode::StrokeOnly {
+                rect_bbox
+            } else if box_node.clip {
                 if w <= 0.0 || h <= 0.0 {
                     return Ok(());
                 }
                 rect_bbox
             } else {
-                let Some(bbox) = compute_subtree_bounds(
+                let Some(bbox) = compute_subtree_bounds_excluding(
                     &self.inner.doc,
                     &self.inner.layout,
                     node_id,
                     self.frame,
+                    self.active_excluded(),
                 ) else {
                     return Ok(());
                 };
@@ -1478,10 +2028,10 @@ impl<'a> RasterContext<'a> {
 
         let Some(ov) = ov else {
             if opacity >= 1.0 {
-                return self.paint_box_contents(target, box_node, rect);
+                return self.paint_box_contents(target, box_node, rect, box_mode);
             }
             return target.with_opacity_layer(opacity, layer_bbox, |layer_target| {
-                self.paint_box_contents(layer_target, box_node, rect)
+                self.paint_box_contents(layer_target, box_node, rect, box_mode)
             });
         };
 
@@ -1493,7 +2043,7 @@ impl<'a> RasterContext<'a> {
                 anchor_bbox: rect_bbox,
                 layer_bbox,
             },
-            |t| self.paint_box_contents(t, box_node, rect),
+            |t| self.paint_box_contents(t, box_node, rect, box_mode),
         )
     }
 
@@ -1502,6 +2052,7 @@ impl<'a> RasterContext<'a> {
         target: &mut RenderTarget<'_>,
         box_node: &BoundBox,
         rect: Rect,
+        box_mode: BoxRenderMode,
     ) -> Result<(), F10Error> {
         let x = rect.x().get();
         let y = rect.y().get();
@@ -1509,12 +2060,19 @@ impl<'a> RasterContext<'a> {
         let h = rect.height().get();
         let clamped_radius = clamp_radius(box_node.radius.get(), w, h);
 
+        let (paint_fill, paint_child, paint_stroke) = match box_mode {
+            BoxRenderMode::Full => (true, true, true),
+            BoxRenderMode::PreDescendant => (true, true, false),
+            BoxRenderMode::StrokeOnly => (false, false, true),
+            BoxRenderMode::DescendantOnly => (false, true, false),
+        };
+
         // Paint order: opacity -> fill -> optional rounded clip -> child -> pop clip -> stroke -> pop opacity.
-        if let Some(fill) = &box_node.fill {
+        if paint_fill && let Some(fill) = &box_node.fill {
             paint_rect_fill(target, x, y, w, h, clamped_radius, fill);
         }
 
-        if let Some(child_id) = box_node.child {
+        if paint_child && let Some(child_id) = box_node.child {
             if box_node.clip {
                 if w > 0.0
                     && h > 0.0
@@ -1530,7 +2088,7 @@ impl<'a> RasterContext<'a> {
             }
         }
 
-        if let Some(stroke) = &box_node.stroke {
+        if paint_stroke && let Some(stroke) = &box_node.stroke {
             paint_box_stroke(target, x, y, w, h, clamped_radius, stroke)?;
         }
 
@@ -1545,6 +2103,12 @@ impl<'a> RasterContext<'a> {
         owner_op: f32,
         out: &mut Vec<LabelKnockoutShape>,
     ) {
+        if self
+            .active_excluded()
+            .is_some_and(|ex| ex.contains(&node_id))
+        {
+            return;
+        }
         let (Some(bound_node), Some(laid_out_node)) = (
             self.inner.doc.node(node_id),
             self.inner.layout.node(node_id),
@@ -1797,133 +2361,21 @@ impl<'a> RasterContext<'a> {
         laid_out_diagram: &LaidOutDiagram,
         diag_ov: Option<&ValidatedDiagramOverrides>,
     ) -> Result<(), F10Error> {
-        let empty_branch_map: IndexMap<(usize, usize), ValidatedTargetOverride> = IndexMap::new();
-
         for (conn_idx, (bound_conn, laid_out_conn)) in bound_diagram
             .connectors
             .iter()
             .zip(&laid_out_diagram.connectors)
             .enumerate()
         {
-            let conn_ov = diag_ov
-                .and_then(|d| d.connector_overrides.get(&conn_idx))
-                .filter(|ov| !ov.is_resting_identity());
-
-            match (bound_conn, laid_out_conn) {
-                (BoundConnector::Edge(edge), LaidOutConnector::Edge { render_points, .. }) => {
-                    let mut draw_edge = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-                        if let Some(sr) = conn_ov
-                            .and_then(|o| o.stroke_reveal)
-                            .filter(|sr| !sr.is_resting_identity())
-                        {
-                            draw_revealed_connector_polyline(
-                                t,
-                                self.dashed_paths,
-                                render_points,
-                                edge.stroke,
-                                edge.start_arrow,
-                                edge.end_arrow,
-                                sr,
-                            )
-                        } else {
-                            paint_connector_polyline(
-                                t,
-                                render_points,
-                                edge.stroke,
-                                edge.start_arrow,
-                                edge.end_arrow,
-                            )
-                        }
-                    };
-
-                    if let Some(ov) = conn_ov {
-                        let pad = arrow_extent_pad(
-                            edge.stroke.weight.get(),
-                            edge.start_arrow,
-                            edge.end_arrow,
-                        );
-                        if let Some(bbox) = connector_points_bbox(render_points, pad) {
-                            with_override_scope(
-                                target,
-                                OverrideScope::uniform(
-                                    ov.opacity.unwrap_or(1.0),
-                                    ov.transform,
-                                    bbox,
-                                ),
-                                draw_edge,
-                            )?;
-                        }
-                    } else {
-                        draw_edge(target)?;
-                    }
-                }
-                (
-                    BoundConnector::Bus(bus),
-                    LaidOutConnector::Bus {
-                        from_point,
-                        branch_points,
-                        bar_coord,
-                        trunk,
-                        crossbar,
-                        drops,
-                        ..
-                    },
-                ) => {
-                    let branch_overrides = diag_ov
-                        .map(|d| &d.bus_branch_overrides)
-                        .unwrap_or(&empty_branch_map);
-                    let conn_sr = conn_ov.and_then(|o| o.stroke_reveal);
-
-                    let mut draw_bus = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
-                        paint_bus_connector_animated(
-                            t,
-                            self.dashed_paths,
-                            BusConnectorDrawArgs {
-                                bus,
-                                from_point: *from_point,
-                                branch_points,
-                                bar_coord: *bar_coord,
-                                trunk: *trunk,
-                                crossbar: *crossbar,
-                                drops,
-                                connector_reveal: conn_sr,
-                                branch_overrides,
-                                connector_index: conn_idx,
-                            },
-                        )
-                    };
-
-                    if let Some(ov) = conn_ov {
-                        if let Some((resting_bbox, local_layer_bbox)) = bus_connector_bboxes(
-                            bus,
-                            *trunk,
-                            *crossbar,
-                            drops,
-                            conn_idx,
-                            Some(branch_overrides),
-                        ) {
-                            with_override_scope(
-                                target,
-                                OverrideScope {
-                                    opacity: ov.opacity.unwrap_or(1.0),
-                                    transform: ov.transform,
-                                    anchor_bbox: resting_bbox,
-                                    layer_bbox: local_layer_bbox,
-                                },
-                                draw_bus,
-                            )?;
-                        }
-                    } else {
-                        draw_bus(target)?;
-                    }
-                }
-                (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
-                | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
-                    return Err(F10Error::RasterEmitFailed {
-                        reason: format!("diagram connector kind mismatch for node {node_id}"),
-                    });
-                }
-            }
+            paint_single_diagram_connector(
+                target,
+                self.dashed_paths,
+                node_id,
+                conn_idx,
+                bound_conn,
+                laid_out_conn,
+                diag_ov,
+            )?;
         }
 
         Ok(())
@@ -1949,25 +2401,44 @@ impl<'a> RasterContext<'a> {
         // Uniform paint z-order: child -> all connector strokes/arrowheads -> all connector labels.
         self.paint_node(target, bound_diagram.child)?;
 
-        let diag_ov = self
-            .frame
-            .and_then(|fs| fs.diagram_overrides.get(&node_id))
-            .filter(|ov| ov.has_active);
+        let paint_connectors = match &self.morph_paint {
+            None | Some(MorphPaintMode::Actor(_)) => true,
+            Some(MorphPaintMode::Unmatched(filter)) => match filter.pass {
+                UnmatchedPass::Behind => !filter.foreground_diagram_connectors.contains(&node_id),
+                UnmatchedPass::Foreground => {
+                    self.morph_in_foreground
+                        || filter.foreground_diagram_connectors.contains(&node_id)
+                }
+            },
+        };
 
-        if let Some(knockout_mask) =
-            self.build_diagram_label_knockout_mask(target, laid_out_diagram, diag_ov)?
-        {
-            target.with_clip_mask(knockout_mask, |t| {
-                self.paint_diagram_connectors(t, node_id, bound_diagram, laid_out_diagram, diag_ov)
-            })?;
-        } else {
-            self.paint_diagram_connectors(
-                target,
-                node_id,
-                bound_diagram,
-                laid_out_diagram,
-                diag_ov,
-            )?;
+        if paint_connectors {
+            let diag_ov = self
+                .frame
+                .and_then(|fs| fs.diagram_overrides.get(&node_id))
+                .filter(|ov| ov.has_active);
+
+            if let Some(knockout_mask) =
+                self.build_diagram_label_knockout_mask(target, laid_out_diagram, diag_ov)?
+            {
+                target.with_clip_mask(knockout_mask, |t| {
+                    self.paint_diagram_connectors(
+                        t,
+                        node_id,
+                        bound_diagram,
+                        laid_out_diagram,
+                        diag_ov,
+                    )
+                })?;
+            } else {
+                self.paint_diagram_connectors(
+                    target,
+                    node_id,
+                    bound_diagram,
+                    laid_out_diagram,
+                    diag_ov,
+                )?;
+            }
         }
 
         // Connector labels lowered directly into `node_overrides` paint cleanly in z-order.
@@ -2455,7 +2926,7 @@ impl<'a> RasterContext<'a> {
             // Compute row opacity-layer bbox covering cells (expanded by any single-column
             // `TableColumn` transform), paragraphs, and owned horizontal rules, while keeping
             // `row_rect_bbox` as `row_ov`'s resting anchor bbox.
-            let mut row_bounds = SubtreeBounds::new();
+            let mut row_bounds = BboxAccum::new();
             row_bounds.include_rect(
                 table_x,
                 band_top_f64 as f32,
@@ -2674,9 +3145,9 @@ impl<'a> RasterContext<'a> {
                         let cw = laid_out_cell.rect.width().get();
                         let ch = laid_out_cell.rect.height().get();
                         let cell_rect_bbox = [cx, cy, cx + cw, cy + ch];
-                        let mut cell_b = SubtreeBounds::new();
+                        let mut cell_b = BboxAccum::new();
                         cell_b.include_bbox(cell_rect_bbox);
-                        cell_b.include_paragraph(text_x, text_y, &laid_out_cell.paragraph);
+                        include_paragraph(&mut cell_b, text_x, text_y, &laid_out_cell.paragraph);
                         let cell_layer_bbox = cell_b.finish().unwrap_or(cell_rect_bbox);
                         paint_with_table_cell_override(
                             row_t,
@@ -2836,9 +3307,17 @@ impl<'a> RasterContext<'a> {
         page_fill: Option<&BoundFill>,
         dest_rect: SkiaRect,
         wash_placed_rect: [f32; 4],
+        opacity_scale: f32,
     ) -> Result<(), F10Error> {
-        let wash_alpha = (f64::from(spotlight.opacity) * (1.0 - f64::from(spotlight.dim_opacity)))
-            .clamp(0.0, 1.0);
+        if opacity_scale <= 0.0 {
+            return Ok(());
+        }
+        let eff_opacity = if opacity_scale == 1.0 {
+            f64::from(spotlight.opacity)
+        } else {
+            f64::from(spotlight.opacity) * f64::from(opacity_scale.clamp(0.0, 1.0))
+        };
+        let wash_alpha = (eff_opacity * (1.0 - f64::from(spotlight.dim_opacity))).clamp(0.0, 1.0);
         let base_wash_u8 = (wash_alpha * 255.0).round() as u8;
         if base_wash_u8 == 0 {
             return Ok(());
@@ -2954,9 +3433,19 @@ impl<'a> RasterContext<'a> {
         target: &mut RenderTarget<'_>,
         boxes: &[ValidatedEmphasisBox],
         page_fill: Option<&BoundFill>,
+        opacity_scale: f32,
     ) -> Result<(), F10Error> {
+        if opacity_scale <= 0.0 {
+            return Ok(());
+        }
+        let scale_clamped = opacity_scale.clamp(0.0, 1.0);
         for eb in boxes {
-            if eb.opacity <= 0.0 || eb.progress <= 0.0 {
+            let eff_opacity = if opacity_scale == 1.0 {
+                eb.opacity
+            } else {
+                (f64::from(eb.opacity) * f64::from(scale_clamped)) as f32
+            };
+            if eff_opacity <= 0.0 || eb.progress <= 0.0 {
                 continue;
             }
             let Some(resolved) = self.resolve_emphasis_region_rects(&eb.region) else {
@@ -2984,10 +3473,10 @@ impl<'a> RasterContext<'a> {
             }
 
             // 1. Optional fill pass (`Wash` or `Box` with `fill_color`): painted directly onto
-            //    `target.pixmap` with `scale_rgba_alpha(fill_color, eb.opacity)` so `Multiply`
+            //    `target.pixmap` with `scale_rgba_alpha(fill_color, eff_opacity)` so `Multiply`
             //    and `Screen` blend against opaque page pixels and keep `alpha == 255`.
             if let Some(fill_color) = eb.fill_color {
-                let scaled_fill = scale_rgba_alpha(fill_color, eb.opacity);
+                let scaled_fill = scale_rgba_alpha(fill_color, eff_opacity);
                 if scaled_fill.a > 0 {
                     let mut fill_paint = solid_paint(scaled_fill);
                     fill_paint.blend_mode = resolve_emphasis_fill_blend(eb.fill_blend, page_fill);
@@ -3047,7 +3536,7 @@ impl<'a> RasterContext<'a> {
                 (EmphasisStyle::Box, Some(stroke_color)) => {
                     let half_sw = eb.stroke_width * 0.5;
                     let mut pb = PathBuilder::new();
-                    let mut bounds = SubtreeBounds::new();
+                    let mut bounds = BboxAccum::new();
                     let mut any = false;
                     for &[ex, ey, ew, eh] in &padded_rects {
                         let radius = clamp_radius(eb.radius, ew, eh);
@@ -3072,7 +3561,7 @@ impl<'a> RasterContext<'a> {
                 (EmphasisStyle::Underline, Some(stroke_color)) => {
                     let half_sw = eb.stroke_width * 0.5;
                     let mut pb = PathBuilder::new();
-                    let mut bounds = SubtreeBounds::new();
+                    let mut bounds = BboxAccum::new();
                     for &[ex, ey, ew, eh] in &padded_rects {
                         let y_edge = ey + eh;
                         if resolved.is_rtl {
@@ -3114,8 +3603,8 @@ impl<'a> RasterContext<'a> {
                     fill_mode: None,
                     order: None,
                 };
-                if eb.opacity < 1.0 {
-                    target.with_opacity_layer(eb.opacity, stroke_bbox, |t| {
+                if eff_opacity < 1.0 {
+                    target.with_opacity_layer(eff_opacity, stroke_bbox, |t| {
                         stroke_path_with_reveal(t, self.dashed_paths, &path, side, reveal)
                     })?;
                 } else {
@@ -3550,57 +4039,19 @@ fn paint_table_border_band(
     span_end: f32,
     border: BoundTableBorder,
 ) -> Result<(), F10Error> {
-    let mut draw_at = |center_f64: f64, side: BoundStrokeSide| -> Result<(), F10Error> {
-        let center = center_f64 as f32;
-        if !center.is_finite() {
-            return Err(F10Error::RasterEmitFailed {
-                reason: format!("table border center coordinate ({center_f64}) overflows f32"),
-            });
-        }
+    let lines = table_border_band_lines(band_origin_f64, border, EmitTarget::Raster)?;
+    let mut draw_at = |center: f32| -> Result<(), F10Error> {
         let (start, end) = match direction {
             Direction::Horizontal => ((span_start, center), (span_end, center)),
             Direction::Vertical => ((center, span_start), (center, span_end)),
         };
-        draw_line_segment(target, start, end, side)
+        draw_line_segment(target, start, end, lines.side)
     };
-
-    match border {
-        BoundTableBorder::Solid { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Solid,
-            },
-        ),
-        BoundTableBorder::Dashed { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Dashed,
-            },
-        ),
-        BoundTableBorder::Dotted { weight, color } => draw_at(
-            band_origin_f64 + 0.5 * f64::from(weight.get()),
-            BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Dotted,
-            },
-        ),
-        BoundTableBorder::Double { weight, gap, color } => {
-            let w_f64 = f64::from(weight.get());
-            let g_f64 = f64::from(gap.get());
-            let side = BoundStrokeSide {
-                weight,
-                color,
-                style: StrokeStyle::Solid,
-            };
-            draw_at(band_origin_f64 + 0.5 * w_f64, side)?;
-            draw_at(band_origin_f64 + 1.5 * w_f64 + g_f64, side)
-        }
+    draw_at(lines.first_center)?;
+    if let Some(second_center) = lines.second_center {
+        draw_at(second_center)?;
     }
+    Ok(())
 }
 
 fn paint_rule(
@@ -3658,10 +4109,139 @@ fn paint_rule(
     }
 }
 
+/// Paints a single `BoundConnector` / `LaidOutConnector` pair with any active
+/// `ValidatedDiagramOverrides` (`connector_overrides` and `bus_branch_overrides`).
+/// Shared between resting/animated `paint_diagram_connectors` and `morph_diagram.rs`.
+fn paint_single_diagram_connector(
+    target: &mut RenderTarget<'_>,
+    dashed_paths: &mut DashedPathCache,
+    node_id: NodeId,
+    conn_idx: usize,
+    bound_conn: &BoundConnector,
+    laid_out_conn: &LaidOutConnector,
+    diag_ov: Option<&ValidatedDiagramOverrides>,
+) -> Result<(), F10Error> {
+    let empty_branch_map: IndexMap<(usize, usize), ValidatedTargetOverride> = IndexMap::new();
+    let conn_ov = diag_ov
+        .and_then(|d| d.connector_overrides.get(&conn_idx))
+        .filter(|ov| !ov.is_resting_identity());
+
+    match (bound_conn, laid_out_conn) {
+        (BoundConnector::Edge(edge), LaidOutConnector::Edge { render_points, .. }) => {
+            let mut draw_edge = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+                if let Some(sr) = conn_ov
+                    .and_then(|o| o.stroke_reveal)
+                    .filter(|sr| !sr.is_resting_identity())
+                {
+                    draw_revealed_connector_polyline(
+                        t,
+                        dashed_paths,
+                        render_points,
+                        edge.stroke,
+                        edge.start_arrow,
+                        edge.end_arrow,
+                        sr,
+                    )
+                } else {
+                    paint_connector_polyline(
+                        t,
+                        render_points,
+                        edge.stroke,
+                        edge.start_arrow,
+                        edge.end_arrow,
+                    )
+                }
+            };
+
+            if let Some(ov) = conn_ov {
+                let pad =
+                    arrow_extent_pad(edge.stroke.weight.get(), edge.start_arrow, edge.end_arrow);
+                if let Some(bbox) = connector_points_bbox(render_points, pad) {
+                    with_override_scope(
+                        target,
+                        OverrideScope::uniform(ov.opacity.unwrap_or(1.0), ov.transform, bbox),
+                        draw_edge,
+                    )?;
+                }
+            } else {
+                draw_edge(target)?;
+            }
+            Ok(())
+        }
+        (
+            BoundConnector::Bus(bus),
+            LaidOutConnector::Bus {
+                from_point,
+                branch_points,
+                bar_coord,
+                trunk,
+                crossbar,
+                drops,
+                ..
+            },
+        ) => {
+            let branch_overrides = diag_ov
+                .map(|d| &d.bus_branch_overrides)
+                .unwrap_or(&empty_branch_map);
+            let conn_sr = conn_ov.and_then(|o| o.stroke_reveal);
+
+            let mut draw_bus = |t: &mut RenderTarget<'_>| -> Result<(), F10Error> {
+                paint_bus_connector_animated(
+                    t,
+                    dashed_paths,
+                    BusConnectorDrawArgs {
+                        bus,
+                        from_point: *from_point,
+                        branch_points,
+                        bar_coord: *bar_coord,
+                        trunk: *trunk,
+                        crossbar: *crossbar,
+                        drops,
+                        connector_reveal: conn_sr,
+                        branch_overrides,
+                        connector_index: conn_idx,
+                    },
+                )
+            };
+
+            if let Some(ov) = conn_ov {
+                if let Some((resting_bbox, local_layer_bbox)) = bus_connector_bboxes(
+                    bus,
+                    *trunk,
+                    *crossbar,
+                    drops,
+                    conn_idx,
+                    Some(branch_overrides),
+                ) {
+                    with_override_scope(
+                        target,
+                        OverrideScope {
+                            opacity: ov.opacity.unwrap_or(1.0),
+                            transform: ov.transform,
+                            anchor_bbox: resting_bbox,
+                            layer_bbox: local_layer_bbox,
+                        },
+                        draw_bus,
+                    )?;
+                }
+            } else {
+                draw_bus(target)?;
+            }
+            Ok(())
+        }
+        (BoundConnector::Edge(_), LaidOutConnector::Bus { .. })
+        | (BoundConnector::Bus(_), LaidOutConnector::Edge { .. }) => {
+            Err(F10Error::RasterEmitFailed {
+                reason: format!("diagram connector kind mismatch for node {node_id}"),
+            })
+        }
+    }
+}
+
 fn connector_points_bbox(points: &[crate::geometry::Point], pad: f32) -> Option<[f32; 4]> {
-    let mut b = SubtreeBounds::new();
+    let mut b = BboxAccum::new();
     for pt in points {
-        b.include_point_pad(pt.x.get(), pt.y.get(), pad);
+        include_point_pad(&mut b, pt.x.get(), pt.y.get(), pad);
     }
     b.finish()
 }
@@ -3672,14 +4252,14 @@ fn bus_connector_bbox(
     drops: &[Option<(crate::geometry::Point, crate::geometry::Point)>],
     pad: f32,
 ) -> Option<[f32; 4]> {
-    let mut b = SubtreeBounds::new();
+    let mut b = BboxAccum::new();
     for seg in trunk
         .iter()
         .chain(crossbar.iter())
         .chain(drops.iter().flatten())
     {
-        b.include_point_pad(seg.0.x.get(), seg.0.y.get(), pad);
-        b.include_point_pad(seg.1.x.get(), seg.1.y.get(), pad);
+        include_point_pad(&mut b, seg.0.x.get(), seg.0.y.get(), pad);
+        include_point_pad(&mut b, seg.1.x.get(), seg.1.y.get(), pad);
     }
     b.finish()
 }
@@ -3709,11 +4289,11 @@ fn list_item_override_bboxes(
 }
 
 fn list_item_bbox(rx: f32, ry: f32, item: &LaidOutListItem) -> Option<[f32; 4]> {
-    let mut bounds = SubtreeBounds::new();
+    let mut bounds = BboxAccum::new();
     match &item.marker {
         LaidOutListMarker::Disc { center, diameter } => {
             let r = diameter.get() * 0.5;
-            bounds.include_point_pad(rx + center.x.get(), ry + center.y.get(), r);
+            include_point_pad(&mut bounds, rx + center.x.get(), ry + center.y.get(), r);
         }
         LaidOutListMarker::Square { rect: mr } | LaidOutListMarker::Dash { rect: mr } => {
             bounds.include_rect(
@@ -3724,10 +4304,16 @@ fn list_item_bbox(rx: f32, ry: f32, item: &LaidOutListItem) -> Option<[f32; 4]> 
             );
         }
         LaidOutListMarker::Number { origin, paragraph } => {
-            bounds.include_paragraph(rx + origin.x.get(), ry + origin.y.get(), paragraph);
+            include_paragraph(
+                &mut bounds,
+                rx + origin.x.get(),
+                ry + origin.y.get(),
+                paragraph,
+            );
         }
     }
-    bounds.include_paragraph(
+    include_paragraph(
+        &mut bounds,
         rx + item.text_origin.x.get(),
         ry + item.text_origin.y.get(),
         &item.paragraph,
@@ -3735,76 +4321,44 @@ fn list_item_bbox(rx: f32, ry: f32, item: &LaidOutListItem) -> Option<[f32; 4]> 
     bounds.finish()
 }
 
-struct SubtreeBounds {
-    min_x: f32,
-    min_y: f32,
-    max_x: f32,
-    max_y: f32,
-    any: bool,
+fn include_point_pad(bounds: &mut BboxAccum, x: f32, y: f32, pad: f32) {
+    let p = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
+    bounds.include_rect(x - p, y - p, p * 2.0, p * 2.0);
 }
 
-impl SubtreeBounds {
-    const fn new() -> Self {
-        Self {
-            min_x: f32::INFINITY,
-            min_y: f32::INFINITY,
-            max_x: f32::NEG_INFINITY,
-            max_y: f32::NEG_INFINITY,
-            any: false,
+fn include_paragraph(
+    bounds: &mut BboxAccum,
+    origin_x: f32,
+    origin_y: f32,
+    paragraph: &ShapedParagraph,
+) {
+    for line in &paragraph.lines {
+        for run in &line.glyph_runs {
+            let sz = run.font_size.get().max(1.0);
+            let rx = origin_x + run.x.get();
+            let by = origin_y + run.baseline_y.get();
+            let adv = run.advance.get().max(0.0);
+            let underline_ext = run.underline_offset.get().abs() + run.underline_thickness.get();
+            bounds.include_rect(
+                rx - sz * 0.5,
+                by - sz * 1.25,
+                adv + sz,
+                sz * 1.75 + underline_ext,
+            );
         }
     }
+}
 
-    fn include_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() {
-            return;
-        }
-        let x2 = x + w.max(0.0);
-        let y2 = y + h.max(0.0);
-        if !x2.is_finite() || !y2.is_finite() {
-            return;
-        }
-        self.min_x = self.min_x.min(x);
-        self.min_y = self.min_y.min(y);
-        self.max_x = self.max_x.max(x2);
-        self.max_y = self.max_y.max(y2);
-        self.any = true;
-    }
-
-    fn include_bbox(&mut self, bbox: [f32; 4]) {
-        self.include_rect(bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]);
-    }
-
-    fn include_point_pad(&mut self, x: f32, y: f32, pad: f32) {
-        let p = if pad.is_finite() { pad.max(0.0) } else { 0.0 };
-        self.include_rect(x - p, y - p, p * 2.0, p * 2.0);
-    }
-
-    fn include_paragraph(&mut self, origin_x: f32, origin_y: f32, paragraph: &ShapedParagraph) {
-        for line in &paragraph.lines {
-            for run in &line.glyph_runs {
-                let sz = run.font_size.get().max(1.0);
-                let rx = origin_x + run.x.get();
-                let by = origin_y + run.baseline_y.get();
-                let adv = run.advance.get().max(0.0);
-                let underline_ext =
-                    run.underline_offset.get().abs() + run.underline_thickness.get();
-                self.include_rect(
-                    rx - sz * 0.5,
-                    by - sz * 1.25,
-                    adv + sz,
-                    sz * 1.75 + underline_ext,
-                );
-            }
-        }
-    }
-
-    const fn finish(self) -> Option<[f32; 4]> {
-        if self.any {
-            Some([self.min_x, self.min_y, self.max_x, self.max_y])
-        } else {
-            None
-        }
-    }
+/// Computes conservative page-space paint bounds `[min_x, min_y, max_x, max_y]` for a shaped
+/// paragraph placed at `(origin_x, origin_y)`.
+pub(super) fn paragraph_paint_bounds(
+    origin_x: f32,
+    origin_y: f32,
+    paragraph: &ShapedParagraph,
+) -> Option<[f32; 4]> {
+    let mut bounds = BboxAccum::new();
+    include_paragraph(&mut bounds, origin_x, origin_y, paragraph);
+    bounds.finish()
 }
 
 struct SubtreeBoundsCtx<'a> {
@@ -3812,6 +4366,7 @@ struct SubtreeBoundsCtx<'a> {
     layout: &'a LaidOutDocument,
     root_id: NodeId,
     frame: Option<&'a ValidatedFrameState>,
+    excluded: Option<&'a IndexSet<NodeId>>,
 }
 
 /// Computes conservative recursive page-space bounds `[min_x, min_y, max_x, max_y]` for a subtree
@@ -3823,20 +4378,34 @@ fn compute_subtree_bounds(
     root_id: NodeId,
     frame: Option<&ValidatedFrameState>,
 ) -> Option<[f32; 4]> {
+    compute_subtree_bounds_excluding(doc, layout, root_id, frame, None)
+}
+
+/// Same as `compute_subtree_bounds`, skipping strict descendants present in `excluded` (while
+/// never skipping `root_id` itself).
+fn compute_subtree_bounds_excluding(
+    doc: &BoundDocument,
+    layout: &LaidOutDocument,
+    root_id: NodeId,
+    frame: Option<&ValidatedFrameState>,
+    excluded: Option<&IndexSet<NodeId>>,
+) -> Option<[f32; 4]> {
     let ctx = SubtreeBoundsCtx {
         doc,
         layout,
         root_id,
         frame,
+        excluded,
     };
-    let mut bounds = SubtreeBounds::new();
+    let mut bounds = BboxAccum::new();
     collect_subtree_bounds(&ctx, root_id, &mut bounds);
     bounds.finish()
 }
 
 /// Returns `(resting_bbox, local_layer_bbox)` for a `Bus` connector, where `local_layer_bbox`
 /// unions `resting_bbox` with any `DiagramBusBranch`-transformed drop segments in connector-local
-/// page space. Shared by `paint_diagram` and `collect_subtree_bounds_inner`.
+/// page space. Shared by `paint_single_diagram_connector`, `collect_subtree_bounds_inner`,
+/// and `morph_diagram.rs`.
 fn bus_connector_bboxes(
     bus: &BoundBusConnector,
     trunk: Option<(crate::geometry::Point, crate::geometry::Point)>,
@@ -3847,7 +4416,7 @@ fn bus_connector_bboxes(
 ) -> Option<([f32; 4], [f32; 4])> {
     let pad = arrow_extent_pad(bus.stroke.weight.get(), bus.start_arrow, bus.end_arrow);
     let resting_bbox = bus_connector_bbox(trunk, crossbar, drops, pad)?;
-    let mut layer_bounds = SubtreeBounds::new();
+    let mut layer_bounds = BboxAccum::new();
     layer_bounds.include_bbox(resting_bbox);
 
     if let Some(branch_ovs) = branch_overrides {
@@ -3897,7 +4466,7 @@ fn include_table_row_cells_bounds(
     raw_row_index: usize,
     laid_out_row: &LaidOutTableRow,
     table_ov: Option<&ValidatedTableOverrides>,
-    row_bounds: &mut SubtreeBounds,
+    row_bounds: &mut BboxAccum,
 ) {
     for (cell_idx, cell) in laid_out_row.cells.iter().enumerate() {
         let cx = table_x + cell.rect.x().get();
@@ -3905,9 +4474,10 @@ fn include_table_row_cells_bounds(
         let cw = cell.rect.width().get();
         let ch = cell.rect.height().get();
         let cell_rect_bbox = [cx, cy, cx + cw, cy + ch];
-        let mut cell_bounds = SubtreeBounds::new();
+        let mut cell_bounds = BboxAccum::new();
         cell_bounds.include_bbox(cell_rect_bbox);
-        cell_bounds.include_paragraph(
+        include_paragraph(
+            &mut cell_bounds,
             table_x + cell.text_origin.x.get(),
             table_y + cell.text_origin.y.get(),
             &cell.paragraph,
@@ -3964,7 +4534,10 @@ fn expand_bbox_by_transform(bbox: [f32; 4], anchor_bbox: [f32; 4], tr: Transform
     }
 }
 
-fn collect_subtree_bounds(ctx: &SubtreeBoundsCtx<'_>, node_id: NodeId, bounds: &mut SubtreeBounds) {
+fn collect_subtree_bounds(ctx: &SubtreeBoundsCtx<'_>, node_id: NodeId, bounds: &mut BboxAccum) {
+    if node_id != ctx.root_id && ctx.excluded.is_some_and(|ex| ex.contains(&node_id)) {
+        return;
+    }
     let (Some(bound_node), Some(laid_out_node)) = (ctx.doc.node(node_id), ctx.layout.node(node_id))
     else {
         return;
@@ -3982,7 +4555,7 @@ fn collect_subtree_bounds(ctx: &SubtreeBoundsCtx<'_>, node_id: NodeId, bounds: &
     };
 
     if let Some(tr) = descendant_tr {
-        let mut child_bounds = SubtreeBounds::new();
+        let mut child_bounds = BboxAccum::new();
         collect_subtree_bounds_inner(ctx, node_id, bound_node, laid_out_node, &mut child_bounds);
         if let Some(cb) = child_bounds.finish() {
             let rect_bbox = rect_to_bbox(laid_out_node.rect);
@@ -3998,7 +4571,7 @@ fn collect_subtree_bounds_inner(
     node_id: NodeId,
     bound_node: &crate::compiler::bind::BoundIndexedNode,
     laid_out_node: &crate::compiler::layout::LaidOutNode,
-    bounds: &mut SubtreeBounds,
+    bounds: &mut BboxAccum,
 ) {
     let rect = laid_out_node.rect;
     let rx = rect.x().get();
@@ -4129,7 +4702,7 @@ fn collect_subtree_bounds_inner(
         }
         BoundNode::Text(_) => {
             if let LaidOutNodeKind::Text(paragraph) = &laid_out_node.kind {
-                bounds.include_paragraph(rx, ry, paragraph);
+                include_paragraph(bounds, rx, ry, paragraph);
             }
         }
         BoundNode::List(bound_list) => {
@@ -4160,7 +4733,7 @@ fn collect_subtree_bounds_inner(
                         rx + tracks_w,
                         ry + row.y.get() + row.height.get(),
                     ];
-                    let mut row_bounds = SubtreeBounds::new();
+                    let mut row_bounds = BboxAccum::new();
                     row_bounds.include_bbox(row_rect_bbox);
                     include_table_row_cells_bounds(rx, ry, row_idx, row, table_ov, &mut row_bounds);
                     for hrule in &laid_out_table.horizontal_rules {

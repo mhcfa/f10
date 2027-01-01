@@ -7,17 +7,16 @@
 import { spawn } from "node:child_process";
 
 import { F10Error, describeError, formatUnknownValue } from "../../errors.js";
+import { assertValidVideoConfig } from "../../video/resolver/index.js";
 import { VideoError, getErrnoCode, isSignalAborted } from "./errors.js";
-
-export type VideoQuality = "final" | "draft";
+import { createFfmpegTeardown, trimStderrSnippet } from "./ffmpeg.js";
+import type { AbortSignalLike, VideoQuality } from "./types.js";
 
 export const BT709_VIDEO_FILTER =
   "scale=in_range=full:out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
 
 const MAX_STDERR_BUFFER_CHARS = 16 * 1024;
-const MAX_STDERR_SNIPPET_CHARS = 512;
 const STDIN_FAILURE_GRACE_MS = 1_000;
-const SIGKILL_FALLBACK_MS = 2_000;
 
 /** @internal */
 export interface FfmpegMuxOptions {
@@ -28,12 +27,12 @@ export interface FfmpegMuxOptions {
   readonly outputMp4Path: string;
   readonly quality: VideoQuality;
   readonly ffmpegPath: string;
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignalLike;
 }
 
 /** @internal */
 export interface FfmpegMuxSession {
-  readonly abortSignal: AbortSignal;
+  readonly abortSignal: AbortSignalLike;
   writeFrame(rgba: Uint8Array, repeatCount: number): Promise<void>;
   finish(): Promise<void>;
   abort(): Promise<void>;
@@ -43,43 +42,15 @@ type ChildOutcome =
   | { readonly kind: "ok" }
   | { readonly kind: "error"; readonly error: VideoError };
 
-function trimStderrSnippet(stderr: string): string {
-  const trimmed = stderr.trim();
-  if (trimmed.length <= MAX_STDERR_SNIPPET_CHARS) {
-    return trimmed;
-  }
-  return `...${trimmed.slice(trimmed.length - MAX_STDERR_SNIPPET_CHARS)}`;
-}
-
 function assertValidMuxOptions(options: FfmpegMuxOptions): void {
-  if (
-    typeof options.widthPx !== "number" ||
-    !Number.isSafeInteger(options.widthPx) ||
-    options.widthPx < 2 ||
-    options.widthPx % 2 !== 0
-  ) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `mux widthPx must be a positive even integer >= 2 (got ${formatUnknownValue(options.widthPx)})`,
-    );
-  }
-  if (
-    typeof options.heightPx !== "number" ||
-    !Number.isSafeInteger(options.heightPx) ||
-    options.heightPx < 2 ||
-    options.heightPx % 2 !== 0
-  ) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `mux heightPx must be a positive even integer >= 2 (got ${formatUnknownValue(options.heightPx)})`,
-    );
-  }
-  if (typeof options.fps !== "number" || !Number.isSafeInteger(options.fps) || options.fps < 1) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `mux fps must be an integer >= 1 (got ${formatUnknownValue(options.fps)})`,
-    );
-  }
+  assertValidVideoConfig(
+    {
+      widthPx: options.widthPx,
+      heightPx: options.heightPx,
+      fps: options.fps,
+    },
+    "mux",
+  );
   if (options.quality !== "final" && options.quality !== "draft") {
     throw new F10Error(
       "INVALID_VALUE",
@@ -228,7 +199,6 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
   let callerAborted = false;
   let explicitAborted = false;
   let childOutcome: ChildOutcome | null = null;
-  let killTimer: ReturnType<typeof setTimeout> | null = null;
   let stdinGraceTimer: ReturnType<typeof setTimeout> | null = null;
 
   let resolveChildSettled!: (outcome: ChildOutcome) => void;
@@ -236,43 +206,17 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
     resolveChildSettled = res;
   });
 
+  const teardown = createFfmpegTeardown(child, () => childOutcome !== null, {
+    beforeSigterm: () => {
+      child.stdin.destroy();
+    },
+  });
+
   const clearTimers = (): void => {
-    if (killTimer !== null) {
-      clearTimeout(killTimer);
-      killTimer = null;
-    }
+    teardown.cancel();
     if (stdinGraceTimer !== null) {
       clearTimeout(stdinGraceTimer);
       stdinGraceTimer = null;
-    }
-  };
-
-  const sendTermination = (): void => {
-    if (childOutcome !== null) {
-      return;
-    }
-    try {
-      child.stdin.destroy();
-    } catch {
-      // Ignore already-destroyed stdin.
-    }
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      // Ignore ESRCH if child exited concurrently.
-    }
-    if (killTimer === null) {
-      killTimer = setTimeout(() => {
-        killTimer = null;
-        if (childOutcome === null) {
-          try {
-            child.kill("SIGKILL");
-          } catch {
-            // Ignore ESRCH if child exited concurrently.
-          }
-        }
-      }, SIGKILL_FALLBACK_MS);
-      killTimer.unref();
     }
   };
 
@@ -283,7 +227,7 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
     stdinGraceTimer = setTimeout(() => {
       stdinGraceTimer = null;
       if (childOutcome === null) {
-        sendTermination();
+        teardown.terminate();
       }
     }, STDIN_FAILURE_GRACE_MS);
     stdinGraceTimer.unref();
@@ -295,7 +239,7 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
       cause: options.signal?.reason,
     });
     triggerMuxAbort(err);
-    sendTermination();
+    teardown.terminate();
   };
 
   options.signal?.addEventListener("abort", onCallerAbort, { once: true });
@@ -619,7 +563,7 @@ export function openFfmpegMuxSession(options: FfmpegMuxOptions): FfmpegMuxSessio
       if (childOutcome !== null) {
         return;
       }
-      sendTermination();
+      teardown.terminate();
       await childSettledPromise;
     },
   };
