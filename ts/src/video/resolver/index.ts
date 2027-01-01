@@ -26,8 +26,10 @@ import { resolveTargetSelector } from "./selectors.js";
 import {
   LINE_DRAW_PRESETS,
   STACKED_BAR_PRESETS,
+  VIDEO_CONFIG_KEYS,
   actionResolvedTargets,
   assertExhaustive,
+  assertValidVideoConfig,
   chartTargetKey,
   computeRectsUnion,
   describeAction,
@@ -53,8 +55,10 @@ import type {
 export {
   LINE_DRAW_PRESETS,
   STACKED_BAR_PRESETS,
+  VIDEO_CONFIG_KEYS,
   actionResolvedTargets,
   assertExhaustive,
+  assertValidVideoConfig,
   chartTargetKey,
   computeRectsUnion,
   describeAction,

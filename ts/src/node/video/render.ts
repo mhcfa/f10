@@ -36,16 +36,15 @@ import {
 import { auditResolvedVideoTimeline } from "../../video/audit.js";
 import { normalizeStoryboardSpec } from "../../video/builders.js";
 import { resolveNormalizedStoryboard } from "../../video/resolver/index.js";
-import { formatSrt, formatVtt } from "../../video/sidecar.js";
+import { formatSrt, formatVtt, validateSidecarOptions } from "../../video/sidecar.js";
 import type { SidecarFormatOptions, StoryboardSpec, VideoConfig } from "../../video/spec.js";
 import { createNodeFontSourceResolver } from "../fonts.js";
 import { readImageFileBytes } from "../images.js";
 import { initNode } from "../wasm.js";
 import { masterNarrationAudio } from "./audio.js";
-import type { LoudnessStats, MasteredAudioResult } from "./audio.js";
+import type { MasteredAudioResult } from "./audio.js";
 import { resolveNormalizedStoryboardBeatAudio } from "./beat-audio.js";
-import type { ResolvedStoryboardAudio } from "./beat-audio.js";
-import type { CheckVideoOptions, VideoCheckResult } from "./check.js";
+import type { CheckVideoOptions } from "./check.js";
 import {
   DEFAULT_MAX_IN_FLIGHT,
   DEFAULT_RASTER_WORKERS,
@@ -55,10 +54,17 @@ import {
 import { VideoError, getErrnoCode, isSignalAborted, isVideoError } from "./errors.js";
 import { assertMusicFileReadable } from "./music.js";
 import { openFfmpegMuxSession } from "./mux.js";
-import type { FfmpegMuxSession, VideoQuality } from "./mux.js";
+import type { FfmpegMuxSession } from "./mux.js";
 import { renderUnitsWithPool } from "./pool.js";
 import type { RasterPoolStats } from "./pool.js";
 import { assembleVideoCheckResult, validateSharedCheckRenderOptions } from "./preflight.js";
+import type {
+  AbortSignalLike,
+  LoudnessStats,
+  ResolvedStoryboardAudio,
+  VideoCheckResult,
+  VideoQuality,
+} from "./types.js";
 
 export type VideoRenderProgressEvent =
   | { readonly phase: "preflight"; readonly status: "started" | "completed" }
@@ -127,35 +133,10 @@ const RENDER_VIDEO_OPTION_KEYS = keysOf<RenderVideoOptions>({
   signal: true,
 });
 
-const SIDECAR_OPTION_KEYS = keysOf<SidecarFormatOptions>({
-  maxCharsPerLine: true,
-});
-
 function isRenderProgressCallback(
   value: unknown,
 ): value is (event: VideoRenderProgressEvent) => void {
   return typeof value === "function";
-}
-
-function validateOptionalSidecarOptions(raw: unknown): SidecarFormatOptions | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (!isPlainRecord(raw)) {
-    throw new F10Error("INVALID_VALUE", "renderVideo sidecarOptions must be a plain object");
-  }
-  assertAllowedKeys(raw, SIDECAR_OPTION_KEYS, "SidecarFormatOptions");
-  const rawMax = getOwnProperty(raw, "maxCharsPerLine");
-  if (rawMax !== undefined && typeof rawMax !== "number") {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `renderVideo sidecarOptions.maxCharsPerLine must be a number (got ${formatUnknownValue(rawMax)})`,
-    );
-  }
-  const normalized: SidecarFormatOptions = rawMax !== undefined ? { maxCharsPerLine: rawMax } : {};
-  // Delegate canonical range/integer rules to formatSrt as the single source of truth.
-  formatSrt([], normalized);
-  return normalized;
 }
 
 async function assertNotExistingDirectory(filePath: string, label: string): Promise<void> {
@@ -195,10 +176,45 @@ function buildRenderBlockedMessage(checkResult: VideoCheckResult): string {
   return `video render blocked by ${summary}`;
 }
 
-function createCallerAbortError(signal: AbortSignal | undefined): VideoError {
+function createCallerAbortError(signal: AbortSignalLike | undefined): VideoError {
   return new VideoError("VIDEO_ABORTED", "video render aborted by caller", {
     cause: signal?.reason,
   });
+}
+
+function linkAbortSignals(
+  a: AbortSignalLike,
+  b: AbortSignalLike,
+): { readonly signal: AbortSignalLike; readonly dispose: () => void } {
+  const controller = new AbortController();
+  if (a.aborted) {
+    controller.abort(a.reason);
+    return { signal: controller.signal, dispose: () => undefined };
+  }
+  if (b.aborted) {
+    controller.abort(b.reason);
+    return { signal: controller.signal, dispose: () => undefined };
+  }
+
+  const detach = (): void => {
+    a.removeEventListener("abort", onA);
+    b.removeEventListener("abort", onB);
+  };
+  const onA = (): void => {
+    detach();
+    controller.abort(a.reason);
+  };
+  const onB = (): void => {
+    detach();
+    controller.abort(b.reason);
+  };
+  a.addEventListener("abort", onA, { once: true });
+  b.addEventListener("abort", onB, { once: true });
+
+  return {
+    signal: controller.signal,
+    dispose: detach,
+  };
 }
 
 /**
@@ -293,7 +309,11 @@ export async function renderVideoInput(
     );
   }
 
-  const sidecarOptions = validateOptionalSidecarOptions(getOwnProperty(options, "sidecarOptions"));
+  const rawSidecarOptions = getOwnProperty(options, "sidecarOptions");
+  const sidecarOptions: SidecarFormatOptions | undefined =
+    rawSidecarOptions !== undefined
+      ? { maxCharsPerLine: validateSidecarOptions(rawSidecarOptions) }
+      : undefined;
 
   const rawFfmpegPath = getOwnProperty(options, "ffmpegPath");
   if (
@@ -632,10 +652,11 @@ export async function renderVideoInput(
     });
     muxSession = activeMuxSession;
 
-    const poolSignal =
+    const linkedPoolSignal =
       callerSignal !== undefined
-        ? AbortSignal.any([callerSignal, activeMuxSession.abortSignal])
-        : activeMuxSession.abortSignal;
+        ? linkAbortSignals(callerSignal, activeMuxSession.abortSignal)
+        : undefined;
+    const poolSignal = linkedPoolSignal?.signal ?? activeMuxSession.abortSignal;
 
     let completedUnits = 0;
     let writtenFrames = 0;
@@ -705,6 +726,8 @@ export async function renderVideoInput(
       }
       await activeMuxSession.abort().catch(() => undefined);
       throw poolErr;
+    } finally {
+      linkedPoolSignal?.dispose();
     }
 
     onRenderProgress?.({ phase: "mux", status: "finalizing" });

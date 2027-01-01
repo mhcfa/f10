@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -40,6 +41,104 @@ const DIST_DIR = resolve(REPO_ROOT, "dist");
 const TSC_BIN = resolve(REPO_ROOT, "node_modules/typescript/bin/tsc");
 const DIST_VIDEO_BROWSER_URL = pathToFileURL(resolve(DIST_DIR, "video/index.js")).href;
 const DIST_VIDEO_NODE_URL = pathToFileURL(resolve(DIST_DIR, "node/video/index.js")).href;
+
+function resolveRelativeTs(fromFile: string, specifier: string): string | undefined {
+  if (!specifier.startsWith(".")) {
+    return undefined;
+  }
+  const raw = resolve(dirname(fromFile), specifier);
+  const candidates = raw.endsWith(".js")
+    ? [raw.slice(0, -3) + ".ts", raw.slice(0, -3) + ".d.ts"]
+    : [raw, `${raw}.ts`, `${raw}.d.ts`];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function findDirectedCycles(adjacency: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
+  let nextIndex = 0;
+  const indexByNode = new Map<string, number>();
+  const lowLinkByNode = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const cycles: string[][] = [];
+
+  const strongConnect = (node: string): void => {
+    const idx = nextIndex;
+    nextIndex += 1;
+    indexByNode.set(node, idx);
+    lowLinkByNode.set(node, idx);
+    stack.push(node);
+    onStack.add(node);
+
+    const neighbors = adjacency.get(node);
+    if (neighbors !== undefined) {
+      for (const next of neighbors) {
+        if (!indexByNode.has(next)) {
+          strongConnect(next);
+          const curLow = lowLinkByNode.get(node) ?? idx;
+          const nextLow = lowLinkByNode.get(next) ?? idx;
+          if (nextLow < curLow) {
+            lowLinkByNode.set(node, nextLow);
+          }
+        } else if (onStack.has(next)) {
+          const curLow = lowLinkByNode.get(node) ?? idx;
+          const nextIdx = indexByNode.get(next) ?? idx;
+          if (nextIdx < curLow) {
+            lowLinkByNode.set(node, nextIdx);
+          }
+        }
+      }
+    }
+
+    if (lowLinkByNode.get(node) === indexByNode.get(node)) {
+      const component: string[] = [];
+      while (true) {
+        const member = stack.pop();
+        if (member === undefined) {
+          break;
+        }
+        onStack.delete(member);
+        component.push(member);
+        if (member === node) {
+          break;
+        }
+      }
+      if (component.length > 1) {
+        cycles.push(component.toSorted());
+      } else if (component.length === 1) {
+        const only = component[0];
+        if (only !== undefined && adjacency.get(only)?.has(only) === true) {
+          cycles.push([only]);
+        }
+      }
+    }
+  };
+
+  for (const node of [...adjacency.keys()].toSorted()) {
+    if (!indexByNode.has(node)) {
+      strongConnect(node);
+    }
+  }
+
+  return cycles;
+}
+
+function walkTsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkTsFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith(".ts")) {
+      out.push(full);
+    }
+  }
+  return out;
+}
 
 let consumerDir = "";
 
@@ -346,14 +445,14 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(res.stderr).toBe("");
     expect(res.exitCode).toBe(0);
 
-    // Verify built .d.ts type export counts (38 browser / 49 Node) and removed types stay absent (Scenario 8)
+    // Verify built .d.ts type export counts (38 browser / 50 Node) and removed types stay absent (Scenario 8)
     const browserDts = readFileSync(resolve(DIST_DIR, "video/index.d.ts"), "utf8");
     const nodeDts = readFileSync(resolve(DIST_DIR, "node/video/index.d.ts"), "utf8");
     const browserTypes = countExportedTypes(browserDts);
     const nodeTypes = countExportedTypes(nodeDts);
 
     expect(browserTypes).toHaveLength(38);
-    expect(nodeTypes).toHaveLength(49);
+    expect(nodeTypes).toHaveLength(50);
     for (const expectedType of [
       "RevealChartOrder",
       "TableSection",
@@ -366,7 +465,11 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       expect(browserTypes).toContain(expectedType);
       expect(nodeTypes).toContain(expectedType);
     }
-    for (const expectedNodeType of ["LoadedBeatAudio", "ResolvedStoryboardAudio"]) {
+    for (const expectedNodeType of [
+      "AbortSignalLike",
+      "LoadedBeatAudio",
+      "ResolvedStoryboardAudio",
+    ]) {
       expect(browserTypes).not.toContain(expectedNodeType);
       expect(nodeTypes).toContain(expectedNodeType);
     }
@@ -459,9 +562,11 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
     expect(existsSync(resolve(DIST_DIR, "video/pronunciation.js"))).toBe(false);
     const forbiddenStaticBasenames = [
       "/audio.js",
+      "/ffmpeg.js",
       "/mux.js",
       "/pool.js",
       "/worker.js",
+      "/worker-protocol.js",
       "/render.js",
       "/tts.js",
       "/cache.js",
@@ -1178,6 +1283,320 @@ describe('Scenario 9: "f10-engine/video" trimmed subpath exports, Node parity, a
       code: "VIDEO_ABORTED",
     });
 
+    // Bogus non-AbortSignal objects matching structural AbortSignalLike still fail fast with F10Error("INVALID_VALUE")
+    for (const bogusSignal of [
+      { aborted: true },
+      {
+        aborted: false,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      },
+    ]) {
+      await expect(
+        Reflect.apply(checkVideo, undefined, [doc, sb, { signal: bogusSignal }]),
+      ).rejects.toMatchObject({ name: "F10Error", code: "INVALID_VALUE" });
+    }
+
     expect(Object.isFrozen(VIDEO_ERROR_CODES)).toBe(true);
   });
+
+  it("enforces zero circular module dependencies across all ts/src/**/*.ts via Tarjan SCC (value-only and value+type)", () => {
+    const srcRoot = resolve(REPO_ROOT, "ts/src");
+
+    // Falsifiability check: synthetic 2-node cycle and self-loop must be detected.
+    const syntheticCycles = findDirectedCycles(
+      new Map<string, ReadonlySet<string>>([
+        ["a", new Set(["b"])],
+        ["b", new Set(["a"])],
+        ["c", new Set(["c"])],
+        ["d", new Set(["a"])],
+      ]),
+    );
+    expect(syntheticCycles).toEqual([["a", "b"], ["c"]]);
+
+    const files = walkTsFiles(srcRoot).toSorted();
+    expect(files.length).toBeGreaterThan(20);
+
+    const valueEdges = new Map<string, Set<string>>();
+    const allEdges = new Map<string, Set<string>>();
+    for (const file of files) {
+      valueEdges.set(file, new Set());
+      allEdges.set(file, new Set());
+    }
+
+    for (const file of files) {
+      const source = readFileSync(file, "utf8");
+      const sf = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, false, ts.ScriptKind.TS);
+      const valSet = valueEdges.get(file);
+      const allSet = allEdges.get(file);
+      if (valSet === undefined || allSet === undefined) {
+        continue;
+      }
+
+      const record = (spec: string, isTypeOnly: boolean): void => {
+        const targetFile = resolveRelativeTs(file, spec);
+        if (targetFile === undefined) {
+          return;
+        }
+        allSet.add(targetFile);
+        if (!isTypeOnly) {
+          valSet.add(targetFile);
+        }
+      };
+
+      const visit = (node: ts.Node): void => {
+        if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+          const clause = node.importClause;
+          const isTypeOnly =
+            clause !== undefined &&
+            (clause.isTypeOnly ||
+              (clause.name === undefined &&
+                clause.namedBindings !== undefined &&
+                ts.isNamedImports(clause.namedBindings) &&
+                clause.namedBindings.elements.length > 0 &&
+                clause.namedBindings.elements.every((el) => el.isTypeOnly)));
+          record(node.moduleSpecifier.text, isTypeOnly);
+        } else if (
+          ts.isExportDeclaration(node) &&
+          node.moduleSpecifier !== undefined &&
+          ts.isStringLiteralLike(node.moduleSpecifier)
+        ) {
+          const isTypeOnly =
+            node.isTypeOnly ||
+            (node.exportClause !== undefined &&
+              ts.isNamedExports(node.exportClause) &&
+              node.exportClause.elements.length > 0 &&
+              node.exportClause.elements.every((el) => el.isTypeOnly));
+          record(node.moduleSpecifier.text, isTypeOnly);
+        } else if (
+          ts.isCallExpression(node) &&
+          node.expression.kind === ts.SyntaxKind.ImportKeyword
+        ) {
+          const arg = node.arguments[0];
+          if (arg !== undefined && ts.isStringLiteralLike(arg)) {
+            record(arg.text, false);
+          }
+        } else if (
+          ts.isImportTypeNode(node) &&
+          ts.isLiteralTypeNode(node.argument) &&
+          ts.isStringLiteralLike(node.argument.literal)
+        ) {
+          record(node.argument.literal.text, true);
+        }
+        ts.forEachChild(node, visit);
+      };
+
+      visit(sf);
+    }
+
+    const toRelCycles = (cycles: readonly (readonly string[])[]): string[][] =>
+      cycles.map((cycle) => cycle.map((f) => relative(REPO_ROOT, f).split(sep).join("/")));
+
+    expect(toRelCycles(findDirectedCycles(valueEdges))).toEqual([]);
+    expect(toRelCycles(findDirectedCycles(allEdges))).toEqual([]);
+  });
+
+  it("compiles Node 'f10-engine/video' consumer and all dist/node/video/*.d.ts cleanly under isolated ES2023 types:[] skipLibCheck:false, and keeps native AbortController.signal assignable under both @types/node and DOM lib", () => {
+    const realRepoRoot = realpathSync(REPO_ROOT);
+
+    // 1. Isolated ES2023 consumer importing Node "f10-engine/video" (no @types/node, no DOM lib)
+    const nodeCheckDir = join(consumerDir, "node-video-tsc-isolated");
+    mkdirSync(nodeCheckDir, { recursive: true });
+    const nodeTsconfigPath = join(nodeCheckDir, "tsconfig.json");
+    const nodeEntryPath = join(nodeCheckDir, "check.ts");
+
+    writeFileSync(
+      nodeTsconfigPath,
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2023",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            lib: ["ES2023"],
+            types: [],
+            strict: true,
+            skipLibCheck: false,
+            noEmit: true,
+          },
+          files: ["check.ts"],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    writeFileSync(
+      nodeEntryPath,
+      [
+        `import { VideoError, checkVideo, renderVideo } from "f10-engine/video";`,
+        `import type {`,
+        `  AbortSignalLike,`,
+        `  CheckVideoOptions,`,
+        `  RenderVideoOptions,`,
+        `} from "f10-engine/video";`,
+        ``,
+        `export function acceptsStructuralSignal(signal: AbortSignalLike): {`,
+        `  readonly checkOpts: CheckVideoOptions;`,
+        `  readonly renderOpts: RenderVideoOptions;`,
+        `  readonly err: VideoError;`,
+        `  readonly fns: readonly [typeof checkVideo, typeof renderVideo];`,
+        `} {`,
+        `  return {`,
+        `    checkOpts: { signal },`,
+        `    renderOpts: { outputPath: "out.mp4", signal },`,
+        `    err: new VideoError("VIDEO_ABORTED", "cancelled"),`,
+        `    fns: [checkVideo, renderVideo],`,
+        `  };`,
+        `}`,
+      ].join("\n"),
+      "utf8",
+    );
+
+    const nodeTscRes = spawnSync(
+      process.execPath,
+      [TSC_BIN, "-p", nodeTsconfigPath, "--listFiles"],
+      {
+        cwd: nodeCheckDir,
+        encoding: "utf8",
+      },
+    );
+    expect(nodeTscRes.stderr).toBe("");
+    expect(nodeTscRes.status, nodeTscRes.stdout).toBe(0);
+
+    const listedNodeFiles = nodeTscRes.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .map((file) => {
+        try {
+          return realpathSync(file);
+        } catch {
+          return resolve(file);
+        }
+      })
+      .filter((file) => file.startsWith(`${realRepoRoot}${sep}`))
+      .map((file) => relative(realRepoRoot, file).split(sep).join("/"))
+      .filter((rel) => !rel.startsWith("node_modules/"));
+
+    for (const forbiddenTransitiveDts of [
+      "dist/node/video/audio.d.ts",
+      "dist/node/video/beat-audio.d.ts",
+      "dist/node/video/mux.d.ts",
+      "dist/node/video/ffmpeg.d.ts",
+      "dist/node/video/pool.d.ts",
+      "dist/node/video/worker.d.ts",
+      "dist/node/video/worker-protocol.d.ts",
+    ]) {
+      expect(
+        listedNodeFiles,
+        `dist/node/video/index.d.ts unexpectedly loaded ${forbiddenTransitiveDts}`,
+      ).not.toContain(forbiddenTransitiveDts);
+    }
+
+    // 2. Direct strict ES2023 types:[] check over EVERY dist/node/video/*.d.ts file
+    const allNodeVideoDts = readdirSync(resolve(DIST_DIR, "node/video"))
+      .filter((name) => name.endsWith(".d.ts"))
+      .map((name) => resolve(DIST_DIR, "node/video", name))
+      .toSorted();
+    expect(allNodeVideoDts.length).toBeGreaterThanOrEqual(15);
+
+    const allDtsDir = join(consumerDir, "node-video-all-dts-isolated");
+    mkdirSync(allDtsDir, { recursive: true });
+    const allDtsTsconfigPath = join(allDtsDir, "tsconfig.json");
+    writeFileSync(
+      allDtsTsconfigPath,
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2023",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            lib: ["ES2023"],
+            types: [],
+            strict: true,
+            skipLibCheck: false,
+            noEmit: true,
+          },
+          files: allNodeVideoDts,
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const allDtsRes = spawnSync(process.execPath, [TSC_BIN, "-p", allDtsTsconfigPath], {
+      cwd: allDtsDir,
+      encoding: "utf8",
+    });
+    expect(allDtsRes.stderr).toBe("");
+    expect(allDtsRes.status, allDtsRes.stdout).toBe(0);
+
+    // 3. Native AbortController.signal assignability under both @types/node and DOM lib with zero casts
+    const abortCheckConfigs: readonly {
+      readonly name: string;
+      readonly lib: readonly string[];
+      readonly types: readonly string[];
+      readonly typeRoots?: readonly string[];
+    }[] = [
+      {
+        name: "node-types",
+        lib: ["ES2023"],
+        types: ["node"],
+        typeRoots: [resolve(REPO_ROOT, "node_modules/@types")],
+      },
+      {
+        name: "dom-lib",
+        lib: ["ES2023", "DOM"],
+        types: [],
+      },
+    ];
+
+    for (const cfg of abortCheckConfigs) {
+      const dir = join(consumerDir, `abort-assign-${cfg.name}`);
+      mkdirSync(dir, { recursive: true });
+      const tsconfigPath = join(dir, "tsconfig.json");
+      const entryPath = join(dir, "check.ts");
+      writeFileSync(
+        tsconfigPath,
+        JSON.stringify(
+          {
+            compilerOptions: {
+              target: "ES2023",
+              module: "NodeNext",
+              moduleResolution: "NodeNext",
+              lib: cfg.lib,
+              types: cfg.types,
+              ...(cfg.typeRoots !== undefined ? { typeRoots: cfg.typeRoots } : {}),
+              strict: true,
+              skipLibCheck: false,
+              noEmit: true,
+            },
+            files: ["check.ts"],
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      writeFileSync(
+        entryPath,
+        [
+          `import type { CheckVideoOptions, RenderVideoOptions } from "f10-engine/video";`,
+          `const ac = new AbortController();`,
+          `export const checkOpts: CheckVideoOptions = { signal: ac.signal };`,
+          `export const renderOpts: RenderVideoOptions = { outputPath: "out.mp4", signal: ac.signal };`,
+        ].join("\n"),
+        "utf8",
+      );
+      const res = spawnSync(process.execPath, [TSC_BIN, "-p", tsconfigPath], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+      expect(res.stderr, cfg.name).toBe("");
+      expect(res.status, `${cfg.name}:\n${res.stdout}`).toBe(0);
+    }
+  }, 45_000);
 });

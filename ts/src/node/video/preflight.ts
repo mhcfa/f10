@@ -16,14 +16,13 @@ import { validateAuditThresholds } from "../../video/audit.js";
 import type { AuditedVideoTimeline } from "../../video/audit.js";
 import { extractCaptionCues } from "../../video/sidecar.js";
 import type { VideoAuditThresholds } from "../../video/spec.js";
-import type { ResolvedStoryboardAudio } from "./beat-audio.js";
-import type { VideoCheckResult } from "./check.js";
+import type { AbortSignalLike, ResolvedStoryboardAudio, VideoCheckResult } from "./types.js";
 
 /** @internal */
 export interface ValidatedSharedCheckRenderOptions {
   readonly baseDir: string | undefined;
   readonly thresholds: VideoAuditThresholds | undefined;
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignalLike | undefined;
 }
 
 /** @internal */

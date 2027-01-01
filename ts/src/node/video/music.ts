@@ -9,6 +9,7 @@ import { access, constants, stat } from "node:fs/promises";
 
 import { describeError } from "../../errors.js";
 import { VideoError, isSignalAborted, isVideoError } from "./errors.js";
+import type { AbortSignalLike } from "./types.js";
 
 /**
  * Verifies that a resolved background music path exists as a regular readable file without
@@ -19,7 +20,7 @@ import { VideoError, isSignalAborted, isVideoError } from "./errors.js";
  */
 export async function assertMusicFileReadable(
   filePath: string,
-  signal?: AbortSignal,
+  signal?: AbortSignalLike,
 ): Promise<void> {
   if (isSignalAborted(signal)) {
     throw new VideoError("VIDEO_ABORTED", "music file readability check aborted by caller", {

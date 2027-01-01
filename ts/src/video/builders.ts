@@ -28,6 +28,7 @@ import {
   MAX_MUSIC_VOLUME_DB,
   MIN_MUSIC_DUCK_DB,
   MIN_MUSIC_VOLUME_DB,
+  VIDEO_CONFIG_KEYS,
   VIDEO_PRESETS,
 } from "./spec.js";
 import type {
@@ -136,12 +137,6 @@ const STORYBOARD_KEYS = keysOf<StoryboardSpec>({
   defaults: true,
   targetDurationSec: true,
   scenes: true,
-});
-
-const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
-  widthPx: true,
-  heightPx: true,
-  fps: true,
 });
 
 const VIDEO_PRESET_MAP: ReadonlyMap<string, VideoConfig> = new Map(Object.entries(VIDEO_PRESETS));

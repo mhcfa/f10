@@ -9,9 +9,7 @@
 import { resolve } from "node:path";
 
 import type { DocumentTargets, Size } from "../../audit.js";
-import { F10Error, formatUnknownValue } from "../../errors.js";
-import { assertObjectWithKeys, getOwnProperty, keysOf } from "../../validate.js";
-import { validateVideoConfig } from "../../video/resolver/index.js";
+import { assertValidVideoConfig, validateVideoConfig } from "../../video/resolver/index.js";
 import {
   DEFAULT_MUSIC_DUCK_ATTACK_SEC,
   DEFAULT_MUSIC_DUCK_DB,
@@ -28,7 +26,7 @@ import {
   VIDEO_PRESETS,
 } from "../../video/spec.js";
 import type { StoryboardMusicSpec, StoryboardSpec, VideoConfig } from "../../video/spec.js";
-import type { VideoQuality } from "./mux.js";
+import type { VideoQuality } from "./types.js";
 
 /**
  * Fully materialized background music bed configuration passed to `masterNarrationAudio()`.
@@ -56,41 +54,12 @@ const FINAL_DEFAULT_FPS = 30;
 const DRAFT_TARGET_SHORT_EDGE_PX = 720;
 const DRAFT_MAX_FPS = 15;
 
-const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
-  widthPx: true,
-  heightPx: true,
-  fps: true,
-});
-
-function assertPositiveEvenPx(value: unknown, field: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 2 || value % 2 !== 0) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `${field} must be a positive even integer >= 2 (got ${formatUnknownValue(value)})`,
-    );
-  }
-  return value;
-}
-
-function assertPositiveSafeInt(value: unknown, field: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `${field} must be a positive integer >= 1 (got ${formatUnknownValue(value)})`,
-    );
-  }
-  return value;
-}
-
 /**
  * Derives a fast preview `VideoConfig` preserving aspect ratio with a `<= 720px` short edge
  * (rounded to nearest positive even integer) and `fps <= 15`.
  */
 export function deriveDraftVideoConfig(video: VideoConfig): VideoConfig {
-  assertObjectWithKeys(video, VIDEO_CONFIG_KEYS, "VideoConfig", "video");
-  const widthPx = assertPositiveEvenPx(getOwnProperty(video, "widthPx"), "video.widthPx");
-  const heightPx = assertPositiveEvenPx(getOwnProperty(video, "heightPx"), "video.heightPx");
-  const fps = assertPositiveSafeInt(getOwnProperty(video, "fps"), "video.fps");
+  const { widthPx, heightPx, fps } = assertValidVideoConfig(video, "video");
 
   const shortEdge = Math.min(widthPx, heightPx);
   let draftWidth = widthPx;

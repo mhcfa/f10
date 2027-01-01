@@ -3,7 +3,7 @@
  *
  * Explicitly re-exports every public browser-safe runtime symbol (10 values) and type (38 types)
  * from `../../video/index.js` with exact `Object.is` parity, plus Node `checkVideo()`,
- * `renderVideo()`, and `VideoError` contracts (6 values + 11 types) — without
+ * `renderVideo()`, and `VideoError` contracts (6 values + 12 types) — without
  * eagerly initializing WASM on import.
  */
 
@@ -69,20 +69,23 @@ export { formatSrt, formatVtt } from "../../video/index.js";
 export { formatVideoAuditText } from "../../video/index.js";
 
 // ---------------------------------------------------------------------------
-// Node video exports (6 values + 11 types)
+// Node video exports (6 values + 12 types)
 // ---------------------------------------------------------------------------
 
 export { VIDEO_ERROR_CODES, VideoError, isVideoError, isVideoErrorCode } from "./errors.js";
 export type { VideoErrorCode, VideoErrorOptions } from "./errors.js";
 
-export type { LoadedBeatAudio, ResolvedStoryboardAudio } from "./beat-audio.js";
-
-export type { LoudnessStats } from "./audio.js";
+export type {
+  AbortSignalLike,
+  LoadedBeatAudio,
+  LoudnessStats,
+  ResolvedStoryboardAudio,
+  VideoCheckResult,
+  VideoQuality,
+} from "./types.js";
 
 export { checkVideo } from "./check.js";
-export type { CheckVideoOptions, VideoCheckResult } from "./check.js";
-
-export type { VideoQuality } from "./mux.js";
+export type { CheckVideoOptions } from "./check.js";
 
 export { renderVideo } from "./render.js";
 export type { RenderVideoOptions, RenderVideoResult, VideoRenderProgressEvent } from "./render.js";

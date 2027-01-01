@@ -174,6 +174,15 @@ export interface VideoConfig {
   readonly fps: number;
 }
 
+const VIDEO_CONFIG_KEY_MAP = {
+  widthPx: true,
+  heightPx: true,
+  fps: true,
+} as const satisfies Readonly<Record<keyof VideoConfig, true>>;
+
+/** @internal */
+export const VIDEO_CONFIG_KEYS: ReadonlySet<string> = new Set(Object.keys(VIDEO_CONFIG_KEY_MAP));
+
 export const VIDEO_PRESETS = Object.freeze({
   "1080p": Object.freeze({ widthPx: 1920, heightPx: 1080, fps: 30 }),
   vertical1080p: Object.freeze({ widthPx: 1080, heightPx: 1920, fps: 30 }),

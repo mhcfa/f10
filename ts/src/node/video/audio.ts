@@ -27,11 +27,18 @@ import {
 import type { SolvedBeat } from "../../video/spec.js";
 import type { SolvedVideoTimeline } from "../../video/timeline/types.js";
 import { writeFileAtomic } from "./atomic.js";
-import type { LoadedBeatAudio } from "./beat-audio.js";
 import type { ResolvedMusicBedConfig } from "./config.js";
 import { VideoError, getErrnoCode, isSignalAborted } from "./errors.js";
+import { createFfmpegTeardown, trimStderrSnippet } from "./ffmpeg.js";
 import { assertMusicFileReadable } from "./music.js";
-import { createSilenceWavPcm16, encodeWavFloat32, parseWav, parseWavHeader } from "./wav.js";
+import type { AbortSignalLike, LoadedBeatAudio, LoudnessStats } from "./types.js";
+import {
+  assertValidSampleRate,
+  createSilenceWavPcm16,
+  encodeWavFloat32,
+  parseWav,
+  parseWavHeader,
+} from "./wav.js";
 import type { WavAudio } from "./wav.js";
 
 const DEFAULT_MASTER_SAMPLE_RATE = 48_000;
@@ -40,12 +47,23 @@ const DEFAULT_TRUE_PEAK_DBTP = -1.5;
 const DEFAULT_LRA_LU = 11;
 
 const MAX_CLIP_OVERRUN_MS = 10;
-const MIN_SAMPLE_RATE = 8_000;
-const MAX_SAMPLE_RATE = 192_000;
-const MAX_STDERR_SNIPPET_CHARS = 512;
 const MUSIC_LOOP_CROSSFADE_SEC = 0.05;
 const MAX_LIMITER_OVERSAMPLE_RATE = 384_000;
 const LOUDNORM_JSON_RE = /\{[^{}]*"input_i"\s*:[^{}]*\}/g;
+
+const LOUDNORM_MEASURED_I_MIN = -99;
+const LOUDNORM_MEASURED_I_MAX = 0;
+const LOUDNORM_MEASURED_LRA_MIN = 0;
+const LOUDNORM_MEASURED_LRA_MAX = 99;
+const LOUDNORM_MEASURED_TP_MIN = -99;
+const LOUDNORM_MEASURED_TP_MAX = 99;
+const LOUDNORM_MEASURED_THRESH_MIN = -99;
+const LOUDNORM_MEASURED_THRESH_MAX = 0;
+const LOUDNORM_OFFSET_MIN = -99;
+const LOUDNORM_OFFSET_MAX = 99;
+const LOUDNORM_SATURATED_I_THRESHOLD = 25;
+const HEADROOM_MARGIN_DB = 6;
+const MAX_HEADROOM_ATTENUATION_DB = 1_000;
 
 export type BeatClipInput = ReadonlyMap<string, LoadedBeatAudio | Uint8Array>;
 
@@ -58,15 +76,7 @@ export interface MasterAudioOptions {
   readonly targetLraLu?: number;
   readonly sampleRate?: number;
   readonly music?: ResolvedMusicBedConfig;
-  readonly signal?: AbortSignal;
-}
-
-export interface LoudnessStats {
-  readonly inputLufs: number | null;
-  readonly outputLufs: number | null;
-  readonly outputTruePeakDbtp: number | null;
-  readonly outputLraLu: number | null;
-  readonly normalizationType: "linear" | "dynamic" | "bypass" | "silent";
+  readonly signal?: AbortSignalLike;
 }
 
 export interface MasteredAudioResult {
@@ -107,21 +117,6 @@ const RESOLVED_MUSIC_BED_KEYS = keysOf<ResolvedMusicBedConfig>({
   duckReleaseSec: true,
   duckHoldSec: true,
 });
-
-function assertValidSampleRate(value: unknown, label: string): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value < MIN_SAMPLE_RATE ||
-    value > MAX_SAMPLE_RATE
-  ) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `${label} must be an integer in [${MIN_SAMPLE_RATE}, ${MAX_SAMPLE_RATE}] (got ${formatUnknownValue(value)})`,
-    );
-  }
-  return value;
-}
 
 function assertValidTimeline(timeline: SolvedVideoTimeline): void {
   if (typeof timeline !== "object" || timeline === null) {
@@ -285,21 +280,12 @@ export function assembleTimelineWav(
   };
 }
 
-function trimStderrSnippet(stderr: string): string {
-  const trimmed = stderr.trim();
-  if (trimmed.length <= MAX_STDERR_SNIPPET_CHARS) {
-    return trimmed;
-  }
-  return `...${trimmed.slice(trimmed.length - MAX_STDERR_SNIPPET_CHARS)}`;
-}
-
 const MAX_AUDIO_STDERR_BUFFER_CHARS = 64 * 1024;
-const AUDIO_SIGKILL_FALLBACK_MS = 2_000;
 
 function runFfmpeg(
   ffmpegPath: string,
   args: readonly string[],
-  signal: AbortSignal | undefined,
+  signal: AbortSignalLike | undefined,
 ): Promise<{ readonly stderr: string }> {
   if (signal?.aborted === true) {
     return Promise.reject(
@@ -313,37 +299,15 @@ function runFfmpeg(
     const child = spawn(ffmpegPath, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
     let settled = false;
-    let sigkillTimer: ReturnType<typeof setTimeout> | undefined;
+    const teardown = createFfmpegTeardown(child, () => settled);
 
     const cleanupSignal = (): void => {
       signal?.removeEventListener("abort", onAbort);
-      if (sigkillTimer !== undefined) {
-        clearTimeout(sigkillTimer);
-        sigkillTimer = undefined;
-      }
+      teardown.cancel();
     };
 
     const onAbort = (): void => {
-      if (settled) {
-        return;
-      }
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Ignore if child already exited.
-      }
-      if (sigkillTimer === undefined) {
-        sigkillTimer = setTimeout(() => {
-          if (!settled) {
-            try {
-              child.kill("SIGKILL");
-            } catch {
-              // Ignore if child already exited.
-            }
-          }
-        }, AUDIO_SIGKILL_FALLBACK_MS);
-        sigkillTimer.unref();
-      }
+      teardown.terminate();
     };
 
     if (signal !== undefined) {
@@ -507,8 +471,49 @@ function parseLoudnormJsonFromStderr(stderr: string, passLabel: string): Loudnor
   };
 }
 
+function isAllPass1Finite(measured: LoudnormMeasurement): boolean {
+  return (
+    Number.isFinite(measured.inputI) &&
+    Number.isFinite(measured.inputLra) &&
+    Number.isFinite(measured.inputTp) &&
+    Number.isFinite(measured.inputThresh) &&
+    Number.isFinite(measured.targetOffset)
+  );
+}
+
+function isWithinLoudnormBounds(measured: LoudnormMeasurement): boolean {
+  return (
+    isAllPass1Finite(measured) &&
+    measured.inputI >= LOUDNORM_MEASURED_I_MIN &&
+    measured.inputI <= LOUDNORM_MEASURED_I_MAX &&
+    measured.inputLra >= LOUDNORM_MEASURED_LRA_MIN &&
+    measured.inputLra <= LOUDNORM_MEASURED_LRA_MAX &&
+    measured.inputTp >= LOUDNORM_MEASURED_TP_MIN &&
+    measured.inputTp <= LOUDNORM_MEASURED_TP_MAX &&
+    measured.inputThresh >= LOUDNORM_MEASURED_THRESH_MIN &&
+    measured.inputThresh <= LOUDNORM_MEASURED_THRESH_MAX &&
+    measured.targetOffset >= LOUDNORM_OFFSET_MIN &&
+    measured.targetOffset <= LOUDNORM_OFFSET_MAX
+  );
+}
+
 function finiteOrNull(value: number): number | null {
   return Number.isFinite(value) ? normalizeZero(value) : null;
+}
+
+function assertRequiredRangeOption(
+  value: unknown,
+  min: number,
+  max: number,
+  label: string,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    throw new F10Error(
+      "INVALID_VALUE",
+      `${label} must be a finite number in [${min}, ${max}] (got ${formatUnknownValue(value)})`,
+    );
+  }
+  return normalizeZero(value);
 }
 
 function assertRangeOption(
@@ -521,13 +526,7 @@ function assertRangeOption(
   if (value === undefined) {
     return fallback;
   }
-  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
-    throw new F10Error(
-      "INVALID_VALUE",
-      `${label} must be a finite number in [${min}, ${max}] (got ${formatUnknownValue(value)})`,
-    );
-  }
-  return normalizeZero(value);
+  return assertRequiredRangeOption(value, min, max, label);
 }
 
 function assertNonNegativeOption(value: unknown, label: string): number {
@@ -556,16 +555,14 @@ function validateMusicBedInput(raw: unknown): ResolvedMusicBedConfig | undefined
       "masterNarrationAudio music.filePath must be a non-empty string",
     );
   }
-  const volumeDb = assertRangeOption(
+  const volumeDb = assertRequiredRangeOption(
     getOwnProperty(raw, "volumeDb"),
-    Number.NaN,
     MIN_MUSIC_VOLUME_DB,
     MAX_MUSIC_VOLUME_DB,
     "masterNarrationAudio music.volumeDb",
   );
-  const duckDb = assertRangeOption(
+  const duckDb = assertRequiredRangeOption(
     getOwnProperty(raw, "duckDb"),
-    Number.NaN,
     MIN_MUSIC_DUCK_DB,
     MAX_MUSIC_DUCK_DB,
     "masterNarrationAudio music.duckDb",
@@ -802,36 +799,93 @@ async function runBusTwoPassLoudnorm(params: {
   readonly outputPath: string;
   readonly monoPrefix: string;
   readonly sampleRate: number;
+  readonly expectedFrames: number;
   readonly targetLufs: number;
   readonly targetTruePeakDbtp: number;
   readonly targetLraLu: number;
   readonly outputCodec: "pcm_s16le" | "pcm_f32le";
   readonly passPrefix: string;
-  readonly signal: AbortSignal | undefined;
+  readonly signal: AbortSignalLike | undefined;
 }): Promise<BusLoudnormResult> {
   const pass1Filter = `${params.monoPrefix}loudnorm=I=${params.targetLufs}:TP=${params.targetTruePeakDbtp}:LRA=${params.targetLraLu}:print_format=json`;
   const pass1 = await runFfmpeg(
     params.ffmpegPath,
-    ["-hide_banner", "-nostats", "-i", params.inputPath, "-af", pass1Filter, "-f", "null", "-"],
+    [
+      "-hide_banner",
+      "-nostats",
+      "-f",
+      "wav",
+      "-i",
+      params.inputPath,
+      "-af",
+      pass1Filter,
+      "-f",
+      "null",
+      "-",
+    ],
     params.signal,
   );
   const measured = parseLoudnormJsonFromStderr(pass1.stderr, `${params.passPrefix}pass 1`);
 
-  const allPass1Finite =
-    Number.isFinite(measured.inputI) &&
-    Number.isFinite(measured.inputLra) &&
-    Number.isFinite(measured.inputTp) &&
-    Number.isFinite(measured.inputThresh) &&
-    Number.isFinite(measured.targetOffset);
+  let activeMeasured = measured;
+  let attenuationDb = 0;
+  let volumePrefix = "";
+
+  if (
+    isAllPass1Finite(measured) &&
+    !isWithinLoudnormBounds(measured) &&
+    measured.inputLra >= LOUDNORM_MEASURED_LRA_MIN &&
+    measured.inputLra <= LOUDNORM_MEASURED_LRA_MAX &&
+    (measured.inputI > LOUDNORM_MEASURED_I_MAX ||
+      measured.inputThresh > LOUDNORM_MEASURED_THRESH_MAX ||
+      measured.inputTp > LOUDNORM_MEASURED_TP_MAX)
+  ) {
+    const baseOverDb = Math.max(
+      measured.inputI > LOUDNORM_MEASURED_I_MAX ? measured.inputI : 0,
+      measured.inputThresh > LOUDNORM_MEASURED_THRESH_MAX ? measured.inputThresh : 0,
+      measured.inputTp > LOUDNORM_MEASURED_TP_MAX ? measured.inputTp - LOUDNORM_MEASURED_TP_MAX : 0,
+    );
+    const overDb =
+      measured.inputI >= LOUDNORM_SATURATED_I_THRESHOLD && measured.inputTp > baseOverDb
+        ? measured.inputTp
+        : baseOverDb;
+    const candidateAttenuationDb = Math.ceil(overDb) + HEADROOM_MARGIN_DB;
+    if (candidateAttenuationDb <= MAX_HEADROOM_ATTENUATION_DB) {
+      attenuationDb = candidateAttenuationDb;
+      volumePrefix = `volume=-${attenuationDb}dB,`;
+      const restagedPass1Filter = `${params.monoPrefix}${volumePrefix}loudnorm=I=${params.targetLufs}:TP=${params.targetTruePeakDbtp}:LRA=${params.targetLraLu}:print_format=json`;
+      const restagedPass1 = await runFfmpeg(
+        params.ffmpegPath,
+        [
+          "-hide_banner",
+          "-nostats",
+          "-f",
+          "wav",
+          "-i",
+          params.inputPath,
+          "-af",
+          restagedPass1Filter,
+          "-f",
+          "null",
+          "-",
+        ],
+        params.signal,
+      );
+      activeMeasured = parseLoudnormJsonFromStderr(
+        restagedPass1.stderr,
+        `${params.passPrefix}pass 1 (headroom)`,
+      );
+    }
+  }
 
   let loudness: LoudnessStats;
 
-  if (allPass1Finite) {
+  if (isWithinLoudnormBounds(activeMeasured)) {
     const pass2Filter =
-      `${params.monoPrefix}loudnorm=I=${params.targetLufs}:TP=${params.targetTruePeakDbtp}:LRA=${params.targetLraLu}` +
-      `:measured_I=${measured.inputI}:measured_LRA=${measured.inputLra}` +
-      `:measured_TP=${measured.inputTp}:measured_thresh=${measured.inputThresh}` +
-      `:offset=${measured.targetOffset}:linear=true:print_format=json,aresample=${params.sampleRate}`;
+      `${params.monoPrefix}${volumePrefix}loudnorm=I=${params.targetLufs}:TP=${params.targetTruePeakDbtp}:LRA=${params.targetLraLu}` +
+      `:measured_I=${activeMeasured.inputI}:measured_LRA=${activeMeasured.inputLra}` +
+      `:measured_TP=${activeMeasured.inputTp}:measured_thresh=${activeMeasured.inputThresh}` +
+      `:offset=${activeMeasured.targetOffset}:linear=true:print_format=json,aresample=${params.sampleRate},apad,atrim=end_sample=${params.expectedFrames}`;
 
     const pass2 = await runFfmpeg(
       params.ffmpegPath,
@@ -839,6 +893,8 @@ async function runBusTwoPassLoudnorm(params: {
         "-y",
         "-hide_banner",
         "-nostats",
+        "-f",
+        "wav",
         "-i",
         params.inputPath,
         "-af",
@@ -859,20 +915,25 @@ async function runBusTwoPassLoudnorm(params: {
     );
     const outStats = parseLoudnormJsonFromStderr(pass2.stderr, `${params.passPrefix}pass 2`);
     loudness = {
-      inputLufs: finiteOrNull(measured.inputI),
+      inputLufs:
+        attenuationDb > 0
+          ? finiteOrNull(Math.round((activeMeasured.inputI + attenuationDb) * 100) / 100)
+          : finiteOrNull(measured.inputI),
       outputLufs: finiteOrNull(outStats.outputI),
       outputTruePeakDbtp: finiteOrNull(outStats.outputTp),
       outputLraLu: finiteOrNull(outStats.outputLra),
       normalizationType: outStats.normalizationType === "dynamic" ? "dynamic" : "linear",
     };
   } else {
-    const bypassFilter = `${params.monoPrefix}aresample=${params.sampleRate}`;
+    const bypassFilter = `${params.monoPrefix}aresample=${params.sampleRate},apad,atrim=end_sample=${params.expectedFrames}`;
     await runFfmpeg(
       params.ffmpegPath,
       [
         "-y",
         "-hide_banner",
         "-nostats",
+        "-f",
+        "wav",
         "-i",
         params.inputPath,
         "-af",
@@ -1081,7 +1142,8 @@ export async function masterNarrationAudio(
         sampleRates.size > 1 ||
         (singleRate !== undefined &&
           singleRate !== sampleRate &&
-          (timeline.totalFrames * singleRate) % timeline.video.fps !== 0);
+          ((timeline.totalFrames * singleRate) % timeline.video.fps !== 0 ||
+            (timeline.totalFrames * sampleRate) % timeline.video.fps !== 0));
       if (needsPreResample) {
         uniformClips = new Map<string, Uint8Array>();
         for (let i = 0; i < referencedEntries.length; i += 1) {
@@ -1103,6 +1165,8 @@ export async function masterNarrationAudio(
               "-y",
               "-hide_banner",
               "-nostats",
+              "-f",
+              "wav",
               "-i",
               inPath,
               "-af",
@@ -1249,6 +1313,7 @@ export async function masterNarrationAudio(
         outputPath: masteredPath,
         monoPrefix,
         sampleRate,
+        expectedFrames,
         targetLufs,
         targetTruePeakDbtp,
         targetLraLu,
@@ -1283,6 +1348,7 @@ export async function masterNarrationAudio(
           outputPath: voiceBusPath,
           monoPrefix,
           sampleRate,
+          expectedFrames,
           targetLufs,
           targetTruePeakDbtp,
           targetLraLu,
@@ -1334,6 +1400,7 @@ export async function masterNarrationAudio(
         outputPath: musicBusPath,
         monoPrefix: "",
         sampleRate,
+        expectedFrames: preparedMusic.activeFrames,
         targetLufs,
         targetTruePeakDbtp,
         targetLraLu,
@@ -1367,16 +1434,19 @@ export async function masterNarrationAudio(
       const masteredPath = join(tmpDir, "mastered.wav");
       await writeFile(mixFloatPath, encodeWavFloat32(mixedSamples, sampleRate, 2));
 
-      // 4) 4x-oversampled lookahead true-peak limiter to exact-length 16-bit stereo PCM WAV.
-      const oversampleRate = Math.min(sampleRate * 4, MAX_LIMITER_OVERSAMPLE_RATE);
+      // 4) Integer-factor oversampled lookahead true-peak limiter to exact-length 16-bit stereo PCM WAV.
+      const oversampleRate =
+        Math.min(4, Math.max(1, Math.floor(MAX_LIMITER_OVERSAMPLE_RATE / sampleRate))) * sampleRate;
       const tpLinear = 10 ** (targetTruePeakDbtp / 20);
-      const limiterFilter = `aresample=${oversampleRate},alimiter=level=false:limit=${tpLinear}:attack=5:release=50:latency=true,aresample=${sampleRate}`;
+      const limiterFilter = `aresample=${oversampleRate},alimiter=level=false:limit=${tpLinear}:attack=5:release=50:latency=true,aresample=${sampleRate},apad,atrim=end_sample=${expectedFrames}`;
       await runFfmpeg(
         ffmpegPath,
         [
           "-y",
           "-hide_banner",
           "-nostats",
+          "-f",
+          "wav",
           "-i",
           mixFloatPath,
           "-af",
@@ -1402,6 +1472,8 @@ export async function masterNarrationAudio(
         [
           "-hide_banner",
           "-nostats",
+          "-f",
+          "wav",
           "-i",
           masteredPath,
           "-af",

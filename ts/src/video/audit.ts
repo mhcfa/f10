@@ -11,6 +11,7 @@ import {
   DEFAULT_MAX_STATIC_HOLD_SEC,
   DEFAULT_MAX_WPM,
   VIDEO_AUDIT_DIAGNOSTIC_CODES,
+  VIDEO_CONFIG_KEYS,
   isVideoAuditDiagnosticCode,
 } from "./spec.js";
 import type {
@@ -52,12 +53,6 @@ const THRESHOLDS_KEYS = keysOf<VideoAuditThresholds>({
   maxStaticHoldSec: true,
   targetDurationSec: true,
   warnUnreferencedTargets: true,
-});
-
-const VIDEO_CONFIG_KEYS = keysOf<VideoConfig>({
-  widthPx: true,
-  heightPx: true,
-  fps: true,
 });
 
 /**
